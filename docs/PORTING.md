@@ -180,5 +180,6 @@ in trees.
   ferrosql always behaves as with every dialect loaded.
 - After `import ferrosql`, `expressions.<name>` is the one flat `expressions` module for every
   submodule of sqlglot's, `diff` is a callable module rather than the function, `TokenType` is a
-  namespace rather than an enum, and names sqlglot's modules hold only for their own use (helpers,
-  constants, type variables, `build_*`/`*_sql` functions) are absent.
+  namespace rather than an enum, `tokenize()` returns a lazy `TokenList` (`collections.abc.MutableSequence`
+  of `Token` that wraps items on first access), and names sqlglot's modules hold only for their own
+  use (helpers, constants, type variables, `build_*`/`*_sql` functions) are absent.

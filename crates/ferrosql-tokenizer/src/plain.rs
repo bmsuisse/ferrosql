@@ -37,8 +37,12 @@ struct Pair {
 #[derive(Clone)]
 pub(crate) struct Plain {
     class: [Class; 256],
-    /// By [`pack`].
+    /// By [`pack`] (words up to 16 ASCII bytes).
     words: FastMap<u128, Word>,
+    /// Uppercase keywords of length `17..=63`.
+    long_words: FastMap<String, Word>,
+    /// Bitmask of keyword lengths `17..=63` present in `long_words`.
+    long_lengths: u64,
     /// 2-byte non-word ASCII keywords like `<=`, `>=`, `!=`, `<>`, `::`, `||`.
     pairs: FastMap<u16, Pair>,
     longest: usize,
@@ -79,6 +83,8 @@ impl Default for Plain {
         Self {
             class: [Class::Special; 256],
             words: FastMap::default(),
+            long_words: FastMap::default(),
+            long_lengths: 0,
             pairs: FastMap::default(),
             longest: 0,
             follow: [0; 128],
@@ -198,6 +204,8 @@ impl Plain {
         let mut found = Self {
             class,
             words: FastMap::default(),
+            long_words: FastMap::default(),
+            long_lengths: 0,
             pairs,
             longest: 0,
             follow,
@@ -222,15 +230,26 @@ impl Plain {
         text.bytes().all(word)
     }
 
-    /// The entry of `text`; one too long to pack is reached by its length alone.
+    /// The entry of `text`; lengths `17..=63` live in `long_words`, longer words fall back.
     fn word(&mut self, text: &str) -> &mut Word {
         self.longest = self.longest.max(text.len());
-        let key = &text.as_bytes()[..text.len().min(16)];
-        self.words.entry(pack(key)).or_insert(Word {
-            token_type: TokenType::VAR,
-            special: false,
-            follow: 0,
-        })
+        if text.len() <= 16 {
+            return self.words.entry(pack(text.as_bytes())).or_insert(Word {
+                token_type: TokenType::VAR,
+                special: false,
+                follow: 0,
+            });
+        }
+        if text.len() < 64 {
+            self.long_lengths |= 1u64 << text.len();
+        }
+        self.long_words
+            .entry(text.to_ascii_uppercase())
+            .or_insert(Word {
+                token_type: TokenType::VAR,
+                special: false,
+                follow: 0,
+            })
     }
 
     /// Notes what may follow each word that starts a longer entry of the trie.
@@ -312,8 +331,18 @@ impl TokenizerCore {
                     let text = &sql[start..at];
                     let word = match text.len() {
                         len if len > plain.longest => None,
-                        len if len > 16 => break,
-                        _ => plain.words.get(&pack(text.as_bytes())),
+                        len if len <= 16 => plain.words.get(&pack(text.as_bytes())),
+                        len if len < 64 && (plain.long_lengths & (1u64 << len)) == 0 => None,
+                        len if len < 64 => {
+                            let mut buf = [0u8; 64];
+                            for (dst, &src) in buf[..len].iter_mut().zip(text.as_bytes()) {
+                                *dst = src.to_ascii_uppercase();
+                            }
+                            std::str::from_utf8(&buf[..len])
+                                .ok()
+                                .and_then(|s| plain.long_words.get(s))
+                        }
+                        _ => break,
                     };
                     match word {
                         Some(word) if word.special || word.follow & bit(bytes, at) != 0 => break,
@@ -398,7 +427,7 @@ impl TokenizerCore {
                     at = start + len + 2;
                     let longer = token_type == TokenType::STRING
                         && plain.follow[usize::from(bytes[start])] & bit(bytes, start + 1) != 0;
-                    if len == 0 || rest[len] != end || bytes.get(at) == Some(&end) || longer {
+                    if rest[len] != end || bytes.get(at) == Some(&end) || longer {
                         break;
                     }
                     (token_type, &sql[start + 1..at - 1])

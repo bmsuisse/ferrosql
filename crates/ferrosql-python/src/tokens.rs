@@ -10,11 +10,11 @@ use ferrosql_core::errors::SqlglotError;
 use ferrosql_core::tokenizer_core::TokenizerCore;
 use ferrosql_core::tokens::{self, TokenizerConfig};
 
-use pyo3::exceptions::PyNotImplementedError;
+use pyo3::exceptions::{PyIndexError, PyNotImplementedError, PyTypeError, PyValueError};
 use pyo3::intern;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
-use pyo3::types::{PyDict, PyList, PySet, PyString};
+use pyo3::types::{PyDict, PyList, PySet, PySlice, PyString};
 
 use crate::api::{dialects, either, has_custom_dialects, resolve, to_py_attached};
 use crate::errors::{TokenError, to_py};
@@ -115,6 +115,563 @@ impl Token {
     }
 }
 
+enum TokenEntry {
+    Raw(tokens::Token),
+    Py(Py<Token>),
+    Any(Py<PyAny>),
+}
+
+impl TokenEntry {
+    fn materialize(&mut self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        match self {
+            Self::Py(obj) => Ok(obj.clone_ref(py).into_any()),
+            Self::Any(obj) => Ok(obj.clone_ref(py)),
+            Self::Raw(_) => {
+                let placeholder = Self::Any(py.None());
+                let Self::Raw(raw) = std::mem::replace(self, placeholder) else {
+                    return Ok(py.None());
+                };
+                let obj = Py::new(py, Token(raw))?;
+                let out = obj.clone_ref(py).into_any();
+                *self = Self::Py(obj);
+                Ok(out)
+            }
+        }
+    }
+
+    fn clone_entry(&self, py: Python<'_>) -> Self {
+        match self {
+            Self::Raw(raw) => Self::Raw(raw.clone()),
+            Self::Py(obj) => Self::Py(obj.clone_ref(py)),
+            Self::Any(obj) => Self::Any(obj.clone_ref(py)),
+        }
+    }
+
+    fn from_py(obj: &Bound<'_, PyAny>) -> Self {
+        if let Ok(tok) = obj.cast::<Token>() {
+            Self::Py(tok.clone().unbind())
+        } else {
+            Self::Any(obj.clone().unbind())
+        }
+    }
+}
+
+struct TokenStore {
+    raw: Vec<tokens::Token>,
+    mixed: Option<Vec<TokenEntry>>,
+}
+
+impl TokenStore {
+    fn from_raw(raw: Vec<tokens::Token>) -> Self {
+        Self { raw, mixed: None }
+    }
+
+    fn from_mixed(items: Vec<TokenEntry>) -> Self {
+        Self {
+            raw: Vec::new(),
+            mixed: Some(items),
+        }
+    }
+
+    fn len(&self) -> usize {
+        match &self.mixed {
+            Some(items) => items.len(),
+            None => self.raw.len(),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    fn as_mixed(&mut self) -> &mut Vec<TokenEntry> {
+        if self.mixed.is_none() {
+            let raw = std::mem::take(&mut self.raw);
+            return self
+                .mixed
+                .insert(raw.into_iter().map(TokenEntry::Raw).collect());
+        }
+        self.mixed.get_or_insert_with(Vec::new)
+    }
+
+    fn clear(&mut self) {
+        self.raw.clear();
+        if let Some(items) = &mut self.mixed {
+            items.clear();
+        }
+    }
+
+    fn reverse(&mut self) {
+        match &mut self.mixed {
+            Some(items) => items.reverse(),
+            None => self.raw.reverse(),
+        }
+    }
+
+    fn clone_store(&self, py: Python<'_>) -> Self {
+        match &self.mixed {
+            Some(items) => Self::from_mixed(items.iter().map(|e| e.clone_entry(py)).collect()),
+            None => Self::from_raw(self.raw.clone()),
+        }
+    }
+}
+
+/// Lazy `collections.abc.MutableSequence` of [`Token`]s returned by `tokenize()`.
+/// Holds `Vec<tokens::Token>` directly in O(1) until an element is first accessed from Python.
+#[pyclass(sequence, module = "ferrosql.tokens")]
+pub struct TokenList {
+    items: Mutex<TokenStore>,
+}
+
+impl TokenList {
+    fn from_raw(tokens: Vec<tokens::Token>) -> Self {
+        Self {
+            items: Mutex::new(TokenStore::from_raw(tokens)),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, TokenStore> {
+        self.items.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn with_tokens<R>(
+        &self,
+        py: Python<'_>,
+        fun: impl FnOnce(&[tokens::Token]) -> R,
+    ) -> PyResult<R> {
+        let guard = self.lock();
+        match &guard.mixed {
+            None => Ok(fun(&guard.raw)),
+            Some(items) => {
+                let mut raw = Vec::with_capacity(items.len());
+                for entry in items {
+                    match entry {
+                        TokenEntry::Raw(tok) => raw.push(tok.clone()),
+                        TokenEntry::Py(obj) => raw.push(obj.borrow(py).0.clone()),
+                        TokenEntry::Any(obj) => {
+                            raw.push(obj.bind(py).cast::<Token>()?.get().0.clone())
+                        }
+                    }
+                }
+                Ok(fun(&raw))
+            }
+        }
+    }
+
+    pub(crate) fn replace_tokens<R>(
+        &self,
+        py: Python<'_>,
+        fun: impl FnOnce(&mut Vec<tokens::Token>) -> R,
+    ) -> PyResult<R> {
+        let mut guard = self.lock();
+        match &mut guard.mixed {
+            None => Ok(fun(&mut guard.raw)),
+            Some(items) => {
+                let mut raw = Vec::with_capacity(items.len());
+                for entry in items.iter() {
+                    match entry {
+                        TokenEntry::Raw(tok) => raw.push(tok.clone()),
+                        TokenEntry::Py(obj) => raw.push(obj.borrow(py).0.clone()),
+                        TokenEntry::Any(obj) => {
+                            raw.push(obj.bind(py).cast::<Token>()?.get().0.clone())
+                        }
+                    }
+                }
+                let result = fun(&mut raw);
+                *items = raw.into_iter().map(TokenEntry::Raw).collect();
+                Ok(result)
+            }
+        }
+    }
+
+    fn resolve_index(len: usize, index: isize) -> PyResult<usize> {
+        let idx = if index < 0 {
+            index.checked_add(len as isize)
+        } else {
+            Some(index)
+        };
+        match idx {
+            Some(i) if i >= 0 && (i as usize) < len => Ok(i as usize),
+            _ => Err(PyIndexError::new_err("list index out of range")),
+        }
+    }
+
+    fn slice_len(len: usize) -> isize {
+        len.min(isize::MAX as usize) as isize
+    }
+
+    fn materialize_all(py: Python<'_>, items: &mut [TokenEntry]) -> PyResult<Vec<Py<PyAny>>> {
+        let mut out = Vec::with_capacity(items.len());
+        for entry in items {
+            out.push(entry.materialize(py)?);
+        }
+        Ok(out)
+    }
+
+    fn read_other(py: Python<'_>, other: &Bound<'_, PyAny>) -> PyResult<Option<Vec<Py<PyAny>>>> {
+        if let Ok(list) = other.cast::<TokenList>() {
+            let borrowed = list.borrow();
+            let mut guard = borrowed.lock();
+            return Ok(Some(Self::materialize_all(py, guard.as_mixed())?));
+        }
+        if let Ok(list) = other.cast::<PyList>() {
+            return Ok(Some(list.iter().map(Bound::unbind).collect()));
+        }
+        Ok(None)
+    }
+}
+
+#[pyclass(module = "ferrosql.tokens")]
+struct TokenListIter {
+    list: Py<TokenList>,
+    index: usize,
+}
+
+#[pymethods]
+impl TokenListIter {
+    fn __iter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
+        slf
+    }
+
+    fn __next__(&mut self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
+        let bound = self.list.bind(py);
+        let list = bound.borrow();
+        let mut guard = list.lock();
+        let items = guard.as_mixed();
+        if self.index >= items.len() {
+            return Ok(None);
+        }
+        let item = items[self.index].materialize(py)?;
+        self.index += 1;
+        Ok(Some(item))
+    }
+}
+
+#[pymethods]
+impl TokenList {
+    #[new]
+    #[pyo3(signature = (iterable=None))]
+    fn py_new(iterable: Option<&Bound<'_, PyAny>>) -> PyResult<Self> {
+        let Some(iterable) = iterable else {
+            return Ok(Self {
+                items: Mutex::new(TokenStore::from_raw(Vec::new())),
+            });
+        };
+        let mut items = Vec::new();
+        for item in iterable.try_iter()? {
+            items.push(TokenEntry::from_py(&item?));
+        }
+        Ok(Self {
+            items: Mutex::new(TokenStore::from_mixed(items)),
+        })
+    }
+
+    fn __len__(&self) -> usize {
+        self.lock().len()
+    }
+
+    fn __bool__(&self) -> bool {
+        !self.lock().is_empty()
+    }
+
+    fn __getitem__<'py>(
+        &self,
+        py: Python<'py>,
+        key: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        if let Ok(slice) = key.cast::<PySlice>() {
+            let mut guard = self.lock();
+            let items = guard.as_mixed();
+            let indices = slice.indices(Self::slice_len(items.len()))?;
+            let out = PyList::empty(py);
+            let mut i = indices.start;
+            for _ in 0..indices.slicelength {
+                out.append(items[i as usize].materialize(py)?)?;
+                i += indices.step;
+            }
+            return Ok(out.into_any());
+        }
+        let index: isize = key.extract()?;
+        let mut guard = self.lock();
+        let items = guard.as_mixed();
+        let idx = Self::resolve_index(items.len(), index)?;
+        Ok(items[idx].materialize(py)?.into_bound(py))
+    }
+
+    fn __setitem__(&self, key: &Bound<'_, PyAny>, value: &Bound<'_, PyAny>) -> PyResult<()> {
+        if let Ok(slice) = key.cast::<PySlice>() {
+            let new_items: Vec<TokenEntry> = value
+                .try_iter()?
+                .map(|item| Ok(TokenEntry::from_py(&item?)))
+                .collect::<PyResult<_>>()?;
+            let mut guard = self.lock();
+            let items = guard.as_mixed();
+            let indices = slice.indices(Self::slice_len(items.len()))?;
+            if indices.step == 1 {
+                let start = indices.start.max(0) as usize;
+                let stop = indices.stop.max(start as isize) as usize;
+                let stop = stop.min(items.len());
+                items.splice(start..stop, new_items);
+                return Ok(());
+            }
+            if new_items.len() != indices.slicelength {
+                return Err(PyValueError::new_err(format!(
+                    "attempt to assign sequence of size {} to extended slice of size {}",
+                    new_items.len(),
+                    indices.slicelength
+                )));
+            }
+            let mut i = indices.start;
+            for item in new_items {
+                items[i as usize] = item;
+                i += indices.step;
+            }
+            return Ok(());
+        }
+        let index: isize = key.extract()?;
+        let mut guard = self.lock();
+        let items = guard.as_mixed();
+        let idx = Self::resolve_index(items.len(), index)?;
+        items[idx] = TokenEntry::from_py(value);
+        Ok(())
+    }
+
+    fn __delitem__(&self, key: &Bound<'_, PyAny>) -> PyResult<()> {
+        if let Ok(slice) = key.cast::<PySlice>() {
+            let mut guard = self.lock();
+            let items = guard.as_mixed();
+            let indices = slice.indices(Self::slice_len(items.len()))?;
+            if indices.step == 1 {
+                let start = indices.start.max(0) as usize;
+                let stop = indices.stop.max(start as isize) as usize;
+                let stop = stop.min(items.len());
+                items.drain(start..stop);
+                return Ok(());
+            }
+            let mut positions = Vec::with_capacity(indices.slicelength);
+            let mut i = indices.start;
+            for _ in 0..indices.slicelength {
+                positions.push(i as usize);
+                i += indices.step;
+            }
+            positions.sort_unstable_by(|a, b| b.cmp(a));
+            for pos in positions {
+                items.remove(pos);
+            }
+            return Ok(());
+        }
+        let index: isize = key.extract()?;
+        let mut guard = self.lock();
+        let items = guard.as_mixed();
+        let idx = Self::resolve_index(items.len(), index)?;
+        items.remove(idx);
+        Ok(())
+    }
+
+    fn __iter__(slf: PyRef<'_, Self>) -> PyResult<TokenListIter> {
+        let py = slf.py();
+        Ok(TokenListIter {
+            list: slf.into_pyobject(py)?.unbind(),
+            index: 0,
+        })
+    }
+
+    fn __reversed__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let mut guard = self.lock();
+        let out = PyList::empty(py);
+        for entry in guard.as_mixed().iter_mut().rev() {
+            out.append(entry.materialize(py)?)?;
+        }
+        out.call_method0(intern!(py, "__iter__"))
+    }
+
+    fn __contains__(&self, py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<bool> {
+        let mut guard = self.lock();
+        for entry in guard.as_mixed().iter_mut() {
+            if entry.materialize(py)?.bind(py).eq(value)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn __eq__(slf: PyRef<'_, Self>, other: &Bound<'_, PyAny>) -> PyResult<bool> {
+        let py = slf.py();
+        if slf.as_ptr() == other.as_ptr() {
+            return Ok(true);
+        }
+        if let Ok(other_list) = other.cast::<TokenList>() {
+            let borrowed = other_list.borrow();
+            let mut left = slf.lock();
+            let mut right = borrowed.lock();
+            let left = left.as_mixed();
+            let right = right.as_mixed();
+            if left.len() != right.len() {
+                return Ok(false);
+            }
+            for (a, b) in left.iter_mut().zip(right.iter_mut()) {
+                if !a
+                    .materialize(py)?
+                    .bind(py)
+                    .eq(b.materialize(py)?.bind(py))?
+                {
+                    return Ok(false);
+                }
+            }
+            return Ok(true);
+        }
+        if let Ok(other_list) = other.cast::<PyList>() {
+            let mut left = slf.lock();
+            let left = left.as_mixed();
+            if left.len() != other_list.len() {
+                return Ok(false);
+            }
+            for (a, b) in left.iter_mut().zip(other_list.iter()) {
+                if !a.materialize(py)?.bind(py).eq(b)? {
+                    return Ok(false);
+                }
+            }
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    fn __ne__(slf: PyRef<'_, Self>, other: &Bound<'_, PyAny>) -> PyResult<bool> {
+        Ok(!Self::__eq__(slf, other)?)
+    }
+
+    fn __add__<'py>(&self, py: Python<'py>, other: &Bound<'py, PyAny>) -> PyResult<TokenList> {
+        let Some(right) = Self::read_other(py, other)? else {
+            return Err(PyTypeError::new_err(format!(
+                "can only concatenate list or TokenList (not \"{}\") to TokenList",
+                other.get_type().name()?
+            )));
+        };
+        let mut guard = self.lock();
+        let left = guard.as_mixed();
+        let mut combined = Vec::with_capacity(left.len() + right.len());
+        for entry in left.iter() {
+            combined.push(entry.clone_entry(py));
+        }
+        for obj in right {
+            combined.push(TokenEntry::from_py(obj.bind(py)));
+        }
+        Ok(TokenList {
+            items: Mutex::new(TokenStore::from_mixed(combined)),
+        })
+    }
+
+    fn __iadd__(&self, other: &Bound<'_, PyAny>) -> PyResult<()> {
+        self.extend(other)
+    }
+
+    fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
+        let mut guard = self.lock();
+        let elems = Self::materialize_all(py, guard.as_mixed())?;
+        Ok(PyList::new(py, elems)?.repr()?.to_string())
+    }
+
+    fn append(&self, value: &Bound<'_, PyAny>) {
+        self.lock().as_mixed().push(TokenEntry::from_py(value));
+    }
+
+    fn extend(&self, iterable: &Bound<'_, PyAny>) -> PyResult<()> {
+        let mut added = Vec::new();
+        for item in iterable.try_iter()? {
+            added.push(TokenEntry::from_py(&item?));
+        }
+        self.lock().as_mixed().extend(added);
+        Ok(())
+    }
+
+    fn insert(&self, index: isize, value: &Bound<'_, PyAny>) {
+        let mut guard = self.lock();
+        let items = guard.as_mixed();
+        let len = items.len();
+        let pos = if index < 0 {
+            index.checked_add(len as isize).unwrap_or(0).max(0) as usize
+        } else {
+            (index as usize).min(len)
+        };
+        items.insert(pos, TokenEntry::from_py(value));
+    }
+
+    #[pyo3(signature = (index=-1))]
+    fn pop(&self, py: Python<'_>, index: isize) -> PyResult<Py<PyAny>> {
+        let mut guard = self.lock();
+        let items = guard.as_mixed();
+        let idx = Self::resolve_index(items.len(), index)?;
+        let mut entry = items.remove(idx);
+        entry.materialize(py)
+    }
+
+    fn remove(&self, py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<()> {
+        let mut guard = self.lock();
+        let items = guard.as_mixed();
+        for i in 0..items.len() {
+            if items[i].materialize(py)?.bind(py).eq(value)? {
+                items.remove(i);
+                return Ok(());
+            }
+        }
+        Err(PyValueError::new_err("TokenList.remove(x): x not in list"))
+    }
+
+    fn clear(&self) {
+        self.lock().clear();
+    }
+
+    fn copy(&self, py: Python<'_>) -> TokenList {
+        TokenList {
+            items: Mutex::new(self.lock().clone_store(py)),
+        }
+    }
+
+    #[pyo3(signature = (value, start=0, stop=None))]
+    fn index(
+        &self,
+        py: Python<'_>,
+        value: &Bound<'_, PyAny>,
+        start: isize,
+        stop: Option<isize>,
+    ) -> PyResult<usize> {
+        let mut guard = self.lock();
+        let items = guard.as_mixed();
+        let len = items.len() as isize;
+        let s = if start < 0 {
+            (start + len).max(0) as usize
+        } else {
+            start.min(len) as usize
+        };
+        let e = match stop {
+            None => items.len(),
+            Some(stop) if stop < 0 => (stop + len).max(0) as usize,
+            Some(stop) => stop.min(len) as usize,
+        };
+        for (i, entry) in items[s..e.max(s)].iter_mut().enumerate() {
+            if entry.materialize(py)?.bind(py).eq(value)? {
+                return Ok(s + i);
+            }
+        }
+        Err(PyValueError::new_err("value is not in list"))
+    }
+
+    fn count(&self, py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<usize> {
+        let mut guard = self.lock();
+        let mut count = 0;
+        for entry in guard.as_mixed().iter_mut() {
+            if entry.materialize(py)?.bind(py).eq(value)? {
+                count += 1;
+            }
+        }
+        Ok(count)
+    }
+
+    fn reverse(&self) {
+        self.lock().reverse();
+    }
+}
+
 /// `sqlglot.tokens.Tokenizer`; `ferrosql.dialects` has a subclass per dialect.
 #[pyclass(subclass)]
 pub struct Tokenizer {
@@ -192,7 +749,7 @@ impl Tokenizer {
         })
     }
 
-    fn tokenize<'py>(&self, py: Python<'py>, sql: &str) -> PyResult<Bound<'py, PyList>> {
+    fn tokenize(&self, py: Python<'_>, sql: &str) -> PyResult<TokenList> {
         // Skip GIL detach/reattach on short SQL where the bounce dominates runtime.
         let run = || {
             let mut core = self.core();
@@ -211,18 +768,18 @@ impl Tokenizer {
 
     /// The tokens scanned so far, also after an error.
     #[getter]
-    fn tokens<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
+    fn tokens(&self, py: Python<'_>) -> TokenList {
         let tokens = py.detach(|| self.core().tokens().to_vec());
-        PyList::new(py, tokens.into_iter().map(Token))
+        TokenList::from_raw(tokens)
     }
 }
 
-fn wrap_tokens_list<'py>(
-    py: Python<'py>,
+fn wrap_tokens_list(
+    py: Python<'_>,
     found: Result<Vec<tokens::Token>, SqlglotError>,
-) -> PyResult<Bound<'py, PyList>> {
+) -> PyResult<TokenList> {
     match found {
-        Ok(found) => PyList::new(py, found.into_iter().map(Token)),
+        Ok(found) => Ok(TokenList::from_raw(found)),
         Err(SqlglotError::Token(error)) => {
             let raised = TokenError::new_err(error.message);
             raised.value(py).setattr("start", error.start)?;
@@ -242,11 +799,7 @@ thread_local! {
     static FAST_TOKENIZER: RefCell<Option<CachedTokenizer>> = const { RefCell::new(None) };
 }
 
-fn tokenize_cached<'py>(
-    py: Python<'py>,
-    sql: &str,
-    spec: &str,
-) -> PyResult<Option<Bound<'py, PyList>>> {
+fn tokenize_cached(py: Python<'_>, sql: &str, spec: &str) -> PyResult<Option<TokenList>> {
     if spec.contains(',') || spec == "athena" {
         return Ok(None);
     }
@@ -305,11 +858,7 @@ fn tokenize_cached<'py>(
 
 /// Fast path used by `Dialect.tokenize` for unmodified built-in dialects.
 #[pyfunction]
-pub(crate) fn _fast_tokenize<'py>(
-    py: Python<'py>,
-    sql: &str,
-    spec: &str,
-) -> PyResult<Option<Bound<'py, PyList>>> {
+pub(crate) fn _fast_tokenize(py: Python<'_>, sql: &str, spec: &str) -> PyResult<Option<TokenList>> {
     if has_custom_dialects() {
         return Ok(None);
     }
@@ -336,7 +885,7 @@ pub fn tokenize<'py>(
         if let Some(spec) = spec
             && let Some(tokens) = tokenize_cached(py, sql, &spec)?
         {
-            return Ok(tokens.into_any());
+            return Ok(Py::new(py, tokens)?.into_bound(py).into_any());
         }
     }
     let dialect_cls = dialects(py)?.getattr(intern!(py, "Dialect"))?;

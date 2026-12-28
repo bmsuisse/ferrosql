@@ -377,12 +377,26 @@ pub(crate) fn wrap<'py>(py: Python<'py>, handle: &Handle) -> PyResult<Bound<'py,
     wrap_new(py, handle, kind, subclass, above)
 }
 
+/// Wraps a newly created detached root without registry/lock lookups or `holder()`.
+pub(crate) fn wrap_fresh_root<'py>(
+    py: Python<'py>,
+    ast: Ast,
+    root: NodeId,
+) -> PyResult<Bound<'py, Node>> {
+    let (kind, subclass) = (ast[root].kind, ast[root].subclass);
+    let handle = Handle::new(ast, root);
+    wrap_new(py, &handle, kind, subclass, None)
+}
+
 /// The objects of the statements of one parse, which share its arena.
 pub fn wrap_roots<'py>(
     py: Python<'py>,
     ast: Ast,
     roots: &[Option<NodeId>],
 ) -> PyResult<Vec<Option<Bound<'py, PyAny>>>> {
+    if let [Some(root)] = roots {
+        return Ok(vec![Some(wrap_fresh_root(py, ast, *root)?.into_any())]);
+    }
     let Some(first) = roots.iter().flatten().next().copied() else {
         return Ok(roots.iter().map(|_| None).collect());
     };

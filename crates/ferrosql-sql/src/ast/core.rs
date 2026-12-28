@@ -77,25 +77,20 @@ impl Ast {
     }
 
     // py: expressions/core.py::Expression.__init__
-    #[recursive::recursive]
     pub fn init<K: Into<Key>>(&mut self, id: NodeId, args: impl IntoIterator<Item = (K, Value)>) {
         let kind = self[id].kind;
         let args = args.into_iter();
         let own = &mut self[id].args;
         own.0.reserve_exact(args.size_hint().0);
+        let mut has_child = false;
         for (key, value) in args {
+            has_child |= matches!(value, Value::Node(_) | Value::List(_));
             own.insert(key.into(), value);
         }
         if kind.is_subclass(Kind::DateTrunc) {
             self.init_date_trunc(id);
         }
-        if !kind.info().is_primitive
-            && self[id]
-                .args
-                .0
-                .iter()
-                .any(|(_, value)| matches!(value, Value::Node(_) | Value::List(_)))
-        {
+        if !kind.info().is_primitive && has_child {
             let args = std::mem::take(&mut self[id].args);
             for (key, value) in &args.0 {
                 if matches!(value, Value::Node(_) | Value::List(_)) {

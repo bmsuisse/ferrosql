@@ -322,7 +322,7 @@ impl Generator {
         }
         self.ast.set_limit(limit);
         // What was made for a copied tree is garbage now: without this it piles up in the arena
-        if copy {
+        if copy && self.class == GeneratorClass::Athena {
             self.ast.truncate(nodes);
         }
         sql
@@ -333,8 +333,25 @@ impl Generator {
         if self.class == GeneratorClass::Athena {
             return crate::generators::athena::generate(self, root, copy);
         }
-        let root = self.ast.maybe_copy(root, copy);
-        let sql = self.generate_unchecked(root);
+        if !copy {
+            let sql = self.generate_unchecked(root);
+            return self.unported.finish("Generator", sql);
+        }
+        // Record in-place mutations in the arena undo log so `copy=True` skips deep-cloning the
+        // entire AST (and rolls back even on error).
+        let nodes = self.ast.node_count();
+        let state = self.ast.begin_undo();
+        if self.ast[root].parent.is_some() {
+            self.ast[root].parent = None;
+            self.ast[root].arg_key = None;
+            self.ast[root].index = None;
+        }
+        let mut sql = self.generate_unchecked(root);
+        // Check before `end_undo` truncates newly pushed nodes back down.
+        if self.ast.over_limit() {
+            sql = Err(too_deep());
+        }
+        self.ast.end_undo(state, nodes);
         self.unported.finish("Generator", sql)
     }
 

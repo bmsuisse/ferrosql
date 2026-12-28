@@ -2,12 +2,12 @@
 //! A [`Handle`] owns the tree it points into; merges and collects renumber nodes, so a [`NodeId`] must not outlive the [`Handle::with`] call that supplied it.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::mem;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError, Weak};
 
 use super::{Ast, Node, NodeId};
+use crate::trie::FastMap;
 
 /// Below this many nodes an arena is not worth collecting.
 const MIN_LIMIT: usize = 1024;
@@ -41,7 +41,7 @@ struct Place {
 struct Tree {
     ast: Ast,
     /// The one handle of each node that has any; these are the roots of a collection.
-    handles: HashMap<NodeId, Weak<Mutex<Place>>>,
+    handles: FastMap<NodeId, Weak<Mutex<Place>>>,
     /// Collect once the arena has more nodes than this.
     limit: usize,
 }
@@ -50,7 +50,7 @@ struct Tree {
 #[derive(Debug)]
 pub struct Session<'a> {
     pub ast: &'a mut Ast,
-    handles: &'a mut HashMap<NodeId, Weak<Mutex<Place>>>,
+    handles: &'a mut FastMap<NodeId, Weak<Mutex<Place>>>,
     tree: &'a Arc<Mutex<Tree>>,
 }
 
@@ -87,15 +87,21 @@ impl Session<'_> {
 
 impl Handle {
     pub fn new(ast: Ast, id: NodeId) -> Self {
+        let mut handles = FastMap::with_capacity_and_hasher(1, Default::default());
         let mut tree = Tree {
             ast,
-            ..Tree::default()
+            handles: FastMap::default(),
+            limit: 0,
         };
         tree.set_limit();
         let tree = Arc::new(Mutex::new(tree));
-        let Tree { ast, handles, .. } = &mut *lock(&tree);
-        let tree = &tree;
-        Session { ast, handles, tree }.handle(id)
+        let place = Arc::new(Mutex::new(Place {
+            tree: Arc::clone(&tree),
+            id,
+        }));
+        handles.insert(id, Arc::downgrade(&place));
+        lock(&tree).handles = handles;
+        Handle(place)
     }
 
     /// Runs `fun` with the arena of this node and `others`, merging arenas as needed.

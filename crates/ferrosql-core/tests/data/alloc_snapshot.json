@@ -1,8 +1,8 @@
 {
-  "generate_base": { "allocs": 62, "bytes": 14325 },
-  "generate_spark": { "allocs": 108, "bytes": 23617 },
-  "lineage_duckdb": { "allocs": 602, "bytes": 112340 },
-  "lineage_spark": { "allocs": 348, "bytes": 76461 },
+  "generate_base": { "allocs": 19, "bytes": 461 },
+  "generate_spark": { "allocs": 36, "bytes": 1105 },
+  "lineage_duckdb": { "allocs": 599, "bytes": 112468 },
+  "lineage_spark": { "allocs": 343, "bytes": 57933 },
   "optimize_base": { "allocs": 1746, "bytes": 177030 },
   "optimize_postgres": { "allocs": 1606, "bytes": 162277 },
   "parse_bigquery": { "allocs": 157, "bytes": 42025 },

@@ -462,18 +462,64 @@ pub struct Node {
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(std::mem::size_of::<Node>() == 144);
 
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 pub struct Ast {
     nodes: Vec<Node>,
     revision: u64,
     /// See [`Ast::set_limit`]; 0 is none.
     limit: usize,
+    /// While > 0, mutations to nodes with `idx < frozen_before` record an undo entry so
+    /// `generate(copy=True)` can mutate in place and roll back cleanly.
+    frozen_before: usize,
+    undo: Vec<(NodeId, Node)>,
+}
+
+impl Clone for Ast {
+    fn clone(&self) -> Self {
+        Self {
+            nodes: self.nodes.clone(),
+            revision: self.revision,
+            limit: self.limit,
+            frozen_before: 0,
+            undo: Vec::new(),
+        }
+    }
 }
 
 impl Ast {
     /// Changes whenever a node is borrowed to be edited; an equal value means no tree of the arena has changed.
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    pub(crate) fn begin_undo(&mut self) -> (usize, usize, u64) {
+        let state = (self.frozen_before, self.undo.len(), self.revision);
+        self.frozen_before = self.nodes.len();
+        state
+    }
+
+    pub(crate) fn end_undo(&mut self, state: (usize, usize, u64), truncate_to: usize) {
+        let (prev_frozen, prev_undo_len, prev_revision) = state;
+        self.frozen_before = prev_frozen;
+        self.nodes.truncate(truncate_to);
+        while self.undo.len() > prev_undo_len {
+            if let Some((id, node)) = self.undo.pop()
+                && id.idx() < self.nodes.len()
+            {
+                self.nodes[id.idx()] = node;
+            }
+        }
+        self.revision = prev_revision;
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn save_undo(&mut self, id: NodeId) {
+        if self.undo.iter().rev().take(16).any(|(s, _)| *s == id) {
+            return;
+        }
+        let snapshot = self.nodes[id.idx()].clone();
+        self.undo.push((id, snapshot));
     }
 
     #[doc(hidden)]
@@ -506,6 +552,9 @@ impl Index<NodeId> for Ast {
 impl IndexMut<NodeId> for Ast {
     fn index_mut(&mut self, id: NodeId) -> &mut Node {
         self.revision += 1;
+        if id.idx() < self.frozen_before {
+            self.save_undo(id);
+        }
         &mut self.nodes[id.idx()]
     }
 }

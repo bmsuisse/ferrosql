@@ -10,7 +10,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyList, PyString};
 
 use crate::api::{resolve, unlocked};
-use crate::tokens::Token as PyToken;
+use crate::tokens::{Token as PyToken, TokenList};
 
 /// `(token_type name, text, line, col, start, end, comments)`
 type Row = (String, String, usize, usize, usize, usize, Vec<String>);
@@ -104,7 +104,7 @@ fn unwrap_tokens(tokens: &Bound<'_, PyList>) -> PyResult<Vec<Token>> {
 pub fn public_anonymize<'py>(
     sql_or_tokens: &Bound<'py, PyAny>,
     dialect: Option<&Bound<'py, PyAny>>,
-) -> PyResult<Bound<'py, PyList>> {
+) -> PyResult<Bound<'py, PyAny>> {
     let py = sql_or_tokens.py();
     let dialect = resolve(dialect)?;
     let name = dialect.data.name;
@@ -114,7 +114,14 @@ pub fn public_anonymize<'py>(
         let tokens = unlocked(py, &dialect, || {
             anonymize::anonymize(sql, name, functions(&dialect))
         });
-        return wrap(tokens.ok_or_else(|| unknown(name))?);
+        return Ok(wrap(tokens.ok_or_else(|| unknown(name))?)?.into_any());
+    }
+    if let Ok(token_list) = sql_or_tokens.cast::<TokenList>() {
+        let found = token_list.borrow().replace_tokens(py, |tokens| {
+            anonymize::anonymize_tokens(tokens, name, functions(&dialect))
+        })?;
+        found.ok_or_else(|| unknown(name))?;
+        return Ok(sql_or_tokens.clone());
     }
     let list = sql_or_tokens.cast::<PyList>()?;
     let mut tokens = unwrap_tokens(list)?;
@@ -123,7 +130,7 @@ pub fn public_anonymize<'py>(
     })
     .ok_or_else(|| unknown(name))?;
     list.set_slice(0, list.len(), wrap(tokens)?.as_any())?;
-    Ok(list.clone())
+    Ok(list.clone().into_any())
 }
 
 // py: anonymize.py::render
@@ -131,9 +138,17 @@ pub fn public_anonymize<'py>(
 #[pyo3(name = "render", signature = (sql, tokens, dialect=None))]
 pub fn public_render(
     sql: &str,
-    tokens: &Bound<'_, PyList>,
+    tokens: &Bound<'_, PyAny>,
     dialect: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<String> {
+    let py = tokens.py();
     let name = resolve(dialect)?.data.name;
-    anonymize::render(sql, &unwrap_tokens(tokens)?, name).ok_or_else(|| unknown(name))
+    if let Ok(token_list) = tokens.cast::<TokenList>() {
+        let rendered = token_list
+            .borrow()
+            .with_tokens(py, |tokens| anonymize::render(sql, tokens, name))?;
+        return rendered.ok_or_else(|| unknown(name));
+    }
+    let list = tokens.cast::<PyList>()?;
+    anonymize::render(sql, &unwrap_tokens(list)?, name).ok_or_else(|| unknown(name))
 }

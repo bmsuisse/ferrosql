@@ -23,7 +23,7 @@ use pyo3::types::{PyBool, PyDict, PyList, PyString, PyTuple, PyType};
 
 use crate::errors::{self, level, to_py};
 use crate::expressions::overrides;
-use crate::expressions::{with_schema, wrap_roots};
+use crate::expressions::{with_schema, wrap_fresh_root, wrap_roots};
 
 /// `ferrosql.dialects`; `import` takes longer than writing a short query.
 pub(crate) fn dialects(py: Python<'_>) -> PyResult<&Bound<'_, PyModule>> {
@@ -352,9 +352,13 @@ fn _parse<'py>(
     dialect: Option<&Bound<'py, PyAny>>,
     into: Option<&Bound<'py, PyAny>>,
     opts: Option<&Bound<'py, PyDict>>,
-) -> PyResult<Vec<Option<Bound<'py, PyAny>>>> {
+) -> PyResult<Bound<'py, PyList>> {
     let (ast, roots) = parsed(py, sql, &resolve(dialect)?, into, opts)?;
-    wrap_roots(py, ast, &roots)
+    if let [Some(root)] = roots.as_slice() {
+        let node = wrap_fresh_root(py, ast, *root)?;
+        return PyList::new(py, [node]);
+    }
+    PyList::new(py, wrap_roots(py, ast, &roots)?)
 }
 
 // py: __init__.py::parse
@@ -366,7 +370,7 @@ fn parse<'py>(
     read: Option<&Bound<'py, PyAny>>,
     dialect: Option<&Bound<'py, PyAny>>,
     opts: Option<&Bound<'py, PyDict>>,
-) -> PyResult<Vec<Option<Bound<'py, PyAny>>>> {
+) -> PyResult<Bound<'py, PyList>> {
     _parse(py, sql, either(read, dialect)?, None, opts)
 }
 
@@ -394,7 +398,7 @@ pub fn parse_one<'py>(
     let dialect = resolve(either(read, dialect)?)?;
     let found = single_statement(sql, parsed(py, sql, &dialect, into, opts)?);
     let (ast, root) = found.map_err(|error| to_py(py, &error))?;
-    let node = crate::expressions::wrap(py, &ferrosql_core::ast::Handle::new(ast, root))?;
+    let node = wrap_fresh_root(py, ast, root)?;
     Ok(Some(node.into_any()))
 }
 
