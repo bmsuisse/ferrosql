@@ -989,13 +989,17 @@ impl Node {
             }
             false => {
                 let handle = handle(slf)?;
-                // The tree is locked and unlocked without the GIL: nothing waits for both
-                slf.py().detach(|| {
-                    handle.with(&[], |tree, id, _| match copy {
-                        true => dialect.generate(tree.ast, id, options),
-                        false => dialect.generate_in_place(tree.ast, id, options),
-                    })
-                })
+                let run = |tree: &mut Session<'_>, id: NodeId, opts: GeneratorOptions| match copy {
+                    true => dialect.generate(tree.ast, id, opts),
+                    false => dialect.generate_in_place(tree.ast, id, opts),
+                };
+                // Avoid GIL detach/reattach on small uncontended trees; fall back when busy/large.
+                match handle.try_with_small(512, |tree, id| run(tree, id, options.clone())) {
+                    Some(sql) => sql,
+                    None => slf
+                        .py()
+                        .detach(|| handle.with(&[], |tree, id, _| run(tree, id, options))),
+                }
             }
         };
         emit_logs(slf.py())?;

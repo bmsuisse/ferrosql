@@ -139,8 +139,9 @@ pub fn generator_options(
     options.pretty = PACKAGE
         .get_or_try_init(py, || Ok::<_, PyErr>(py.import("ferrosql")?.unbind()))?
         .bind(py)
-        .getattr(intern!(py, "pretty"))?
-        .is_truthy()?;
+        .dict()
+        .get_item(intern!(py, "pretty"))?
+        .is_some_and(|v| v.is_truthy().unwrap_or(false));
     let Some(kwargs) = kwargs.filter(|d| !d.is_empty()) else {
         return Ok(options);
     };
@@ -404,16 +405,20 @@ pub fn transpile_settings(
     identity: bool,
     error_level: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<(Dialect, Dialect, ParserOptions)> {
-    let write = match identity {
-        // Only None falls back to `read`: `""` names the base dialect
-        true => write.filter(|found| !found.is_none()).or(read),
-        false => write,
-    };
     let mut parser = ParserOptions::default();
     if let Some(found) = error_level {
         parser.error_level = level(found)?;
     }
-    let write = resolve(write)?;
+    let write_arg = match identity {
+        // Only None falls back to `read`: `""` names the base dialect
+        true => write.filter(|found| !found.is_none()),
+        false => write,
+    };
+    if identity && write_arg.is_none() {
+        let resolved = resolve(read)?;
+        return Ok((resolved.clone(), resolved, parser));
+    }
+    let write = resolve(write_arg)?;
     Ok((resolve(read)?, write, parser))
 }
 

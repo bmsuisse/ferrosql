@@ -130,6 +130,32 @@ impl Handle {
         }
     }
 
+    /// Runs `fun` without blocking when the arena is uncontended and has at most `max_nodes`.
+    /// Callers holding a Python GIL can use this to avoid a detach/reattach round-trip on small
+    /// trees while falling back to a detached [`Handle::with`] when locked or large.
+    pub fn try_with_small<R>(
+        &self,
+        max_nodes: usize,
+        fun: impl FnOnce(&mut Session, NodeId) -> R,
+    ) -> Option<R> {
+        self.assert_free();
+        let tree = self.tree();
+        let mut guard = tree.try_lock().ok()?;
+        if !self.is_in(&tree) || guard.ast.nodes.len() > max_nodes {
+            return None;
+        }
+        let Tree { ast, handles, .. } = &mut *guard;
+        HELD.with_borrow_mut(|held| held.push(Arc::as_ptr(&tree)));
+        let held = Held;
+        let tree = &tree;
+        let result = fun(&mut Session { ast, handles, tree }, self.id());
+        drop(held);
+        if guard.ast.nodes.len() > guard.limit {
+            guard.collect();
+        }
+        Some(result)
+    }
+
     /// Frees nodes no handle reaches; the arena does this by itself as it grows.
     pub fn collect(&self) {
         self.assert_free();

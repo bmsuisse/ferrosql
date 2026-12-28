@@ -87,8 +87,9 @@ class _AliasFlag:
 
 # Called once `ferrosql.dialects` exists, which is after this module
 def _install_alias_flags(dialect):
-    dialect.SUPPORTS_FORWARD_ALIAS_REFS = _AliasFlag(0)
-    dialect.PREFER_PROJECTION_ALIASES_IN_DOT_PATHS = _AliasFlag(1)
+    # Bypass `_Dialect.__setattr__` so module init does not trip `_mark_custom_dialect`.
+    type.__setattr__(dialect, "SUPPORTS_FORWARD_ALIAS_REFS", _AliasFlag(0))
+    type.__setattr__(dialect, "PREFER_PROJECTION_ALIASES_IN_DOT_PATHS", _AliasFlag(1))
 
 
 # optimizer/journal.py, whose journal is a list of the caller

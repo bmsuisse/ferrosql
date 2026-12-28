@@ -108,10 +108,15 @@ fn handed_back<'py>(expression: &Object<'py>, found: &Handle) -> PyResult<Bound<
 fn mapping(value: &Object<'_>, types: &mut Ast) -> PyResult<Mapping> {
     let _nesting = Nesting::enter()?;
     if let Ok(entries) = value.cast::<PyDict>() {
-        let entries = entries
-            .iter()
-            .map(|(key, value)| Ok((key.str()?.to_string(), mapping(&value, types)?)));
-        return Ok(Mapping::Dict(entries.collect::<PyResult<_>>()?));
+        let mut out = Vec::with_capacity(entries.len());
+        for (key, value) in entries {
+            let key = match key.cast::<PyString>() {
+                Ok(s) => s.to_cow()?.into_owned(),
+                Err(_) => key.str()?.to_cow()?.into_owned(),
+            };
+            out.push((key, mapping(&value, types)?));
+        }
+        return Ok(Mapping::Dict(out));
     }
     if let Ok(sql) = value.cast::<PyString>() {
         return Ok(Mapping::Type(sql.to_cow()?.into_owned()));
@@ -248,6 +253,7 @@ impl PySchema {
     #[new]
     #[pyo3(signature = (schema=None, visible=None, dialect=None, normalize=true, udf_mapping=None))]
     fn new(
+        py: Python<'_>,
         schema: Option<&Object<'_>>,
         visible: Option<&Object<'_>>,
         dialect: Option<&Object<'_>>,
@@ -262,12 +268,10 @@ impl PySchema {
             None => Ok(Mapping::Dict(Vec::new())),
         };
         let (tables, udfs, visible) = (read(schema)?, read(udf_mapping)?, read(visible)?);
-        let mut found = Python::attach(|py| {
-            Self::fail(
-                py,
-                MappingSchema::new(tables, udfs, types, dialect, normalize),
-            )
-        })?;
+        let mut found = Self::fail(
+            py,
+            MappingSchema::new(tables, udfs, types, dialect, normalize),
+        )?;
         found.visible = visible;
         let given = visible_given.map(|value| value.clone().unbind());
         Ok(Self(Mutex::new(found), given))

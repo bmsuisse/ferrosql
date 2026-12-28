@@ -1,7 +1,7 @@
 //! `Tokenizer`, `Token` and `TokenType` of `ferrosql-core`.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use ferrosql_core::athena::athena_tokenize;
@@ -33,17 +33,17 @@ impl TokenType {
     }
 }
 
-/// Cached singleton `Py<TokenType>` per variant so `Token.token_type` never allocates.
+/// Cached singleton `Py<TokenType>` per variant indexed by discriminant (`repr(u16)`).
 fn token_type_obj(py: Python<'_>, kind: tokens::TokenType) -> PyResult<Py<TokenType>> {
-    static CACHE: PyOnceLock<HashMap<tokens::TokenType, Py<TokenType>>> = PyOnceLock::new();
+    static CACHE: PyOnceLock<Vec<Py<TokenType>>> = PyOnceLock::new();
     let cache = CACHE.get_or_try_init(py, || {
-        let mut map = HashMap::with_capacity(tokens::TokenType::VARIANTS.len());
+        let mut vec = Vec::with_capacity(tokens::TokenType::VARIANTS.len());
         for &variant in tokens::TokenType::VARIANTS {
-            map.insert(variant, Py::new(py, TokenType(variant))?);
+            vec.push(Py::new(py, TokenType(variant))?);
         }
-        Ok::<_, PyErr>(map)
+        Ok::<_, PyErr>(vec)
     })?;
-    match cache.get(&kind) {
+    match cache.get(kind as usize) {
         Some(obj) => Ok(obj.clone_ref(py)),
         None => Py::new(py, TokenType(kind)),
     }
@@ -60,7 +60,7 @@ pub fn token_types(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
         .call((), Some(&members))
 }
 
-#[pyclass(frozen, freelist = 1024)]
+#[pyclass(frozen)]
 pub struct Token(pub tokens::Token);
 
 #[pymethods]
@@ -192,7 +192,7 @@ impl Tokenizer {
         })
     }
 
-    fn tokenize(&self, py: Python<'_>, sql: &str) -> PyResult<Vec<Token>> {
+    fn tokenize<'py>(&self, py: Python<'py>, sql: &str) -> PyResult<Bound<'py, PyList>> {
         // Skip GIL detach/reattach on short SQL where the bounce dominates runtime.
         let run = || {
             let mut core = self.core();
@@ -206,23 +206,23 @@ impl Tokenizer {
         } else {
             run()
         };
-        wrap_tokens(py, found)
+        wrap_tokens_list(py, found)
     }
 
     /// The tokens scanned so far, also after an error.
     #[getter]
-    fn tokens(&self, py: Python<'_>) -> Vec<Token> {
+    fn tokens<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
         let tokens = py.detach(|| self.core().tokens().to_vec());
-        tokens.into_iter().map(Token).collect()
+        PyList::new(py, tokens.into_iter().map(Token))
     }
 }
 
-fn wrap_tokens(
-    py: Python<'_>,
+fn wrap_tokens_list<'py>(
+    py: Python<'py>,
     found: Result<Vec<tokens::Token>, SqlglotError>,
-) -> PyResult<Vec<Token>> {
+) -> PyResult<Bound<'py, PyList>> {
     match found {
-        Ok(found) => Ok(found.into_iter().map(Token).collect()),
+        Ok(found) => PyList::new(py, found.into_iter().map(Token)),
         Err(SqlglotError::Token(error)) => {
             let raised = TokenError::new_err(error.message);
             raised.value(py).setattr("start", error.start)?;
@@ -233,40 +233,87 @@ fn wrap_tokens(
     }
 }
 
-thread_local! {
-    static FAST_TOKENIZERS: RefCell<HashMap<&'static str, TokenizerCore>> = RefCell::new(HashMap::new());
+struct CachedTokenizer {
+    spec: &'static str,
+    core: TokenizerCore,
 }
 
-fn tokenize_stock(py: Python<'_>, sql: &str, dialect: &Dialect) -> PyResult<Vec<Token>> {
-    let key = dialect.data.name;
-    let cached = FAST_TOKENIZERS.with(|cell| cell.borrow_mut().remove(key));
-    let mut core = match cached {
-        Some(core) => core,
-        None => dialect.tokenizer_of(dialect).map_err(|e| to_py(py, &e))?,
+thread_local! {
+    static FAST_TOKENIZER: RefCell<Option<CachedTokenizer>> = const { RefCell::new(None) };
+}
+
+fn tokenize_cached<'py>(
+    py: Python<'py>,
+    sql: &str,
+    spec: &str,
+) -> PyResult<Option<Bound<'py, PyList>>> {
+    if spec.contains(',') || spec == "athena" {
+        return Ok(None);
+    }
+    if sql.len() < DETACH_THRESHOLD {
+        let hit = FAST_TOKENIZER.with(|cell| {
+            let mut slot = cell.borrow_mut();
+            let cached = slot.as_mut()?;
+            if cached.spec == spec {
+                Some(cached.core.tokenize(sql).map_err(SqlglotError::from))
+            } else {
+                None
+            }
+        });
+        if let Some(found) = hit {
+            return Ok(Some(wrap_tokens_list(py, found)?));
+        }
+        let Ok(dialect) = Dialect::get_or_raise(spec) else {
+            return Ok(None);
+        };
+        if dialect.user.is_some() || !(dialect.data.name == spec || spec.is_empty()) {
+            return Ok(None);
+        }
+        let mut core = dialect.tokenizer_of(&dialect).map_err(|e| to_py(py, &e))?;
+        let found = core.tokenize(sql).map_err(SqlglotError::from);
+        FAST_TOKENIZER.with(|cell| {
+            *cell.borrow_mut() = Some(CachedTokenizer {
+                spec: dialect.data.name,
+                core,
+            });
+        });
+        return Ok(Some(wrap_tokens_list(py, found)?));
+    }
+    let taken = FAST_TOKENIZER.with(|cell| cell.borrow_mut().take());
+    let mut cached = match taken {
+        Some(cached) if cached.spec == spec => cached,
+        _ => {
+            let Ok(dialect) = Dialect::get_or_raise(spec) else {
+                return Ok(None);
+            };
+            if dialect.user.is_some() || !(dialect.data.name == spec || spec.is_empty()) {
+                return Ok(None);
+            }
+            let core = dialect.tokenizer_of(&dialect).map_err(|e| to_py(py, &e))?;
+            CachedTokenizer {
+                spec: dialect.data.name,
+                core,
+            }
+        }
     };
-    let found = if sql.len() >= DETACH_THRESHOLD {
-        py.detach(|| core.tokenize(sql).map_err(SqlglotError::from))
-    } else {
-        core.tokenize(sql).map_err(SqlglotError::from)
-    };
-    FAST_TOKENIZERS.with(|cell| {
-        cell.borrow_mut().insert(key, core);
+    let found = py.detach(|| cached.core.tokenize(sql).map_err(SqlglotError::from));
+    FAST_TOKENIZER.with(|cell| {
+        *cell.borrow_mut() = Some(cached);
     });
-    wrap_tokens(py, found)
+    Ok(Some(wrap_tokens_list(py, found)?))
 }
 
 /// Fast path used by `Dialect.tokenize` for unmodified built-in dialects.
 #[pyfunction]
-pub(crate) fn _fast_tokenize(
-    py: Python<'_>,
+pub(crate) fn _fast_tokenize<'py>(
+    py: Python<'py>,
     sql: &str,
     spec: &str,
-) -> PyResult<Option<Vec<Token>>> {
+) -> PyResult<Option<Bound<'py, PyList>>> {
     if has_custom_dialects() {
         return Ok(None);
     }
-    let dialect = Dialect::get_or_raise(spec).map_err(|e| to_py(py, &e))?;
-    Ok(Some(tokenize_stock(py, sql, &dialect)?))
+    tokenize_cached(py, sql, spec)
 }
 
 /// Tokenizes `sql` directly in Rust for stock built-in dialects, avoiding Python `Dialect` and
@@ -287,14 +334,9 @@ pub fn tokenize<'py>(
             Some(obj) => obj.cast::<PyString>().ok().and_then(|s| s.to_cow().ok()),
         };
         if let Some(spec) = spec
-            && !spec.contains(',')
-            && spec != "athena"
-            && let Ok(found) = Dialect::get_or_raise(&spec)
-            && found.user.is_none()
-            && (found.data.name == spec.as_ref() || spec.is_empty())
+            && let Some(tokens) = tokenize_cached(py, sql, &spec)?
         {
-            let tokens = tokenize_stock(py, sql, &found)?;
-            return Ok(PyList::new(py, tokens)?.into_any());
+            return Ok(tokens.into_any());
         }
     }
     let dialect_cls = dialects(py)?.getattr(intern!(py, "Dialect"))?;

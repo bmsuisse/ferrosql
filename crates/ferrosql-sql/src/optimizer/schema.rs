@@ -272,7 +272,7 @@ impl MappingSchema {
             host: None,
         };
         schema.mapping = match normalize {
-            true => schema.normalize_mapping(&mapping)?,
+            true => schema.normalize_mapping(mapping)?,
             false => mapping,
         };
         schema.udf_mapping = match normalize {
@@ -427,7 +427,72 @@ impl MappingSchema {
     }
 
     // py: schema.py::MappingSchema._normalize
-    fn normalize_mapping(&mut self, schema: &Mapping) -> Res<Mapping> {
+    fn normalize_mapping(&mut self, schema: Mapping) -> Res<Mapping> {
+        let depth = schema.depth();
+        if depth == 0 && schema.entries().is_empty() {
+            return Ok(Mapping::Dict(Vec::new()));
+        }
+        if depth >= 2 && is_uniform_mapping(&schema, depth - 1) {
+            return Ok(self.normalize_level(schema, depth - 1));
+        }
+        self.normalize_mapping_slow(&schema)
+    }
+
+    #[recursive::recursive]
+    fn normalize_level(&mut self, schema: Mapping, remaining: usize) -> Mapping {
+        let Mapping::Dict(mut entries) = schema else {
+            return schema;
+        };
+        let is_table = remaining > 0;
+        let mut has_dup = false;
+        for (key, value) in &mut entries {
+            let owned = std::mem::take(key);
+            *key = self.normalize_name_owned(owned, is_table);
+            if is_table {
+                let child = std::mem::take(value);
+                *value = self.normalize_level(child, remaining - 1);
+            }
+        }
+        if entries.len() <= 16 {
+            'outer: for i in 0..entries.len() {
+                for j in (i + 1)..entries.len() {
+                    if entries[i].0 == entries[j].0 {
+                        has_dup = true;
+                        break 'outer;
+                    }
+                }
+            }
+        } else {
+            let mut seen = HashMap::with_capacity_and_hasher(entries.len(), Default::default());
+            for (key, _) in &entries {
+                if seen.insert(key.as_str(), ()).is_some() {
+                    has_dup = true;
+                    break;
+                }
+            }
+        }
+        if !has_dup {
+            return Mapping::Dict(entries);
+        }
+        // Preserve first-seen key order with last-write-wins (or recursive dict merge), matching
+        // `nested_set`.
+        let mut out: Vec<(String, Mapping)> = Vec::with_capacity(entries.len());
+        for (key, value) in entries {
+            if let Some((_, existing)) = out.iter_mut().find(|(k, _)| k == &key) {
+                if is_table {
+                    merge_mapping(existing, value, remaining - 1);
+                } else {
+                    *existing = value;
+                }
+            } else {
+                out.push((key, value));
+            }
+        }
+        Mapping::Dict(out)
+    }
+
+    // Slow path for empty, non-dict, or ragged schemas so error messages match sqlglot verbatim.
+    fn normalize_mapping_slow(&mut self, schema: &Mapping) -> Res<Mapping> {
         let mut normalized = Mapping::Dict(Vec::new());
         let flat = flattened(schema, schema.depth().saturating_sub(1));
         let level = flat.first().map_or(0, Vec::len);
@@ -480,19 +545,16 @@ impl MappingSchema {
     // py: schema.py::MappingSchema._normalize_name
     /// Normalizes a name as an identifier of the dialect.
     pub fn normalize_name(&mut self, name: &str, is_table: bool) -> String {
-        if let Some(found) = self.name_cache.get(&(name.to_owned(), is_table)) {
-            return found.clone();
-        }
         // Plain ASCII identifiers parse to `Identifier(this=name, quoted=false)` without invoking
-        // the full tokenizer and parser.
+        // the full tokenizer, parser, or `name_cache`.
         if self.dialect.user.is_none() && is_plain_ascii_ident(name) {
-            let result = match self.normalize {
+            return match self.normalize {
                 true => fold_identifier_name(name, false, is_table, &self.dialect),
                 false => name.to_owned(),
             };
-            self.name_cache
-                .insert((name.to_owned(), is_table), result.clone());
-            return result;
+        }
+        if let Some(found) = self.name_cache.get(&(name.to_owned(), is_table)) {
+            return found.clone();
         }
         let options = ParserOptions {
             error_level: ErrorLevel::Immediate,
@@ -515,6 +577,16 @@ impl MappingSchema {
         self.name_cache
             .insert((name.to_owned(), is_table), result.clone());
         result
+    }
+
+    fn normalize_name_owned(&mut self, mut name: String, is_table: bool) -> String {
+        if self.dialect.user.is_none() && is_plain_ascii_ident(&name) {
+            if self.normalize {
+                fold_identifier_in_place(&mut name, false, is_table, &self.dialect);
+            }
+            return name;
+        }
+        self.normalize_name(&name, is_table)
     }
 
     // py: schema.py::normalize_name
@@ -823,6 +895,41 @@ fn is_plain_ascii_ident(name: &str) -> bool {
         && rest.iter().all(|&b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
+#[recursive::recursive]
+fn is_uniform_mapping(mapping: &Mapping, remaining: usize) -> bool {
+    let Mapping::Dict(entries) = mapping else {
+        return false;
+    };
+    if entries.is_empty() {
+        return false;
+    }
+    if remaining == 0 {
+        entries.iter().all(|(_, value)| !value.is_dict())
+    } else {
+        entries
+            .iter()
+            .all(|(_, value)| is_uniform_mapping(value, remaining - 1))
+    }
+}
+
+#[recursive::recursive]
+fn merge_mapping(dst: &mut Mapping, src: Mapping, remaining: usize) {
+    let (Mapping::Dict(dst_entries), Mapping::Dict(src_entries)) = (dst, src) else {
+        return;
+    };
+    for (key, value) in src_entries {
+        if let Some((_, existing)) = dst_entries.iter_mut().find(|(k, _)| k == &key) {
+            if remaining > 0 {
+                merge_mapping(existing, value, remaining - 1);
+            } else {
+                *existing = value;
+            }
+        } else {
+            dst_entries.push((key, value));
+        }
+    }
+}
+
 /// Folds a standalone identifier name identically to `normalize_identifier`.
 fn fold_identifier_name(text: &str, quoted: bool, is_table: bool, dialect: &Dialect) -> String {
     use NormalizationStrategy as Strategy;
@@ -845,6 +952,44 @@ fn fold_identifier_name(text: &str, quoted: bool, is_table: bool, dialect: &Dial
         (true, false) => text.to_uppercase(),
         (false, true) => text.to_ascii_lowercase(),
         (false, false) => text.to_lowercase(),
+    }
+}
+
+/// In-place variant of [`fold_identifier_name`] avoiding allocation for ASCII names.
+fn fold_identifier_in_place(text: &mut String, quoted: bool, is_table: bool, dialect: &Dialect) {
+    use NormalizationStrategy as Strategy;
+    let strategy = dialect.normalization_strategy;
+    match strategy {
+        Strategy::CaseSensitive => return,
+        Strategy::CaseInsensitiveExceptTables if is_table => return,
+        Strategy::CaseInsensitive
+        | Strategy::CaseInsensitiveUppercase
+        | Strategy::CaseInsensitiveExceptTables => {}
+        _ if quoted => return,
+        _ => {}
+    }
+    let upper = matches!(
+        strategy,
+        Strategy::Uppercase | Strategy::CaseInsensitiveUppercase
+    );
+    if text.is_ascii() {
+        if upper {
+            text.make_ascii_uppercase();
+        } else {
+            text.make_ascii_lowercase();
+        }
+    } else if upper {
+        *text = if dialect.ascii_only_normalization {
+            text.to_ascii_uppercase()
+        } else {
+            text.to_uppercase()
+        };
+    } else {
+        *text = if dialect.ascii_only_normalization {
+            text.to_ascii_lowercase()
+        } else {
+            text.to_lowercase()
+        };
     }
 }
 
