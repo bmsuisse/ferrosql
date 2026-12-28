@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.5.0
+
+- **SQL templating & safe parameter binding** across all four languages:
+  - **Rust** (`ferrosql::template` + new zero-dep `ferrosql-macros` proc-macro crate, enabled by default via
+    feature `macros`): Psycopg-style `:i`/`:ident`, `:l`/`:literal`, `:q`, `:table`, `:column` placeholders,
+    composable `Fragment`, `render()` / `bind()` (`$1`, `?`, `@p1`, `:1`, `%s`), plus inline variable capture,
+    shorthand, and explicit `k = v` in `sql!`, `render!`, `bind!`, and `fragment!`.
+  - **Python 3.14+**: native t-string (`t"..."`) templating with nested fragments and `ferrosql.bind(...)`.
+  - **TypeScript / Node / Bun**: tagged `sql`, `bind`, and `fragment` templates with `ident`/`i`, `table`,
+    `column`, and `literal`/`l` helpers.
+  - **C ABI & C#**: `ferrosql_template_render` / `ferrosql_template_bind` and `[InterpolatedStringHandler]`
+    `SqlTemplate` with `Sql.Render`, `Sql.Bind`, and `Sql.Fragment`.
+- **Lineage app & MCP server production hardening** (`ferrosql-lineage`):
+  - Removed the experimental label and documented **Scope & Coverage**.
+  - Added `--dialect <name>` flag, `GET /api/health`, Axum `DefaultBodyLimit`, security headers (`nosniff`,
+    `DENY`, `no-referrer`, CSP), `/api/sql` 1 MiB limit (`413`), serialized `POST /api/reload` (`409` on overlap),
+    clamped `neighborhood`/`impact` depths, graceful `SIGINT`/`SIGTERM` shutdown, machine-readable `coverage`
+    signals (`parse_errors`, `write_gaps`, `hook_files`, `complete`), and integration hardening tests.
+- **Performance (Waves 5–8):**
+  - Generator, optimizer, lineage, and parser allocation cuts (`generate_base` `130 -> 62`, `generate_spark`
+    `199 -> 108`, `optimize_base` `2,448 -> 1,746`, `optimize_postgres` `2,228 -> 1,606`, `lineage_duckdb`
+    `807 -> 602`, `lineage_spark` `461 -> 348`, `transpile_tsql_to_bq` `442 -> 261`).
+  - Zero-clone O(N) `MappingSchema` normalization with in-place ASCII identifier folding and direct `PyDict`
+    conversion (`ensure_schema` 2.89× faster on a 432-column schema).
+  - Lazy PyO3 `LineageNode` (`expression`, `source`, `payload`), Rust-side `walk()` and `to_html()`, single-slot
+    MRU `FAST_TOKENIZER` with flat `TokenType` cache and direct `PyList` construction, `Handle::try_with_small`
+    avoiding GIL bounce on small `Node.sql()`, single dialect resolve in `transpile()`, and unlocked stock-dialect
+    fast path (fixed `_install_alias_flags` tripping `_mark_custom_dialect` at import time).
+  - Verified Wave 8 PGO geomean speedups vs `sqlglot[c]` (compiled) / pure `sqlglot`:
+    `tokenize` **4.1× / 21.1×** (`identity-tokenize` `5.54 -> 0.99 µs`),
+    `parse` **8.6× / 29.3×**, `generate` **8.8× / 18.6×**,
+    `transpile` **26.5× / 75.0×** (`tpch-transpile-duckdb` **92.9× / 242.3×**),
+    `optimize` **13.2× / 21.9×**, `lineage` **11.7× / 22.1×**.
+- **Fixed:** restored `Kind::Select` and `Kind::TableAlias` AST arg insertion order to match `sqlglot`.
+
 ## 0.4.0
 
 The lineage app and its MCP server are experimental: do not drop or rename a column on their word

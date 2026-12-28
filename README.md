@@ -69,6 +69,42 @@ print(execute("SELECT SUM(n) AS s FROM t", tables={"t": [{"n": 1}, {"n": 2}]}).r
 # [(3,)]
 ```
 
+## Performance
+
+Measured on `0.5.0` (`bf78a87`, PGO wheel, single core, nothing cached) against `sqlglot[c]==30.41.0`
+(compiled C extension) and pure `sqlglot==30.41.0`, AMD Ryzen 9 7900X3D (24 threads), Python 3.13.17,
+median over 3 rounds, load 1.4–3.0.
+
+Geometric-mean speedup across TPC-H, TPC-DS and identity corpora (DuckDB and Databricks):
+
+| Operation | vs `sqlglot[c]` | vs pure `sqlglot` |
+|---|--:|--:|
+| `tokenize` | **4.1×** | **21.1×** |
+| `parse` | **8.6×** | **29.3×** |
+| `generate` | **8.8×** | **18.6×** |
+| `transpile` | **26.5×** | **75.0×** |
+| `optimize` | **13.2×** | **21.9×** |
+| `lineage` | **11.7×** | **22.1×** |
+
+Representative median latency (`µs` per statement, DuckDB except where noted):
+
+| Task | `ferrosql` | `sqlglot[c]` | pure `sqlglot` | vs `sqlglot[c]` |
+|---|--:|--:|--:|--:|
+| TPC-H tokenize | 8.74 µs | 34.48 µs | 197.91 µs | 3.9× |
+| TPC-H parse | 16.52 µs | 156.99 µs | 545.69 µs | 9.5× |
+| TPC-H generate | 13.40 µs | 115.63 µs | 259.98 µs | 8.6× |
+| TPC-H transpile (`duckdb → databricks`) | 3.69 µs | 342.93 µs | 894.66 µs | **92.9×** |
+| TPC-H transpile (`databricks → duckdb`) | 4.79 µs | 257.56 µs | 746.83 µs | **53.8×** |
+| TPC-H optimize | 420.62 µs | 5,653.75 µs | 9,173.30 µs | 13.4× |
+| TPC-H lineage | 79.62 µs | 937.61 µs | 1,785.16 µs | 11.8× |
+| TPC-DS parse | 37.11 µs | 324.99 µs | 1,207.13 µs | 8.8× |
+| TPC-DS transpile (`duckdb → databricks`) | 29.38 µs | 620.87 µs | 1,825.21 µs | 21.1× |
+| TPC-DS optimize | 898.06 µs | 11,795.00 µs | 20,014.62 µs | 13.1× |
+| TPC-DS lineage | 203.02 µs | 2,490.44 µs | 4,565.97 µs | 12.3× |
+
+See [the performance page](https://bmsuisse.github.io/ferrosql/performance.html) for multi-core batch
+throughput, caching, and how to reproduce.
+
 ## SQL templating
 
 Values in a template become escaped literals (or bind parameters with `bind` / `bind!`), never raw
@@ -213,7 +249,7 @@ scan covered. Check `unresolved`, `used_by_unknown`, `coverage`, and external no
 before dropping or renaming a column.
 
 ```sh
-uvx ferrosql@0.4.0 lineage path/to/sql
+uvx ferrosql@0.5.0 lineage path/to/sql
 # from a checkout of this repository (needs Rust):
 cargo run --release -p ferrosql-lineage -- examples/lineage/jaffle_shop
 ```
@@ -244,7 +280,7 @@ codex plugin marketplace add https://github.com/bmsuisse/ferrosql.git && codex p
 agy plugin install https://github.com/bmsuisse/ferrosql.git
 
 # Any other MCP client: a stdio server
-uvx ferrosql@0.4.0 lineage mcp /path/to/sql
+uvx ferrosql@0.5.0 lineage mcp /path/to/sql
 ```
 
 Then ask, for example: "Where does `marts.customers.customer_lifetime_value` come from?" or
