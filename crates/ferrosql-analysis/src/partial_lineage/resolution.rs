@@ -195,6 +195,14 @@ pub(crate) enum Resolution {
         name: String,
         fields: Vec<String>,
     },
+    /// An outer relation which a closer scope's open relation(s) (or a same-scope known column)
+    /// may shadow with a struct column in Spark/Databricks.
+    Shadowed {
+        scope: ScopeId,
+        relation: Relation,
+        column: String,
+        by: Vec<Relation>,
+    },
     Unresolved(Unresolved),
 }
 
@@ -1286,6 +1294,8 @@ impl<'a, 'l> Analysis<'a, 'l> {
         let mut missing = None;
         // One without a schema may lack the column, which then is of an outer one of that name
         let mut open: Option<(Relation, Resolution)> = None;
+        // Closer scopes' open relations that may have a struct column `parts[0]` in Spark
+        let mut inner_open: Vec<Relation> = Vec::new();
         let mut filtered = false;
         let mut current = Some(scope);
         while let Some(of) = current {
@@ -1360,6 +1370,34 @@ impl<'a, 'l> Analysis<'a, 'l> {
                             candidates: vec![self.describe(inner), self.describe(relation)],
                         });
                     }
+                    if listed && !inner_open.is_empty() {
+                        return Resolution::Shadowed {
+                            scope: of,
+                            relation: relation.clone(),
+                            column: parts[split].clone(),
+                            by: inner_open,
+                        };
+                    }
+                    if split == 1
+                        && super::is_spark(self.dialect)
+                        && !self.closed_only
+                        && columns.open
+                        && !columns.has(&parts[split])
+                    {
+                        let by: Vec<Relation> = relations
+                            .iter()
+                            .filter(|r| self.columns(r).has(&parts[0]))
+                            .cloned()
+                            .collect();
+                        if !by.is_empty() {
+                            return Resolution::Shadowed {
+                                scope: of,
+                                relation: relation.clone(),
+                                column: parts[split].clone(),
+                                by,
+                            };
+                        }
+                    }
                     if columns.has(&parts[split]) {
                         return resolution;
                     }
@@ -1370,14 +1408,22 @@ impl<'a, 'l> Analysis<'a, 'l> {
                     missing.get_or_insert(resolution);
                 }
             }
-            // A field of a column of this scope comes before an outer relation
-            if parts.len() > 1
-                && super::is_spark(self.dialect)
-                && relations.iter().any(|r| self.columns(r).has(&parts[0]))
-            {
-                break;
+            let next = self.outer(of);
+            if parts.len() > 1 && super::is_spark(self.dialect) {
+                // A field of a column of this scope comes before an outer relation
+                if relations.iter().any(|r| self.columns(r).has(&parts[0])) {
+                    break;
+                }
+                // An open relation of this scope may have a struct column `parts[0]`
+                if next.is_some() && !self.closed_only && open.is_none() {
+                    for r in relations.iter() {
+                        if self.columns(r).open {
+                            inner_open.push(r.clone());
+                        }
+                    }
+                }
             }
-            current = self.outer(of);
+            current = next;
         }
         if let Some((_, resolution)) = open {
             return resolution;

@@ -275,6 +275,9 @@ K = "PIVOT (max(pay) FOR k IN ('K' AS p)) x"
         ("SELECT l.v FROM hr.sal t JOIN LATERAL (SELECT t.pay AS v FROM s.t t) l ON true", None, {"t": {"sal"}, "l": None}),
         ("SELECT (SELECT max(t.pay) FROM s.t t) FROM hr.sal t", None, {"t": {"sal"}}),
         ("SELECT (SELECT max(t.pay) FROM hr.sal t) FROM hr.sal t", {"sal.pay"}, {"t": {"sal"}}),
+        # An open inner relation may shadow an outer qualifier with a struct column
+        ("SELECT l.v AS o FROM pub.t t JOIN LATERAL (SELECT t.k AS v FROM hr.sal) l ON true", None, {"t": {"t"}, "l": None}),
+        ("SELECT (SELECT t.k FROM hr.sal) AS o FROM pub.t t", None, {"t": {"t"}}),
         # A column comes before a key which a join hides
         ("SELECT t.id FROM (SELECT id, a AS t FROM s.c) c JOIN hr.sal t USING (id)", None, {"c": {"c"}, "t": {"sal"}}),
     ],

@@ -254,3 +254,133 @@ fn an_alias_used_again_inside_parentheses_is_not_that_relation() {
     let pivot = "((SELECT id FROM s.a) k PIVOT (max(id) FOR id IN (1))) r6";
     assert_eq!(outputs(&format!("SELECT * FROM ({pivot}) k")), "*=?");
 }
+
+#[test]
+fn spark_open_inner_relation_shadows_outer_qualifier() {
+    use ferrosql::partial_lineage::Unresolved;
+
+    let databricks = Dialect::get_or_raise("databricks").unwrap();
+    let duckdb = Dialect::get_or_raise("duckdb").unwrap();
+    let closed = |cols: &[&str]| TableSchema {
+        columns: cols.iter().map(|&c| (c.to_owned(), None)).collect(),
+        complete: true,
+    };
+    let assert_ambiguous = |sql: &str, dialect: &Dialect, schema: NamedTables, want: &[&str]| {
+        let found = partial_lineage(sql, dialect, |c, d, n| schema.get(c, d, n)).unwrap();
+        let col = &found.columns[0];
+        assert!(!col.is_complete(), "{sql}: {col:?}");
+        assert!(col.sources.is_empty(), "{sql}: {col:?}");
+        match col.unresolved.as_slice() {
+            [Unresolved::Ambiguous { candidates, .. }] => {
+                for expected in want {
+                    assert!(
+                        candidates.iter().any(|c| c == expected),
+                        "{sql}: missing {expected} in {candidates:?}"
+                    );
+                }
+            }
+            other => panic!("{sql}: expected Ambiguous, got {other:?}"),
+        }
+    };
+
+    let lateral =
+        "SELECT l.v AS o FROM pub.t t JOIN LATERAL (SELECT t.k AS v FROM hr.sal) l ON true";
+    let scalar = "SELECT (SELECT t.k FROM hr.sal) AS o FROM pub.t t";
+    // `partial_lineage` stops at `LATERAL` subqueries (`Unsupported`), so `lateral` is incomplete
+    // with empty sources; `blocks.rs` verifies the inner `LATERAL` block directly.
+    for schema in [
+        NamedTables::new(Vec::<(&str, TableSchema)>::new(), &databricks),
+        NamedTables::new([("pub.t", closed(&["k"]))], &databricks),
+    ] {
+        let col = partial_lineage(lateral, &databricks, |c, d, n| schema.get(c, d, n))
+            .unwrap()
+            .columns
+            .remove(0);
+        assert!(!col.is_complete() && col.sources.is_empty(), "{col:?}");
+    }
+    assert_ambiguous(
+        scalar,
+        &databricks,
+        NamedTables::new(Vec::<(&str, TableSchema)>::new(), &databricks),
+        &["hr.sal", "pub.t"],
+    );
+    assert_ambiguous(
+        scalar,
+        &databricks,
+        NamedTables::new([("pub.t", closed(&["k"]))], &databricks),
+        &["hr.sal", "pub.t"],
+    );
+
+    // Multi-level nesting across a closed inner + open middle relation
+    let nested = "SELECT (SELECT (SELECT t.k FROM pub.c) FROM hr.sal) AS o FROM pub.t t";
+    let c_only = NamedTables::new([("pub.c", closed(&["a"]))], &databricks);
+    assert_ambiguous(nested, &databricks, c_only, &["hr.sal", "pub.t"]);
+
+    // Same-scope known struct column fallback
+    let same_scope = "SELECT t.k AS o FROM pub.t t JOIN (SELECT a AS t FROM hr.sal) s ON true";
+    assert_ambiguous(
+        same_scope,
+        &databricks,
+        NamedTables::new(Vec::<(&str, TableSchema)>::new(), &databricks),
+        &["s", "pub.t"],
+    );
+
+    // Negative controls: closed inner without `t` -> complete pub.t.k
+    let no_t = NamedTables::new([("hr.sal", closed(&["a", "b"]))], &databricks);
+    let col = partial_lineage(scalar, &databricks, |c, d, n| no_t.get(c, d, n))
+        .unwrap()
+        .columns
+        .remove(0);
+    assert!(col.is_complete(), "{scalar}: {col:?}");
+    assert_eq!(
+        col.sources
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>(),
+        ["pub.t.k"]
+    );
+
+    // Negative control: closed inner with `t` -> complete hr.sal.t.k
+    let has_t = NamedTables::new([("hr.sal", closed(&["t", "a"]))], &databricks);
+    let col = partial_lineage(scalar, &databricks, |c, d, n| has_t.get(c, d, n))
+        .unwrap()
+        .columns
+        .remove(0);
+    assert!(col.is_complete(), "{scalar}: {col:?}");
+    assert_eq!(
+        col.sources
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>(),
+        ["hr.sal.t.k"]
+    );
+
+    // Negative control: DuckDB has no struct-column shadowing over an outer relation
+    let col = partial_lineage(scalar, &duckdb, |_, _, _| None)
+        .unwrap()
+        .columns
+        .remove(0);
+    assert!(col.is_complete(), "{scalar}: {col:?}");
+    assert_eq!(
+        col.sources
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>(),
+        ["pub.t.k"]
+    );
+
+    // Negative control: same-scope join stays sharp on pub.t.k
+    let join = "SELECT t.k AS o FROM pub.t t JOIN hr.sal s ON t.id = s.id";
+    let col = partial_lineage(join, &databricks, |_, _, _| None)
+        .unwrap()
+        .columns
+        .remove(0);
+    assert!(col.is_complete(), "{col:?}");
+    assert_eq!(
+        col.sources
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>(),
+        ["pub.t.k"]
+    );
+}

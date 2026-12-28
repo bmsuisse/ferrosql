@@ -1287,6 +1287,26 @@ impl<'a, 'l> Graph<'a, 'l> {
                 Some(child) => self.nodes[node].downstream.push(child),
                 None => self.gap(node, parts.join("."), not_followed()),
             },
+            Resolution::Shadowed {
+                relation,
+                column,
+                by,
+                ..
+            } => {
+                let mut candidates = Vec::with_capacity(by.len() + 1);
+                for candidate in by.iter().chain(std::iter::once(&relation)) {
+                    let name = self.analysis.describe(candidate);
+                    if !self.analysis.spend(size(&name)) {
+                        break;
+                    }
+                    candidates.push(name);
+                }
+                self.gap(
+                    node,
+                    parts.join("."),
+                    Unresolved::Ambiguous { column, candidates },
+                );
+            }
             Resolution::Unresolved(mut gap) => {
                 let name = parts.join(".");
                 let mut carried = Vec::new();

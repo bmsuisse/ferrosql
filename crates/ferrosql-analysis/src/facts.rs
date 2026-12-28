@@ -1106,6 +1106,9 @@ impl<'a, 'l, 't> Reader<'a, 'l, 't> {
             Resolution::Relations {
                 scope, relations, ..
             } => Some((scope, relations)),
+            Resolution::Shadowed {
+                scope, relation, ..
+            } => Some((scope, vec![relation])),
             _ => None,
         }
     }
@@ -1304,6 +1307,13 @@ impl<'a, 'l, 't> Reader<'a, 'l, 't> {
             Resolution::Alias { projection, .. } => {
                 let found = self.reads(projection);
                 self.add(read, &found);
+            }
+            Resolution::Shadowed { relation, by, .. } => {
+                read.complete = false;
+                for inner in &by {
+                    self.relation(inner, read);
+                }
+                self.relation(&relation, read);
             }
             Resolution::Unresolved(gap) => {
                 read.complete = false;

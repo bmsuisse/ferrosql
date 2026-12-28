@@ -796,6 +796,9 @@ impl Checker<'_, '_, '_, '_> {
                 self.report
                     .suggest(DiagnosticKind::AmbiguousColumn, span, message, found);
             }
+            Resolution::Shadowed { .. } => {
+                self.hint(scope, &identifiers, &parts);
+            }
             _ => {}
         }
     }

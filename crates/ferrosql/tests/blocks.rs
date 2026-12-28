@@ -489,3 +489,72 @@ fn does_not_guess_where_the_alias_is_possible() {
     let key = found.ast.this(order).as_node().unwrap();
     assert!(render_physical(&found, 0, key, short).is_err());
 }
+
+#[test]
+fn spark_correlated_ref_across_open_inner_is_not_physical() {
+    use ferrosql::partial_lineage::TableSchema;
+
+    let databricks = Dialect::get_or_raise("databricks").unwrap();
+    let duckdb = Dialect::get_or_raise("duckdb").unwrap();
+    let lateral =
+        "SELECT l.v AS o FROM pub.t t JOIN LATERAL (SELECT t.k AS v FROM hr.sal) l ON true";
+    let scalar = "SELECT (SELECT t.k FROM hr.sal) AS o FROM pub.t t";
+
+    for sql in [lateral, scalar] {
+        let found = query_blocks(sql, &databricks, |_, _, _| None).unwrap();
+        let inner = &found.blocks[1];
+        let proj = inner.projections[0].node;
+        assert!(
+            render_physical(&found, 1, proj, short).is_err(),
+            "inner projection should not render: {sql}"
+        );
+        if sql == lateral {
+            let l_rel = found.blocks[0]
+                .relations
+                .iter()
+                .find(|r| r.alias == "l")
+                .unwrap();
+            assert!(!l_rel.complete, "{l_rel:?}");
+            let mut tables: Vec<String> = l_rel.tables.iter().map(ToString::to_string).collect();
+            tables.sort();
+            assert_eq!(tables, ["hr.sal", "pub.t"]);
+            let root_proj = found.blocks[0].projections[0].node;
+            assert!(render_physical(&found, 0, root_proj, short).is_err());
+        }
+        // Complete inner schema without `t` keeps the correlated ref complete and renderable
+        let known = query_blocks(sql, &databricks, |_, _, table| {
+            (table == "sal").then(|| TableSchema {
+                columns: vec![("a".into(), None), ("b".into(), None)],
+                complete: true,
+            })
+        })
+        .unwrap();
+        assert_eq!(
+            render_physical(&known, 1, known.blocks[1].projections[0].node, short).as_deref(),
+            Ok("t.k"),
+            "{sql}"
+        );
+        // DuckDB has no struct-column shadowing over an outer relation
+        let duck = query_blocks(sql, &duckdb, |_, _, _| None).unwrap();
+        assert_eq!(
+            render_physical(&duck, 1, duck.blocks[1].projections[0].node, short).as_deref(),
+            Ok("t.k"),
+            "{sql}"
+        );
+    }
+
+    // Ordinary same-scope join with open `hr.sal` stays complete and renderable
+    let join = query_blocks(
+        "SELECT t.k AS o FROM pub.t t JOIN hr.sal s ON t.id = s.id",
+        &databricks,
+        |_, _, _| None,
+    )
+    .unwrap();
+    let on = join.blocks[0].joins[0].on[0].node;
+    assert_eq!(
+        render_physical(&join, 0, on, short).as_deref(),
+        Ok("t.id = sal.id")
+    );
+    let proj = join.blocks[0].projections[0].node;
+    assert_eq!(render_physical(&join, 0, proj, short).as_deref(), Ok("t.k"));
+}

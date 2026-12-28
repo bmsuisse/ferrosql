@@ -340,21 +340,43 @@ fn columns(sql: &str) -> Vec<(String, String, bool)> {
 
 #[test]
 fn columns_read_their_expression() {
-    let found = columns(
-        "WITH c AS (SELECT v.a FROM v JOIN w ON v.k = w.k) \
-         SELECT t.a, c.a AS b, count(*) AS n, (SELECT max(s.x) FROM s WHERE s.k = t.k) AS m, 1 AS one \
-         FROM t JOIN c ON t.k = c.a",
-    );
+    let sql = "WITH c AS (SELECT v.a FROM v JOIN w ON v.k = w.k) \
+               SELECT t.a, c.a AS b, count(*) AS n, (SELECT max(s.x) FROM s WHERE s.k = t.k) AS m, 1 AS one \
+               FROM t JOIN c ON t.k = c.a";
+    let found = columns(sql);
+    // On schema-less Databricks, open inner `s` may shadow outer `t` via a struct column `s.t.k`
     let expected = [
-        ("a", "t"),
-        ("b", "v w"),
-        ("n", "t v w"),
-        ("m", "s t"),
-        ("one", ""),
+        ("a", "t", true),
+        ("b", "v w", true),
+        ("n", "t v w", true),
+        ("m", "s t", false),
+        ("one", "", true),
     ];
-    for (column, (name, reads)) in found.iter().zip(expected) {
-        assert_eq!(column, &(name.to_owned(), reads.to_owned(), true));
+    for (column, (name, reads, complete)) in found.iter().zip(expected) {
+        assert_eq!(column, &(name.to_owned(), reads.to_owned(), complete));
     }
+    // On DuckDB (no Spark struct shadowing) and on Databricks with complete `s`, `m` stays complete
+    let duckdb = one(sql, "duckdb")
+        .columns
+        .into_iter()
+        .map(|c| (c.name, names(&c.reads), c.complete))
+        .find(|c| c.0 == "m")
+        .unwrap();
+    assert_eq!(duckdb, ("m".into(), "s t".into(), true));
+    let databricks = Dialect::get_or_raise("databricks").unwrap();
+    let typed = query_facts(sql, &databricks, |_, _, table| {
+        (table == "s").then(|| TableSchema {
+            columns: vec![("x".into(), None), ("k".into(), None)],
+            complete: true,
+        })
+    })
+    .unwrap();
+    let m = typed.statements[0]
+        .columns
+        .iter()
+        .find(|c| c.name == "m")
+        .unwrap();
+    assert_eq!((names(&m.reads), m.complete), ("s t".into(), true));
 }
 
 #[test]
