@@ -412,6 +412,7 @@ impl Generator {
                 .flags
                 .expressions_without_nested_ctes
                 .contains(&self.ast[expression].kind)
+            && self.ast.may_hold(Kind::With)
             && self
                 .ast
                 .find_all(expression, &[Kind::With], true)

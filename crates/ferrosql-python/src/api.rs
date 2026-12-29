@@ -1,7 +1,6 @@
 //! Dialect resolution and the parse, transpile and generate entry points over `ferrosql-core`.
 
 use std::collections::BTreeSet;
-use std::ffi::CString;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use ferrosql_core::ast::{Ast, Kind, NodeId};
@@ -21,6 +20,7 @@ use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyBool, PyDict, PyList, PyString, PyTuple, PyType};
 
+use crate::code;
 use crate::errors::{self, level, to_py};
 use crate::expressions::overrides;
 use crate::expressions::{with_schema, wrap_fresh_root, wrap_roots};
@@ -454,9 +454,12 @@ fn transpile(
     }
     let options = generator_options(py, copied.as_ref().or(opts));
     if let (Ok(options), None) = (&options, &schema)
-        && let Some(found) = compact::transpile(sql, &read, &write, &parser, options)
+        && let Some(found) = unlocked_for(py, &write, sql.len(), || {
+            compact::transpile(sql, &read, &write, &parser, options)
+        })
     {
-        return Ok(vec![found]);
+        emit_logs(py)?;
+        return Ok(found);
     }
     let target = Target::Statements;
     let (mut ast, statements) = typed(py, sql, &read, parser, target, schema.as_ref())?;
@@ -563,11 +566,9 @@ fn install_dialects(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     ] {
         module.add(name, parent.getattr(name)?)?;
     }
-    let names = CString::new(include_str!("sqlglot_names.py"))?;
-    py.run(&names, Some(&module.dict()), None)?;
-    let code = CString::new(include_str!("dialects.py"))?;
+    code::run(py, code::python_file!("sqlglot_names"), &module.dict())?;
     module.add("_BaseTokenizer", parent.getattr("Tokenizer")?)?;
-    py.run(&code, Some(&module.dict()), None)?;
+    code::run(py, code::python_file!("dialects"), &module.dict())?;
     let modules = py.import("sys")?.getattr("modules")?;
     modules.set_item("ferrosql.dialects", &module)?;
     parent.add("Dialect", module.getattr("Dialect")?)?;

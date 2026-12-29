@@ -1,4 +1,4 @@
-"""Generate crates/ferrosql-python/src/sqlglot_names.py from sqlglot's live parsers and generators.
+"""Generate crates/ferrosql-python/data/platlib/ferrosql/_code/sqlglot_names.py from sqlglot's live parsers and generators.
 
 Usage: python3 -I tools/gen_overrides.py SQLGLOT_CHECKOUT OUTPUT
 
