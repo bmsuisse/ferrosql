@@ -20,6 +20,42 @@ The first writes the files in place, the second writes nothing and exits with 1 
 change. An exit code of 2 means that a file could not be read or written. A statement which cannot
 be formatted is reported with its line on stderr, and does not change the exit code.
 
+`-` reads stdin and writes the SQL to stdout, as an editor expects of an external formatter. Here
+the exit code is 1 if a statement could not be formatted (it is written out as it was), so that the
+editor can keep the buffer and show stderr.
+
+```sh
+ferrosql format - --dialect databricks < query.sql
+```
+
+## Pre-commit
+
+```yaml
+repos:
+  - repo: https://github.com/bmsuisse/ferrosql
+    rev: <tag>
+    hooks:
+      - id: ferrosql-format
+        args: [--dialect, databricks]
+      - id: ferrosql-check
+        args: [--dialect, databricks]
+```
+
+pre-commit builds these hooks from source on the first run, which needs Rust and takes minutes. A
+local hook installs the wheel from PyPI instead:
+
+```yaml
+repos:
+  - repo: local
+    hooks:
+      - id: ferrosql-format
+        name: ferrosql format
+        language: python
+        additional_dependencies: [ferrosql]
+        entry: ferrosql format
+        types: [sql]
+```
+
 ## Style
 
 A statement, clause or parenthesis that fits on a line stays on one. Otherwise its clauses, list

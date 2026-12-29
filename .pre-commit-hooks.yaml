@@ -1,0 +1,15 @@
+- id: ferrosql-format
+  name: ferrosql format
+  description: Format SQL files in place
+  entry: ferrosql format
+  language: python
+  types: [sql]
+
+- id: ferrosql-check
+  name: ferrosql check
+  description: Report syntax errors and unknown tables and columns
+  entry: ferrosql check
+  language: python
+  types: [sql]
+  # each run reads the whole repository for its tables
+  require_serial: true

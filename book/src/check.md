@@ -7,6 +7,22 @@ every finding, each with a kind, the bytes of the SQL it is about, a message and
 {{#include ../../examples/python/check.py}}
 ```
 
+## Files
+
+```sh
+ferrosql check models/ --dialect databricks
+ferrosql check --schema models/ --dialect databricks changed.sql
+```
+
+Every statement of the files, or of the `.sql` files of the folders, is checked, and each error is
+printed as `file:line:col: message`. The exit code is 1 if there is one, and 2 if a path or the
+dialect cannot be read. Hints and what was left `unchecked` are not printed.
+
+The tables are those the [MCP server's](lineage-app.md) `check` reads from a folder: `--schema`, else
+the folder which is checked, and for files the current folder. As there, the columns of a
+table are only known where a query defines it, so a column of a table declared by
+`CREATE TABLE t (a INT)` is not checked. A table which a script creates exists for its statements.
+
 ## Kinds
 
 | Kind | Meaning |

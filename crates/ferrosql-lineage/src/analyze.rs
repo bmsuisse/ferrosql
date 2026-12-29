@@ -397,6 +397,17 @@ impl LineageGraph {
     }
 
     pub fn check_sql(&self, sql: &str, dialect: &Dialect, dialect_key: &str) -> Vec<Diagnostic> {
+        self.check_sql_beside(sql, dialect, dialect_key, &[])
+    }
+
+    /// [`Self::check_sql`] where the tables `local` exist too, with unknown columns.
+    pub(crate) fn check_sql_beside(
+        &self,
+        sql: &str,
+        dialect: &Dialect,
+        dialect_key: &str,
+        local: &[String],
+    ) -> Vec<Diagnostic> {
         let index = {
             let guard = self
                 .check_indices
@@ -419,7 +430,12 @@ impl LineageGraph {
             }
         };
         run_check(sql, dialect, &index.names, |catalog, db, name| {
-            index.by_name.get(catalog, db, name)
+            index.by_name.get(catalog, db, name).or_else(|| {
+                let parts = [catalog, db, Some(name)];
+                let written = parts.into_iter().flatten().collect::<Vec<_>>().join(".");
+                let created = local.iter().any(|table| same_table(table, &written));
+                created.then(TableSchema::default)
+            })
         })
     }
 
@@ -1455,6 +1471,15 @@ fn star_except(ast: &Ast, stmt: NodeId) -> Option<BTreeSet<String>> {
     (!(star && (renamed || set_operation && named))).then_some(except)
 }
 
+/// The `.sql` files of a folder, as the scan finds them.
+pub(crate) fn sql_files(dir: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut found = Vec::new();
+    discover_files(dir, &mut Vec::new(), &mut found)?;
+    let mut paths: Vec<PathBuf> = found.into_iter().map(|file| file.abs_path).collect();
+    paths.sort();
+    Ok(paths)
+}
+
 fn discover_files(
     dir: &Path,
     parts: &mut Vec<String>,
@@ -1692,7 +1717,7 @@ fn parse_one(file: &SqlFile, dialect: &Dialect) -> ParsedFile {
 }
 
 /// Every table a statement of the file creates.
-fn created_names(ast: &Ast, statements: &[Option<NodeId>]) -> Vec<String> {
+pub(crate) fn created_names(ast: &Ast, statements: &[Option<NodeId>]) -> Vec<String> {
     let mut names = Vec::new();
     for &stmt in statements.iter().flatten() {
         names.extend(create_target_of(ast, stmt));

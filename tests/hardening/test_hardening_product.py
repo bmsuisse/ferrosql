@@ -1,5 +1,8 @@
 """What a new user meets: the messages of `check`, `format` and the executor."""
 
+import subprocess
+import sys
+
 import pytest
 
 import ferrosql
@@ -77,3 +80,55 @@ def test_token_error_says_where(call):
     # as sqlglot: the offsets of the quoted context
     start, end = raised.value.start, raised.value.end
     assert str(raised.value) == f"Error tokenizing '{sql[start:end]}'"
+
+
+def cli(*arguments, stdin=b"", cwd=None):
+    command = [sys.executable, "-m", "ferrosql", *map(str, arguments)]
+    done = subprocess.run(command, input=stdin, capture_output=True, cwd=cwd, timeout=60)
+    return done.returncode, done.stdout.decode(), done.stderr.decode()
+
+
+def test_format_stdin():
+    assert cli("format", "-", stdin=b"select  '\xc3\xbc'\r\n") == (0, "select '\u00fc'\r\n", "")
+    assert cli("format", "-", "--check", stdin=b"select 1\n") == (0, "", "")
+    assert cli("format", "-", "--check", stdin=b"select  1\n") == (1, "", "would format <stdin>\n")
+    # what stays as it was is written out, so that a filter loses nothing, but is an error
+    status, out, err = cli("format", "-", stdin=b"select  1;\nselect  (\n")
+    assert (status, out) == (1, "select 1;\nselect  (\n")
+    assert err.startswith("<stdin>:2: not formatted: it does not parse, col ")
+    status, out, err = cli("format", "-", stdin=b"\xff")
+    assert (status, out) == (2, "") and err.startswith("<stdin>: ")
+
+
+def test_check(tmp_path):
+    models = tmp_path / "models"
+    (models / "sub").mkdir(parents=True)
+    (models / "items.sql").write_text("CREATE TABLE items AS SELECT 1 AS id, 2 AS price")
+    script = models / "sub" / "q.sql"
+    script.write_bytes(
+        "\ufeffSET x = 1;\r\nSELECT id,\r\n  '\u00fc', prise FROM items;\r\n"
+        "CREATE TEMPORARY VIEW v AS SELECT id FROM items;\r\nSELECT id FROM v;\r\n"
+        "SELECT * FROM nope;\r\nSELECT 'ab".encode()
+    )
+    findings = (
+        f"{script}:3:8: unknown column 'prise'\n"
+        f"{script}:6:15: unknown table 'nope'\n"
+        f"{script}:7:11: Error tokenizing 'T * FROM nope;\r\nSELECT 'ab'\n"
+    )
+    status, out, err = cli("check", models)
+    assert (status, err) == (1, "")
+    assert out.splitlines()[:2] == findings.splitlines()[:2]
+    assert out.splitlines()[2].startswith(f"{script}:7:")
+
+    # a file is checked against the current folder, or against `--schema`
+    query = tmp_path / "query.sql"
+    query.write_text("SELECT prise FROM items\n")
+    assert cli("check", "query.sql", cwd=tmp_path) == (1, "query.sql:1:8: unknown column 'prise'\n", "")
+    assert cli("check", query, "--schema", models)[0] == 1
+    query.write_text("SELECT price FROM items\n")
+    assert cli("check", query, "--schema", models) == (0, "", "")
+    assert cli("check", query, "--schema", models, "--dialect", "duckdb") == (0, "", "")
+
+    for arguments in (["nope.sql"], [query, "--schema", "nothing"], [query, "--dialect", "nope"]):
+        status, out, err = cli("check", *arguments, cwd=tmp_path)
+        assert (status, out) == (2, "") and "error: " in err, arguments
