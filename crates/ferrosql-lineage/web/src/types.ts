@@ -171,6 +171,11 @@ export interface SearchResponse {
   tables: SearchTableHit[];
   columns: SearchColumnHit[];
   sql: SearchSqlHit[];
+  total_tables: number;
+  total_columns: number;
+  total_sql: number;
+  offset: number;
+  next_offset?: number;
   truncated: boolean;
 }
 
@@ -194,6 +199,8 @@ export interface ImpactResponse {
   affected_columns?: ImpactColumn[];
   total_tables: number;
   total_columns: number;
+  total_used_by: number;
+  total_used_by_unknown: number;
   offset: number;
   next_offset?: number;
   used_by?: UsedBy[];

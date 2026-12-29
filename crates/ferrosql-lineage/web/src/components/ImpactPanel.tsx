@@ -96,7 +96,7 @@ export function ImpactPanel({
             {impact.used_by_unknown && (
               <>
                 <div className="trace-section-label">
-                  May also depend on it ({impact.used_by_unknown.length})
+                  May also depend on it ({impact.total_used_by_unknown})
                 </div>
                 <div className="impact-chips">
                   {impact.used_by_unknown.map((use) => (
@@ -155,9 +155,11 @@ export function ImpactPanel({
 
                 {impact.truncated && (
                   <div className="trace-warn" role="status">
-                    {impact.next_offset
+                    {impact.affected_tables.length < impact.total_tables
                       ? `Showing the first ${impact.affected_tables.length} of ${impact.total_tables} affected tables.`
-                      : 'Impact list truncated by depth limit.'}
+                      : impact.next_offset
+                        ? 'Not every entry is shown.'
+                        : 'Impact list truncated by depth limit.'}
                   </div>
                 )}
 

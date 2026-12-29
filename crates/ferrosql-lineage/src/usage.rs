@@ -72,13 +72,25 @@ pub(crate) fn unlisted_column(
     })
 }
 
-/// The places `column` of `table` is read outside the output of a file, those which may read it,
-/// and whether either list was cut.
+/// [`all_used_by`] cut to [`MAX_USES`] each, and whether either list was cut.
 pub(crate) fn used_by(
     graph: &LineageGraph,
     table: &str,
     column: &str,
 ) -> (Vec<UsedBy>, Vec<UsedByUnknown>, bool) {
+    let (mut used, mut unknown) = all_used_by(graph, table, column);
+    let cut = used.len() > MAX_USES || unknown.len() > MAX_USES;
+    used.truncate(MAX_USES);
+    unknown.truncate(MAX_USES);
+    (used, unknown, cut)
+}
+
+/// The places `column` of `table` is read outside the output of a file, and those which may read it.
+pub(crate) fn all_used_by(
+    graph: &LineageGraph,
+    table: &str,
+    column: &str,
+) -> (Vec<UsedBy>, Vec<UsedByUnknown>) {
     let mut used = Vec::new();
     let mut unknown = Vec::new();
     let readers: BTreeSet<&String> = graph
@@ -152,10 +164,7 @@ pub(crate) fn used_by(
         }
     }
     unknown.extend(table_unknown(graph, table));
-    let cut = used.len() > MAX_USES || unknown.len() > MAX_USES;
-    used.truncate(MAX_USES);
-    unknown.truncate(MAX_USES);
-    (used, unknown, cut)
+    (used, unknown)
 }
 
 /// What may read any column of `table`: it is the same for every column, and has no expression.

@@ -510,8 +510,9 @@ impl LineageGraph {
         crate::index::schemas(self)
     }
 
-    pub fn search(&self, query: &str, limit: usize) -> crate::index::SearchResponse {
-        crate::index::search(self, query, limit)
+    /// `limit` matches of each kind from `offset` on.
+    pub fn search(&self, query: &str, offset: usize, limit: usize) -> crate::index::SearchResponse {
+        crate::index::search(self, query, offset, limit)
     }
 
     pub fn impact(

@@ -103,15 +103,25 @@ Any other MCP client: run `uvx ferrosql lineage mcp /path/to/sql` as a stdio ser
 
 | Tool | Purpose |
 | --- | --- |
-| `tables(filter, limit)` | Tables with layer, column counts, unresolved counts, metadata and errors |
-| `lineage(table, column?)` | Upstream and downstream, and `used_by`: where other files read a column in filters, joins and the like. Without `column`, what may read any column (`used_by_unknown`, such as a file which failed) is listed once for the table |
+| `tables(filter, offset, limit)` | Tables with layer, column counts, unresolved counts, metadata and errors |
+| `lineage(table, column?, offset?)` | Upstream and downstream, and `used_by`: where other files read a column in filters, joins and the like. Without `column`, what may read any column (`used_by_unknown`, such as a file which failed) is listed once for the table |
 | `trace(table, column)` | Each step back to the sources, with its expression and clauses |
-| `sql(table)` | The SQL file of a table |
-| `duplicates(limit)` | CTEs and subqueries repeated across files |
+| `sql(table, offset?)` | The SQL file of a table, 48 KiB per call |
+| `duplicates(offset?, limit?, occurrence_offset?)` | CTEs and subqueries repeated across files, 20 occurrences of each per call |
 | `check(sql, read?)` | Check SQL against the folder's tables and columns (defaults to the configured `--dialect`) |
 | `transpile(sql, write, read?)` | Translate SQL to another dialect (defaults to the configured `--dialect`) |
-| `summary()` | Codebase counts, hubs, parse errors, and static-analysis `coverage` |
-| `impact(table, column?, max_depth?, offset?, limit?)` | Transitive downstream impact, `used_by` / `used_by_unknown`, and `coverage`. At most 500 tables and columns per call: `total_tables` and `total_columns` count all, `next_offset` is the `offset` of the next page |
+| `search(query, offset?, limit?)` | Matching tables, column names and SQL lines |
+| `summary(offset?)` | Codebase counts, hubs, parse errors, and static-analysis `coverage` |
+| `impact(table, column?, max_depth?, offset?, limit?)` | Transitive downstream impact, `used_by` / `used_by_unknown`, and `coverage`. At most 500 entries of each list per call |
+
+While an answer of `tables`, `search`, `duplicates`, `summary`, `impact`, `sql` or `lineage`
+(without `column`) has `next_offset`, call again with it as `offset`; `total` or `total_...` fields
+count all entries (`errors` and `coverage.ambiguous_names` in `summary`). A group of `duplicates`
+which has `next_occurrence_offset` is read on with `limit` 1 and `occurrence_offset`. `impact` stops
+at `max_depth` hops (default 16, max 32): `truncated` without `next_offset` on a first page means
+that more may lie beyond. What `trace` and `lineage` cut of a column's consumers and `used_by` lists,
+`impact` of the column pages through. There is no next page for the `steps` of `trace` (trace a
+column further upstream) or for long answers of `check`, `optimize` and `transpile`.
 
 Questions to try on `examples/lineage/jaffle_shop`:
 
@@ -207,7 +217,8 @@ nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and a compati
   has no `unresolved` or `used_by_unknown` entries.
 - Query bounds: `/api/neighborhood` clamps `up` and `down` to `0..=16`; `/api/impact` clamps `depth`
   to `1..=32`. `/api/impact` also takes `offset` and `limit` (default and max 500) and answers
-  `total_tables`, `total_columns` and `next_offset`.
+  `total_tables`, `total_columns`, `total_used_by`, `total_used_by_unknown` and `next_offset`.
+  `/api/search` takes `offset` and `limit` (max 100) the same way.
 - Size limits: POST JSON bodies are limited to 256 KiB of SQL (+ 16 KiB framing) and `/api/sql`
   rejects files over 1 MiB with `413 Payload Too Large`.
 - `POST /api/reload` rescans the folder with the configured dialect and returns `409 Conflict` if a

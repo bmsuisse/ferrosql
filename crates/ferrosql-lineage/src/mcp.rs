@@ -19,7 +19,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::analyze::{self, ColumnSource, LineageGraph, TableSummary};
-use crate::index::{ImpactResponse, MAX_IMPACT_ENTRIES};
+use crate::index::{MAX_IMPACT_ENTRIES, next_offset, page};
 use crate::trace::find_column;
 use crate::usage::{self, UsedBy, UsedByUnknown};
 
@@ -43,6 +43,9 @@ struct TablesParams {
     /// Optional case-insensitive substring filter matched against table id or layer.
     #[serde(default)]
     filter: Option<String>,
+    /// Matching tables to skip: pass `next_offset` of the previous answer.
+    #[serde(default)]
+    offset: Option<usize>,
     /// Maximum number of tables to return (default 100, max 500).
     #[serde(default)]
     limit: Option<usize>,
@@ -55,12 +58,18 @@ struct LineageParams {
     /// Optional column name to trace upstream and downstream column paths.
     #[serde(default)]
     column: Option<String>,
+    /// Without `column`: columns to skip, pass `next_offset` of the previous answer.
+    #[serde(default)]
+    offset: Option<usize>,
 }
 
 #[derive(Deserialize, JsonSchema)]
 struct SqlParams {
     /// Table ID as returned by `tables`.
     table: String,
+    /// Bytes of the file to skip: pass `next_offset` of the previous answer.
+    #[serde(default)]
+    offset: Option<usize>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -73,9 +82,24 @@ struct TraceParams {
 
 #[derive(Deserialize, JsonSchema)]
 struct DuplicatesParams {
+    /// Duplicate groups to skip: pass `next_offset` of the previous answer.
+    #[serde(default)]
+    offset: Option<usize>,
+    /// Occurrences to skip in each group, of which at most 20 are listed: pass the group's
+    /// `next_occurrence_offset`, with its position as `offset` and `limit` 1.
+    #[serde(default)]
+    occurrence_offset: Option<usize>,
     /// Maximum number of duplicate groups to return (default 20, max 100).
     #[serde(default)]
     limit: Option<usize>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct SummaryParams {
+    /// Entries of `error_tables` and `ambiguous_names` to skip: pass `next_offset` of the previous
+    /// answer.
+    #[serde(default)]
+    offset: Option<usize>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -111,10 +135,10 @@ struct ImpactParams {
     /// Maximum hop depth to traverse downstream (default 16, max 32).
     #[serde(default)]
     max_depth: Option<usize>,
-    /// Affected tables and columns to skip: pass `next_offset` of the previous answer.
+    /// Entries of each list to skip: pass `next_offset` of the previous answer.
     #[serde(default)]
     offset: Option<usize>,
-    /// Maximum affected tables and columns to return (default and max 500).
+    /// Maximum entries of each list to return (default and max 500).
     #[serde(default)]
     limit: Option<usize>,
 }
@@ -123,6 +147,9 @@ struct ImpactParams {
 struct SearchParams {
     /// Case-insensitive substring query searched across table ids, column names, and SQL files.
     query: String,
+    /// Matches of each category to skip: pass `next_offset` of the previous answer.
+    #[serde(default)]
+    offset: Option<usize>,
     /// Maximum matches per category (default 25, max 100).
     #[serde(default)]
     limit: Option<usize>,
@@ -151,6 +178,9 @@ struct OptimizeResponse {
 struct TablesResponse {
     total: usize,
     returned: usize,
+    offset: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next_offset: Option<usize>,
     truncated: bool,
     tables: Vec<TableSummary>,
 }
@@ -191,6 +221,10 @@ struct TableLineageResponse {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     used_by_unknown: Vec<UsedByUnknown>,
     columns: Vec<ColumnSummaryLineage>,
+    total_columns: usize,
+    offset: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next_offset: Option<usize>,
     truncated: bool,
 }
 
@@ -199,6 +233,9 @@ struct SqlResponse {
     table: String,
     file: String,
     sql: String,
+    offset: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next_offset: Option<usize>,
     truncated: bool,
 }
 
@@ -215,6 +252,9 @@ struct DuplicateOccurrence {
 struct DuplicateGroup {
     files: usize,
     sql: String,
+    total_occurrences: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next_occurrence_offset: Option<usize>,
     occurrences: Vec<DuplicateOccurrence>,
 }
 
@@ -222,6 +262,9 @@ struct DuplicateGroup {
 struct DuplicatesResponse {
     total: usize,
     returned: usize,
+    offset: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next_offset: Option<usize>,
     truncated: bool,
     duplicates: Vec<DuplicateGroup>,
 }
@@ -454,7 +497,7 @@ impl LineageMcp {
 
         let mut out: Vec<DuplicateGroup> = grouped
             .into_values()
-            .filter_map(|(sql, mut occs)| {
+            .filter_map(|(sql, occs)| {
                 let file_count = occs
                     .iter()
                     .map(|o| o.file.as_str())
@@ -463,11 +506,12 @@ impl LineageMcp {
                 if file_count < 2 {
                     return None;
                 }
-                occs.truncate(MAX_DUP_OCCURRENCES);
                 let (capped, _) = truncate_utf8(&sql, MAX_DUP_SQL_BYTES);
                 Some(DuplicateGroup {
                     files: file_count,
                     sql: capped.to_owned(),
+                    total_occurrences: occs.len(),
+                    next_occurrence_offset: None,
                     occurrences: occs,
                 })
             })
@@ -486,7 +530,7 @@ impl LineageMcp {
 #[tool_router]
 impl LineageMcp {
     #[tool(
-        description = "List analyzed tables with their ids, layer, column counts, unresolved counts, errors, and metadata. Covers the SQL files of the folder and the source tables they read.",
+        description = "List analyzed tables with their ids, layer, column counts, unresolved counts, errors, and metadata. Covers the SQL files of the folder and the source tables they read. `total` counts every match; while `next_offset` is present, call again with it as `offset`.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -498,7 +542,8 @@ impl LineageMcp {
         let limit = params
             .limit
             .unwrap_or(DEFAULT_TABLES_LIMIT)
-            .min(MAX_TABLES_LIMIT);
+            .clamp(1, MAX_TABLES_LIMIT);
+        let offset = params.offset.unwrap_or(0);
         let needle = params
             .filter
             .as_deref()
@@ -518,28 +563,31 @@ impl LineageMcp {
         }
 
         let total = matched.len();
-        matched.truncate(limit);
-
+        page(&mut matched, offset, limit);
+        let next = next_offset(offset, &[(matched.len(), total)]);
         let mut resp = TablesResponse {
             total,
             returned: matched.len(),
-            truncated: total > limit,
+            offset,
+            next_offset: next,
+            truncated: next.is_some() || offset > 0,
             tables: matched,
         };
         let text = fit_json(&mut resp, |r| {
-            if r.tables.pop().is_some() {
-                r.returned = r.tables.len();
-                r.truncated = true;
-                true
-            } else {
-                false
-            }
+            let Some(len) = shorter(&[r.tables.len()]) else {
+                return false;
+            };
+            r.tables.truncate(len);
+            r.returned = r.tables.len();
+            r.next_offset = next_offset(r.offset, &[(r.returned, r.total)]);
+            r.truncated = true;
+            true
         });
         ok_text(text)
     }
 
     #[tool(
-        description = "Upstream and downstream table and column lineage. Paths follow values into output columns; `used_by` lists where other files read a column in WHERE, JOIN, GROUP BY, window and other non-output positions, so renaming or unused-column questions need both. `used_by_unknown` lists places which cannot be determined; do not treat them as unused. Without `column`, the `used_by_unknown` next to `columns` applies to every column. Scope & Coverage: static analysis of the folder's SQL files only; check `unresolved`, `used_by_unknown`, `coverage`, and external non-SQL consumers before dropping or renaming columns.",
+        description = "Upstream and downstream table and column lineage. Paths follow values into output columns; `used_by` lists where other files read a column in WHERE, JOIN, GROUP BY, window and other non-output positions, so renaming or unused-column questions need both. `used_by_unknown` lists places which cannot be determined; do not treat them as unused. Without `column`, the `used_by_unknown` next to `columns` applies to every column, and while `next_offset` is present more columns follow: call again with it as `offset`. Where `truncated` cuts `used_by`, `used_by_unknown` or downstream paths, `impact` of the column pages through all of them; for cut upstream paths, `trace` lists the sources of each step. Scope & Coverage: static analysis of the folder's SQL files only; check `unresolved`, `used_by_unknown`, `coverage`, and external non-SQL consumers before dropping or renaming columns.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -610,9 +658,12 @@ impl LineageMcp {
         let mut shared = usage::table_unknown(&self.graph, &table.id);
         let mut truncated = shared.len() > usage::MAX_USES;
         shared.truncate(usage::MAX_USES);
+        let offset = params.offset.unwrap_or(0);
         let columns: Vec<ColumnSummaryLineage> = table
             .columns
             .iter()
+            .skip(offset)
+            .take(MAX_IMPACT_ENTRIES)
             .map(|col| {
                 let (upstream_paths, up_t) =
                     self.collect_paths(&table.id, &col.name, Direction::Upstream, max);
@@ -634,6 +685,9 @@ impl LineageMcp {
             })
             .collect();
 
+        let total_columns = table.columns.len();
+        let next = next_offset(offset, &[(columns.len(), total_columns)]);
+        truncated |= next.is_some() || offset > 0;
         let mut resp = TableLineageResponse {
             id: table.id.clone(),
             layer: table.layer.clone(),
@@ -643,21 +697,25 @@ impl LineageMcp {
             downstream_tables: downstream_tables.into_iter().collect(),
             used_by_unknown: shared,
             columns,
+            total_columns,
+            offset,
+            next_offset: next,
             truncated,
         };
         let text = fit_json(&mut resp, |r| {
-            if r.columns.pop().is_some() {
-                r.truncated = true;
-                true
-            } else {
-                false
-            }
+            let Some(len) = shorter(&[r.columns.len()]) else {
+                return false;
+            };
+            r.columns.truncate(len);
+            r.next_offset = next_offset(r.offset, &[(r.columns.len(), r.total_columns)]);
+            r.truncated = true;
+            true
         });
         ok_text(text)
     }
 
     #[tool(
-        description = "Explain how a column is computed: each step has transformation SQL, kind (source, copy, rename, calculation, aggregation, unresolved), the JOIN/WHERE/GROUP BY which apply, UNION branches with their source tables, and the tables a COUNT(*) counts. Also direct consumers and `used_by` (reads in filters, joins and other non-output positions) of the start column. `steps` follow values only, not columns used to filter or join. Scope & Coverage: static analysis of the folder's SQL files only; check `unresolved`, `used_by_unknown`, `summary.coverage`, and external non-SQL consumers before dropping or renaming columns.",
+        description = "Explain how a column is computed: each step has transformation SQL, kind (source, copy, rename, calculation, aggregation, unresolved), the JOIN/WHERE/GROUP BY which apply, UNION branches with their source tables, and the tables a COUNT(*) counts. Also direct consumers and `used_by` (reads in filters, joins and other non-output positions) of the start column. `steps` follow values only, not columns used to filter or join. Where `truncated` cuts `consumers`, `used_by` or `used_by_unknown`, `impact` of the column pages through all of them; for cut `steps`, trace a column further upstream. Scope & Coverage: static analysis of the folder's SQL files only; check `unresolved`, `used_by_unknown`, `summary.coverage`, and external non-SQL consumers before dropping or renaming columns.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -687,7 +745,7 @@ impl LineageMcp {
     }
 
     #[tool(
-        description = "Read the SQL file which writes a table, by table id (e.g. schema.name, not a file path). Source tables have none.",
+        description = "Read the SQL file which writes a table, by table id (e.g. schema.name, not a file path). Source tables have none. Returns up to 48 KiB; while `next_offset` is present, call again with it as `offset`.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -710,17 +768,23 @@ impl LineageMcp {
             Ok(text) => text,
             Err(err) => return tool_error(format!("failed to read {rel}: {err}")),
         };
-        let (sql, truncated) = truncate_utf8(&text, MAX_SQL_BYTES);
+        let mut offset = params.offset.unwrap_or(0).min(text.len());
+        while !text.is_char_boundary(offset) {
+            offset -= 1;
+        }
+        let (sql, cut) = truncate_utf8(&text[offset..], MAX_SQL_BYTES);
         ok_json(&SqlResponse {
             table: params.table,
             file: rel.to_owned(),
             sql: sql.to_owned(),
-            truncated,
+            offset,
+            next_offset: cut.then(|| offset + sql.len()),
+            truncated: cut || offset > 0,
         })
     }
 
     #[tool(
-        description = "Find non-trivial CTEs and subqueries repeated across SQL files. Covers only whole CTEs and subqueries, not repeated expressions or conditions.",
+        description = "Find non-trivial CTEs and subqueries repeated across SQL files. Covers only whole CTEs and subqueries, not repeated expressions or conditions. `total` counts every group; while `next_offset` is present, call again with it as `offset`. A group lists 20 of its `total_occurrences`; while it has `next_occurrence_offset`, call again for that group alone with it as `occurrence_offset`.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -732,30 +796,44 @@ impl LineageMcp {
         let limit = params
             .limit
             .unwrap_or(DEFAULT_DUPLICATES_LIMIT)
-            .min(MAX_DUPLICATES_LIMIT);
+            .clamp(1, MAX_DUPLICATES_LIMIT);
         let all = self.duplicates.get_or_init(|| self.compute_duplicates());
         let total = all.len();
-        let taken: Vec<DuplicateGroup> = all.iter().take(limit).cloned().collect();
+        let offset = params.offset.unwrap_or(0);
+        let skip = params.occurrence_offset.unwrap_or(0);
+        let mut taken: Vec<DuplicateGroup> = all.iter().skip(offset).take(limit).cloned().collect();
+        for group in &mut taken {
+            page(&mut group.occurrences, skip, MAX_DUP_OCCURRENCES);
+            let shown = group.occurrences.len();
+            group.next_occurrence_offset = next_offset(skip, &[(shown, group.total_occurrences)]);
+        }
+        let next = next_offset(offset, &[(taken.len(), total)]);
         let mut resp = DuplicatesResponse {
             total,
             returned: taken.len(),
-            truncated: total > taken.len(),
+            offset,
+            next_offset: next,
+            truncated: next.is_some()
+                || offset > 0
+                || skip > 0
+                || taken.iter().any(|g| g.next_occurrence_offset.is_some()),
             duplicates: taken,
         };
         let text = fit_json(&mut resp, |r| {
-            if r.duplicates.pop().is_some() {
-                r.returned = r.duplicates.len();
-                r.truncated = true;
-                true
-            } else {
-                false
-            }
+            let Some(len) = shorter(&[r.duplicates.len()]) else {
+                return false;
+            };
+            r.duplicates.truncate(len);
+            r.returned = r.duplicates.len();
+            r.next_offset = next_offset(r.offset, &[(r.returned, r.total)]);
+            r.truncated = true;
+            true
         });
         ok_text(text)
     }
 
     #[tool(
-        description = "High-level codebase summary: counts by layer, total tables/edges/columns/unresolved/errors, root sources, leaf tables, top upstream/downstream hubs, tables with parse errors, names which may mean several tables (`ambiguous_names`), and static-analysis `coverage` (`parse_errors`, `write_gaps`, `hook_files`, `ambiguous_names`, `complete`).",
+        description = "High-level codebase summary: counts by layer, total tables/edges/columns/unresolved/errors, root sources, leaf tables, top upstream/downstream hubs, tables with parse errors, names which may mean several tables (`ambiguous_names`), and static-analysis `coverage` (`parse_errors`, `write_gaps`, `hook_files`, `ambiguous_names`, `complete`). `errors` and `coverage.ambiguous_names` count all of the two lists; while `next_offset` is present, call again with it as `offset`.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -763,12 +841,14 @@ impl LineageMcp {
             open_world_hint = false
         )
     )]
-    fn summary(&self) -> CallToolResult {
-        ok_json(&self.graph.codebase_summary())
+    fn summary(&self, Parameters(params): Parameters<SummaryParams>) -> CallToolResult {
+        let mut resp = self.graph.codebase_summary();
+        resp.page(params.offset.unwrap_or(0));
+        ok_json(&resp)
     }
 
     #[tool(
-        description = "Transitive downstream blast radius for a table (and optionally a column): returns affected tables by hop depth, affected downstream columns, non-output `used_by` / `used_by_unknown` references, and static-analysis `coverage` (`parse_errors`, `write_gaps`, `hook_files`, `ambiguous_names`, `complete`). `total_tables` and `total_columns` count all of them; while `next_offset` is present, call again with it as `offset`. Scope & Coverage: static analysis of the folder's SQL files only; check `unresolved`, `used_by_unknown`, `coverage`, and external non-SQL consumers before dropping or renaming columns.",
+        description = "Transitive downstream blast radius for a table (and optionally a column): returns affected tables by hop depth, affected downstream columns, non-output `used_by` / `used_by_unknown` references, and static-analysis `coverage` (`parse_errors`, `write_gaps`, `hook_files`, `ambiguous_names`, `complete`). `total_tables`, `total_columns`, `total_used_by` and `total_used_by_unknown` count all of them; while `next_offset` is present, call again with it as `offset`. `truncated` without `next_offset` on a first page means that the walk stopped at `max_depth` (default 16, max 32) and more may lie beyond: raise it. Scope & Coverage: static analysis of the folder's SQL files only; check `unresolved`, `used_by_unknown`, `coverage`, and external non-SQL consumers before dropping or renaming columns.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -796,30 +876,28 @@ impl LineageMcp {
             params.limit.unwrap_or(MAX_IMPACT_ENTRIES),
         );
         let text = fit_json(&mut resp, |r| {
-            let entries = r.affected_columns.len().max(r.affected_tables.len());
-            let pop = |r: &mut ImpactResponse| {
-                if r.affected_columns.len() >= r.affected_tables.len() {
-                    r.affected_columns.pop().is_some()
-                } else {
-                    r.affected_tables.pop().is_some()
-                }
+            let lengths = [
+                r.affected_columns.len(),
+                r.affected_tables.len(),
+                r.used_by.len(),
+                r.used_by_unknown.len(),
+            ];
+            let Some(len) = shorter(&lengths) else {
+                return false;
             };
-            // never the last entry, or `next_offset` would not move
-            let popped = (entries > 50 && pop(r))
-                || r.used_by.pop().is_some()
-                || (r.used_by_unknown.len() > 1 && r.used_by_unknown.pop().is_some())
-                || (entries > 1 && pop(r));
-            if popped {
-                r.truncated = true;
-                r.mark_page();
-            }
-            popped
+            r.affected_columns.truncate(len);
+            r.affected_tables.truncate(len);
+            r.used_by.truncate(len);
+            r.used_by_unknown.truncate(len);
+            r.truncated = true;
+            r.mark_page();
+            true
         });
         ok_text(text)
     }
 
     #[tool(
-        description = "Search across table ids/layers, column names, and SQL file contents (returning matching file paths and line numbers).",
+        description = "Search across table ids/layers, column names, and SQL file contents (returning matching file paths and line numbers). `total_tables`, `total_columns` and `total_sql` count every match; while `next_offset` is present, call again with it as `offset`.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -829,14 +907,17 @@ impl LineageMcp {
     )]
     fn search(&self, Parameters(params): Parameters<SearchParams>) -> CallToolResult {
         let limit = params.limit.unwrap_or(25).clamp(1, 100);
-        let mut resp = self.graph.search(&params.query, limit);
+        let offset = params.offset.unwrap_or(0);
+        let mut resp = self.graph.search(&params.query, offset, limit);
         let text = fit_json(&mut resp, |r| {
-            let popped =
-                r.sql.pop().is_some() || r.columns.pop().is_some() || r.tables.pop().is_some();
-            if popped {
-                r.truncated = true;
-            }
-            popped
+            let Some(len) = shorter(&[r.sql.len(), r.columns.len(), r.tables.len()]) else {
+                return false;
+            };
+            r.sql.truncate(len);
+            r.columns.truncate(len);
+            r.tables.truncate(len);
+            r.mark_page();
+            true
         });
         ok_text(text)
     }
@@ -1148,6 +1229,14 @@ pub(crate) fn truncate_utf8(s: &str, max_bytes: usize) -> (&str, bool) {
         end -= 1;
     }
     (&s[..end], true)
+}
+
+/// The length to cut lists to, shorter than the longest. One length for all, so that the next page
+/// repeats nothing, and never none, or `next_offset` would not move.
+fn shorter(lengths: &[usize]) -> Option<usize> {
+    let longest = lengths.iter().copied().max()?;
+    // a step which grows with the list, to serialize a long one only a few times
+    (longest > 1).then(|| longest - (longest / 16).max(1))
 }
 
 fn fit_json<T: Serialize>(
