@@ -449,6 +449,7 @@ FLOAT_CHAINS = [
     "3 + (t.d + t.k) + 0.1",
     "3 * (t.k * t.d) * 7",
     "t.m * ((1e0 * 2) * t.i)",
+    "(t.m * 1e0) * ((t.d // 0.1) * (1e-3 - 2.50))",
 ]
 
 
@@ -472,6 +473,9 @@ COMMA_USING = [
     "SELECT t0.a, a, t2.b FROM x AS t0, y AS t1 FULL JOIN x AS t2 USING (a) ORDER BY ALL",
     "SELECT t0.a, t2.b FROM y AS t0, y AS t1 JOIN x AS t2 USING (a) ORDER BY ALL",
     "SELECT t0.a, t2.b FROM x AS t0 JOIN y AS t1 USING (a), y AS t3 RIGHT JOIN x AS t2 USING (a) ORDER BY ALL",
+    "SELECT t4.a, t4.b FROM y AS t0 JOIN y AS t1 USING (a, b), x AS t2 SEMI JOIN x AS t3 ON t2.a = t3.a "
+    "NATURAL LEFT JOIN y AS t4 ORDER BY ALL",
+    "SELECT t0.a, t4.b FROM x AS t0 SEMI JOIN y AS t3 ON t0.a = t3.a LEFT JOIN y AS t4 USING (b) ORDER BY ALL",
 ]
 
 

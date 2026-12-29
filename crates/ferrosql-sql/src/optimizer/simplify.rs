@@ -2016,8 +2016,9 @@ impl<'a> Simplifier<'a> {
             let exponent = |ast: &Ast, id| ast.name(digits(ast, id)).contains(['e', 'E']);
             let digits = digits(ast, folded);
             if exponent(ast, a) || exponent(ast, b) {
-                // `1e0 * 2` must not become the integer `2`, which overflows where a float does not
-                if !ast.is(expression, Kind::Div) && !ast.name(digits).contains(['.', 'e', 'E']) {
+                // `1e0 * 2` must not become the integer `2` nor `1e-3 - 2.5` a decimal: engines
+                // compute those with other widths
+                if !ast.is(expression, Kind::Div) && !exponent(ast, folded) {
                     return Ok(None);
                 }
             } else if let Some(plain) = positional(ast.name(digits)) {
