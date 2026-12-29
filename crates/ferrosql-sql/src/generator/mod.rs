@@ -438,6 +438,13 @@ impl Generator {
     }
 
     pub(crate) fn dispatch(&mut self, id: NodeId) -> Sql {
+        match self.ast[id].kind {
+            Kind::Create => self.create_reporting_dropped(id),
+            _ => self.dispatch_node(id),
+        }
+    }
+
+    pub(super) fn dispatch_node(&mut self, id: NodeId) -> Sql {
         let kind = self.ast[id].kind;
         if let Some(user) = self.user.clone()
             && let Some(sql) = user.transform(self, id)

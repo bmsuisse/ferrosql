@@ -113,6 +113,11 @@ const POSTGRES_RESERVED: &[&str] = &[
     "with",
 ];
 
+/// Without white space, which pretty printing changes.
+fn squeezed(sql: &str) -> String {
+    sql.split_whitespace().collect()
+}
+
 impl Generator {
     pub(super) fn fixed_sql(&mut self, id: NodeId) -> Option<Sql> {
         if self.ast.is(id, Kind::RegexpReplace)
@@ -184,6 +189,30 @@ impl Generator {
             _ => return None,
         };
         written.transpose()
+    }
+
+    /// Some dialects rewrite a CREATE (`SELECT INTO`, a temporary view, no column list) and leave
+    /// Databricks clauses out on the way. Without a mask or a row filter a table shows what it hid.
+    pub(super) fn create_reporting_dropped(&mut self, id: NodeId) -> Sql {
+        let clauses: Vec<String> = ["this", "properties"]
+            .iter()
+            .filter_map(|key| self.ast.child(id, key))
+            .flat_map(|child| self.ast.find_all(child, &[Kind::Var], true))
+            .filter(|&var| self.is_databricks_only(var))
+            .map(|var| squeezed(self.ast.name(var)))
+            .collect();
+        let sql = self.dispatch_node(id)?;
+        if !clauses.is_empty() {
+            let written = squeezed(&sql);
+            for clause in clauses {
+                if !written.contains(&clause) {
+                    self.unsupported(
+                        "A Databricks clause, a mask or row filter among them, is dropped",
+                    )?;
+                }
+            }
+        }
+        Ok(sql)
     }
 
     fn is_databricks_only(&self, id: NodeId) -> bool {

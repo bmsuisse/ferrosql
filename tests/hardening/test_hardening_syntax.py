@@ -379,3 +379,28 @@ def test_a_condition_before_nearest_is_not_dropped() -> None:
 def test_duckdb_nearest_join_without_a_count(join: str) -> None:
     out = one(f"SELECT i, j FROM q JOIN p {join}", "duckdb", "databricks")
     assert out == "SELECT i, j FROM q JOIN p EXACT NEAREST 1 BY DISTANCE ABS(q.v - p.w)"
+
+
+DIALECT_NAMES = sorted({dialect.value for dialect in ferrosql.Dialects if dialect.value})
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "CREATE TABLE p WITH ROW FILTER f ON (a) AS SELECT a FROM s",
+        "CREATE TABLE p (s STRING MASK mk) AS SELECT s FROM t",
+        "CREATE TABLE IF NOT EXISTS p (a INT) WITH ROW FILTER f ON (a) AS SELECT a FROM s",
+        "CREATE TEMPORARY TABLE p WITH ROW FILTER f ON (a) AS SELECT a FROM s",
+        "CREATE TABLE p WITH ROW FILTER f ON (a) AS WITH c AS (SELECT a FROM s) SELECT * FROM c",
+        "CREATE TABLE p LIKE q WITH ROW FILTER f ON (a)",
+        "CREATE MATERIALIZED VIEW p (s STRING MASK mk) AS SELECT s FROM t",
+        "CREATE OR REFRESH STREAMING TABLE p (s STRING MASK mk) WITH ROW FILTER f ON (a) AS SELECT s FROM STREAM(t)",
+    ],
+)
+def test_a_rewritten_create_keeps_or_reports_masks_and_row_filters(sql: str) -> None:
+    clauses = [clause for clause in ("ROW FILTER f ON (a)", "MASK mk") if clause in sql]
+    for write in DIALECT_NAMES:
+        out = ferrosql.transpile(sql, read="databricks", write=write, unsupported_level=ErrorLevel.IGNORE)[0]
+        if not all(clause in out for clause in clauses):
+            with pytest.raises(SqlglotError):
+                ferrosql.transpile(sql, read="databricks", write=write, unsupported_level=ErrorLevel.RAISE)
