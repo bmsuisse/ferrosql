@@ -81,7 +81,10 @@ fn depends(ast: &Ast, joins: &[NodeId], table: &str, other: &str) -> bool {
     let mut open = vec![table.to_owned()];
     let mut seen = BTreeSet::new();
     while let Some(table) = open.pop() {
-        for &join in joins.iter().filter(|&&join| ast.alias_or_name(join) == table) {
+        for &join in joins
+            .iter()
+            .filter(|&&join| ast.alias_or_name(join) == table)
+        {
             for needed in other_table_names(ast, join) {
                 if needed == other {
                     return true;
