@@ -199,6 +199,7 @@ export interface ImpactResponse {
   used_by?: UsedBy[];
   used_by_unknown?: UsedByUnknown[];
   truncated: boolean;
+  coverage: { complete: boolean };
 }
 
 export interface TranspileResponse {
