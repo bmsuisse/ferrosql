@@ -83,7 +83,16 @@ impl Generator {
             this.push_str(" FUNCTION");
         }
         let target = self.sql_key(id, "this")?;
-        let this = format!("{this} {target}");
+        let alias = self.prefixed_key(id, " AS ", "alias")?;
+        let this = format!("{this} {target}{alias}");
+
+        let mut evolution = "";
+        if self.flag(id, "schema_evolution") {
+            match self.dialect.data.name {
+                "databricks" => evolution = " WITH SCHEMA EVOLUTION",
+                _ => self.unsupported("INSERT WITH SCHEMA EVOLUTION is not supported")?,
+            }
+        }
 
         let exists = if self.flag(id, "exists") {
             " IF EXISTS"
@@ -97,6 +106,23 @@ impl Generator {
         let mut using = self.expressions(id, Expressions::flat("using"))?;
         if !using.is_empty() {
             using = format!("{}REPLACE USING ({using})", self.sep(" "));
+        }
+        let mut replace_on = self.sql_key(id, "replace_on")?;
+        if !replace_on.is_empty() {
+            replace_on = format!("{}REPLACE ON {replace_on}", self.sep(" "));
+        }
+        if matches!(self.dialect.data.name, "duckdb" | "postgres") {
+            let replaced = [
+                (!where_.is_empty(), "REPLACE WHERE"),
+                (!using.is_empty(), "REPLACE USING"),
+                (!replace_on.is_empty(), "REPLACE ON"),
+                (overwrite && !directory, "OVERWRITE"),
+            ];
+            for (present, name) in replaced {
+                if present {
+                    self.unsupported(&format!("INSERT {name} is not supported"))?;
+                }
+            }
         }
         let expression = format!("{}{}", self.sep(" "), self.sql_key(id, "expression")?);
         let conflict = self.clause_of(id, "conflict", " ")?;
@@ -119,7 +145,7 @@ impl Generator {
         let settings = self.clause_of(id, "settings", " ")?;
         let source = self.clause_of(id, "source", "TABLE ")?;
         let sql = format!(
-            "INSERT{hint}{alternative}{ignore}{this}{stored}{by_name}{exists}{partition}{settings}{where_}{using}{body}{source}"
+            "INSERT{hint}{evolution}{alternative}{ignore}{this}{stored}{by_name}{exists}{partition}{settings}{where_}{using}{replace_on}{body}{source}"
         );
         self.prepend_ctes(id, sql)
     }

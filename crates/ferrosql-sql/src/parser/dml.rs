@@ -38,6 +38,7 @@ impl Parser {
         let flags = self.flags;
         let mut comments = Vec::new();
         let hint = self.parse_hint()?;
+        let evolution = self.match_text_seq(&["WITH", "SCHEMA", "EVOLUTION"]);
         let overwrite = Value::Bool(self.match_(TokenType::OVERWRITE));
         let ignore = Value::Bool(self.match_(TokenType::IGNORE));
         let local = Value::Bool(self.match_text_seq(&["LOCAL"]));
@@ -77,6 +78,15 @@ impl Parser {
                 false => self.parse_insert_table()?,
             }
         };
+
+        // Databricks: `t (a, b) AS x`, and an alias without `AS` before `REPLACE`
+        let mut target_alias = None;
+        if self.match_(TokenType::ALIAS)
+            || matches!(self.curr_type(), TokenType::VAR | TokenType::IDENTIFIER)
+                && self.next_type() == TokenType::REPLACE
+        {
+            target_alias = self.parse_id_var_default()?;
+        }
 
         // MySQL's INSERT ... SET form is a plain INSERT.
         let mut set_values = None;
@@ -126,11 +136,15 @@ impl Parser {
         let exists = Value::Bool(self.parse_exists(false));
         let mut replace_where = None;
         let mut replace_using = Value::None;
+        let mut replace_on = None;
+        let mut aliased_query = false;
         if self.match_(TokenType::REPLACE) {
             if self.match_(TokenType::WHERE) {
                 replace_where = self.parse_disjunction()?;
             } else if self.match_(TokenType::USING) {
                 replace_using = self.parse_using_identifiers()?.into();
+            } else if self.match_(TokenType::ON) {
+                (replace_on, aliased_query) = self.parse_replace_on()?;
             }
         }
 
@@ -145,6 +159,7 @@ impl Parser {
         let default = Value::Bool(self.match_text_seq(&["DEFAULT", "VALUES"]));
         let expression = match set_values {
             Some(values) => Some(values),
+            None if aliased_query => Some(self.parse_replacing_query()?),
             None => match self.parse_derived_table_values(true)? {
                 Some(values) => Some(values),
                 None => self.parse_ddl_select()?,
@@ -182,7 +197,64 @@ impl Parser {
                 ("source", source),
             ],
         );
+        for (key, value) in [("alias", target_alias), ("replace_on", replace_on)] {
+            self.ast.set(insert, key, value);
+        }
+        if evolution {
+            self.ast.set(insert, "schema_evolution", true);
+        }
         self.finish(insert, comments).map(Some)
+    }
+
+    fn parse_replacing_query(&mut self) -> Res<NodeId> {
+        let query = self.parse_wrapped(false, |p| p.parse_ddl_select())?;
+        let alias = self.parse_table_alias(None)?;
+        node!(self, Kind::Subquery, this = query, alias)
+    }
+
+    /// The condition of Databricks `REPLACE ON`, and whether `(query) [AS] alias` follows it.
+    fn parse_replace_on(&mut self) -> Res<(Option<NodeId>, bool)> {
+        let Some(open) = self.trailing_query_start() else {
+            return Ok((self.parse_disjunction()?, false));
+        };
+        // `s.a (SELECT ..)` would read as a call: the condition ends at the parenthesis
+        let kept = std::mem::replace(&mut self.tokens[open].token_type, TokenType::SEMICOLON);
+        self.advance_by(0);
+        let condition = self.parse_disjunction();
+        self.tokens[open].token_type = kept;
+        self.advance_by(0);
+        Ok((condition?, self.index as usize == open))
+    }
+
+    /// The `(` of a query in parentheses which ends the statement, with or without an alias.
+    fn trailing_query_start(&self) -> Option<usize> {
+        let rest = &self.tokens[self.index as usize..];
+        let end = (rest.iter())
+            .position(|token| token.token_type == TokenType::SEMICOLON)
+            .unwrap_or(rest.len());
+        let close = (rest[..end].iter())
+            .rposition(|token| token.token_type == TokenType::R_PAREN)
+            .filter(|&close| end - close <= 3)?;
+        let mut depth = 0;
+        for at in (0..=close).rev() {
+            match rest[at].token_type {
+                TokenType::R_PAREN => depth += 1,
+                TokenType::L_PAREN => depth -= 1,
+                _ => continue,
+            }
+            if depth == 0 {
+                let query = [
+                    TokenType::SELECT,
+                    TokenType::VALUES,
+                    TokenType::WITH,
+                    TokenType::FROM,
+                    TokenType::L_PAREN,
+                ];
+                return (query.contains(&rest.get(at + 1)?.token_type))
+                    .then_some(self.index as usize + at);
+            }
+        }
+        None
     }
 
     // py: parser.py::Parser._parse_insert_table

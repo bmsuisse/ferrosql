@@ -318,3 +318,6 @@ Statements which sqlglot changes without a word, kept by ferrosql:
 - Fabric `CLUSTER BY` of a table stays inside `WITH (..)`.
 - Databricks keeps `CREATE TEMPORARY TABLE`, also `AS SELECT`, and adds no `USING`, which it rejects there
   (<https://docs.databricks.com/aws/en/tables/temporary-tables>). Spark gets a temporary view as before.
+- Databricks `INSERT .. REPLACE ON <condition>` (also `(query) [AS] alias`) and `INSERT WITH SCHEMA EVOLUTION`
+  (<https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-syntax-dml-insert-into>). To DuckDB and
+  PostgreSQL, `REPLACE ON | USING | WHERE` and `INSERT OVERWRITE` are reported as unsupported.

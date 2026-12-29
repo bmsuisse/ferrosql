@@ -4,7 +4,7 @@ import duckdb
 import pytest
 
 import ferrosql
-from ferrosql.errors import SqlglotError
+from ferrosql.errors import ErrorLevel, SqlglotError
 
 
 def one(sql: str, read: str, write: str) -> str:
@@ -195,3 +195,44 @@ def test_duckdb_copy_order_by_keeps_direction(tmp_path) -> None:
 @pytest.mark.parametrize("read", ["tsql", "databricks", "postgres"])
 def test_tsql_current_date_is_a_date(read: str) -> None:
     assert one("SELECT CURRENT_DATE", read, "tsql") == "SELECT CAST(GETDATE() AS DATE)"
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "INSERT INTO t REPLACE ON t.a IS NOT DISTINCT FROM s.a SELECT * FROM s",
+        "INSERT INTO t AS x REPLACE ON x.a = s.a (SELECT * FROM u) AS s",
+        "INSERT INTO t AS x REPLACE ON x.a = s.a (VALUES (1)) AS s",
+        "INSERT INTO t AS x REPLACE ON x.a = s.a AND x.b IN (SELECT b FROM v) SELECT * FROM s",
+        "INSERT INTO t BY NAME REPLACE ON t.a = s.a SELECT * FROM (SELECT 1 AS a) AS s",
+        "INSERT INTO t (a, b) AS x REPLACE ON x.a = s.a (SELECT * FROM u) AS s",
+        "INSERT WITH SCHEMA EVOLUTION INTO t SELECT * FROM s",
+    ],
+)
+def test_databricks_insert_additions(sql: str) -> None:
+    assert one(sql, "databricks", "databricks") == sql
+
+
+def test_insert_replace_on_null_safe_equals() -> None:
+    sql = one("INSERT INTO t REPLACE ON t.a <=> s.a SELECT * FROM s", "databricks", "databricks")
+    assert sql == "INSERT INTO t REPLACE ON t.a IS NOT DISTINCT FROM s.a SELECT * FROM s"
+
+
+def test_insert_alias_without_as() -> None:
+    sql = one("INSERT INTO t x REPLACE ON x.a = s.a SELECT * FROM s", "databricks", "databricks")
+    assert sql == "INSERT INTO t AS x REPLACE ON x.a = s.a SELECT * FROM s"
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "INSERT INTO t REPLACE ON t.a = s.a SELECT * FROM s",
+        "INSERT INTO t REPLACE USING (a) SELECT * FROM s",
+        "INSERT INTO t REPLACE WHERE a = 1 SELECT * FROM s",
+        "INSERT OVERWRITE t SELECT * FROM s",
+        "INSERT WITH SCHEMA EVOLUTION INTO t SELECT * FROM s",
+    ],
+)
+def test_duckdb_warns_of_replacing_inserts(sql: str) -> None:
+    with pytest.raises(SqlglotError):
+        ferrosql.transpile(sql, read="databricks", write="duckdb", unsupported_level=ErrorLevel.RAISE)
