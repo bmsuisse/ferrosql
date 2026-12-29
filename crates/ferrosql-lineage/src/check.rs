@@ -1,25 +1,30 @@
 //! `ferrosql check`: [`LineageGraph::check_sql`], which the MCP server's `check` runs, on every
 //! statement of files.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use ferrosql::ast::{Ast, Kind, NodeId};
+use ferrosql::check::DiagnosticKind;
 use ferrosql::dialects::Dialect;
 use ferrosql::errors::SqlglotError;
 use ferrosql::parser::ParserOptions;
-use ferrosql::partial_lineage::NamedTables;
 use ferrosql::split::statements;
 
-use crate::analyze::{self, LineageGraph};
+use crate::analyze::{self, Known, LineageGraph, last_part, query_root};
 use crate::meta::printable;
 use crate::shapes::{Shape, shapes};
-use crate::writes;
+use crate::writes::{self, table_name};
+
+/// Larger files take seconds and gigabytes to parse.
+const MAX_FILE_BYTES: u64 = 10 << 20;
 
 /// The errors of `paths`, files or folders of `.sql` files, as `file:line:col: message`.
 ///
 /// Tables and their columns are those of the folder `schema`. Without one, a folder is checked
-/// against itself and a file against the current folder.
+/// against itself and a file against the current folder. A name is only reported where it is
+/// certain, so in doubt nothing is.
 pub fn check_paths(
     paths: &[PathBuf],
     dialect_name: &str,
@@ -39,7 +44,7 @@ pub fn check_paths(
             return Err(format!("not a folder: {}", root.display()));
         }
         if !graphs.contains_key(root) {
-            let (graph, _) = analyze::analyze_with_dialect(root, dialect_name)?;
+            let (graph, _) = analyze::analyze_capped(root, dialect_name, MAX_FILE_BYTES)?;
             graphs.insert(root, graph);
         }
         let files = match folder {
@@ -47,6 +52,11 @@ pub fn check_paths(
             false => vec![path.clone()],
         };
         for file in files {
+            if std::fs::metadata(&file).is_ok_and(|m| m.len() > MAX_FILE_BYTES) {
+                let file = file.display().to_string();
+                eprintln!("notice: {}: over 10 MiB, not checked", printable(&file));
+                continue;
+            }
             let bytes = std::fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?;
             // the other files are still checked
             let Ok(text) = String::from_utf8(bytes) else {
@@ -57,7 +67,7 @@ pub fn check_paths(
             let sql = text.strip_prefix('\u{feff}').unwrap_or(&text);
             // the findings come in the order of the file, so lines are counted once
             let (mut seen, mut line, mut column) = (0, 1, 1);
-            for (at, message) in check_script(&graphs[root], sql, &dialect, dialect_name) {
+            for (at, message) in check_script(&graphs[root], sql, &dialect) {
                 let since = sql.get(seen..at).unwrap_or_default();
                 line += since.matches('\n').count();
                 column = match since.rsplit_once('\n') {
@@ -76,38 +86,33 @@ pub fn check_paths(
 }
 
 /// The byte offset and message of each error in the statements of `sql`.
-fn check_script(
-    graph: &LineageGraph,
-    sql: &str,
-    dialect: &Dialect,
-    dialect_name: &str,
-) -> Vec<(usize, String)> {
-    let script = match Script::read(sql, dialect) {
-        Ok(Some(script)) => script,
-        // blocks, loops and procedures have names of their own, which are not followed
-        Ok(None) => return Vec::new(),
-        // Athena and DAX cannot be split, and are checked as a whole
-        Err(_) => Script {
-            pieces: vec![(0, sql.to_owned())],
-            ..Script::default()
-        },
+fn check_script(graph: &LineageGraph, sql: &str, dialect: &Dialect) -> Vec<(usize, String)> {
+    let batched = ["tsql", "fabric"].contains(&dialect.data.name) && sql.lines().any(is_go);
+    let sql = match batched {
+        true => Cow::Owned(without_go(sql)),
+        false => Cow::Borrowed(sql),
     };
-    let changed = script.shapes.iter().filter(|(_, shape)| shape.changes());
-    let local = NamedTables::new(
-        changed.map(|(name, shape)| (name, shape.schema(None))),
-        dialect,
-    );
+    let Some(mut script) = Script::read(&sql, dialect) else {
+        // blocks, loops and procedures cannot be split
+        return Vec::new();
+    };
+    script.names &= !batched;
     let mut errors = Vec::new();
-    for (offset, piece) in &script.pieces {
-        let used = script.used_at.is_some_and(|at| *offset > at);
-        for finding in graph.check_sql_in(piece, dialect, dialect_name, &local, used) {
+    for (offset, piece, proven) in &script.pieces {
+        for finding in graph.check_sql_in(piece, dialect, &script.local) {
+            if finding.kind == DiagnosticKind::SyntaxError {
+                let message = format!("ferrosql cannot read this: {}", finding.message);
+                errors.push((offset + finding.span.start, message));
+                continue;
+            }
             let written = piece.get(finding.span.clone()).unwrap_or_default();
             let name = written.trim_matches(['`', '"', '[', ']']).to_lowercase();
             // `__` marks the columns a framework adds to the tables it loads
             if finding.is_error()
+                && script.names
+                && *proven
                 && !name.starts_with("__")
                 && !script.variables.contains(&name)
-                && !finding.message.starts_with("Unsupported pipe syntax")
             {
                 errors.push((offset + finding.span.start, finding.message));
             }
@@ -116,57 +121,143 @@ fn check_script(
     errors
 }
 
+/// T-SQL's batch separator, which may give a count.
+fn is_go(line: &str) -> bool {
+    let mut words = line.split_whitespace();
+    words.next().is_some_and(|w| w.eq_ignore_ascii_case("go"))
+        && words.all(|w| w.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// `sql` with `;` in the place of each `GO`, and nothing else moved.
+fn without_go(sql: &str) -> String {
+    sql.split_inclusive('\n')
+        .map(|line| match is_go(line) {
+            true => {
+                let end = line.trim_end_matches(['\r', '\n']).len();
+                format!(";{}{}", " ".repeat(end.saturating_sub(1)), &line[end..])
+            }
+            false => line.to_owned(),
+        })
+        .collect()
+}
+
 /// What the statements of a file say to each other.
-#[derive(Default)]
 struct Script {
-    /// The offset and text of each statement.
-    pieces: Vec<(usize, String)>,
+    /// The offset and text of each statement, and whether its names are ones to report.
+    pieces: Vec<(usize, String, bool)>,
     /// The tables the statements make or change.
-    shapes: BTreeMap<String, Shape>,
+    local: Known,
     /// Session variables, in lower case: they read like columns.
     variables: HashSet<String>,
-    /// Where the first `USE` stands.
-    used_at: Option<usize>,
+    /// Whether every statement was read and none changes what names mean.
+    names: bool,
 }
 
 impl Script {
     /// `None` for a script with procedural code.
-    fn read(sql: &str, dialect: &Dialect) -> Result<Option<Self>, SqlglotError> {
-        let mut script = Self::default();
-        for piece in statements(dialect.clone(), sql.as_bytes(), ParserOptions::default())? {
-            let piece = piece.map_err(|e| SqlglotError::Value(e.to_string()))?;
-            let tokens = dialect.tokenize(&piece.sql).unwrap_or_default();
+    fn read(sql: &str, dialect: &Dialect) -> Option<Self> {
+        let mut script = Self {
+            pieces: Vec::new(),
+            local: Known::default(),
+            variables: HashSet::new(),
+            names: true,
+        };
+        let mut found: BTreeMap<String, Shape> = BTreeMap::new();
+        // the tables read so far
+        let mut read = HashSet::new();
+        for (offset, piece, trees) in split(sql, dialect) {
+            let tokens = dialect.tokenize(&piece).unwrap_or_default();
             let words: Vec<String> = tokens
                 .iter()
                 .take(5)
                 .map(|t| t.text.to_uppercase())
                 .collect();
             if is_procedural(&words) {
-                return Ok(None);
+                return None;
             }
             let first = words.first().map(String::as_str);
             let search_path = first == Some("SET") && words.iter().any(|w| w == "SEARCH_PATH");
-            if first == Some("USE") || search_path {
-                script.used_at.get_or_insert(piece.span.start);
-            }
-            match &piece.trees {
-                Ok((ast, roots)) => {
-                    for (name, shape) in shapes(ast, roots) {
-                        script.shapes.entry(name).or_default().merge(shape);
+            // after `USE`, a name means a table somewhere else
+            script.names &= first != Some("USE") && !search_path;
+            let mut proven = false;
+            match trees {
+                Some((ast, roots)) => {
+                    for (name, mut shape) in shapes(&ast, &roots) {
+                        // what was read before the script declares it is another table
+                        if shape.declares() && read.contains(last_part(&name)) {
+                            shape.merge(Shape::unknown());
+                        }
+                        found.entry(name).or_default().merge(shape);
                     }
-                    script.variables.extend(variables(ast, roots));
+                    script.variables.extend(variables(&ast, &roots));
+                    for &root in roots.iter().flatten() {
+                        let query = query_root(&ast, root);
+                        let tables: Vec<String> = ast
+                            .walk(root, true)
+                            .filter_map(|n| table_name(&ast, n))
+                            .collect();
+                        proven = query.is_some() && is_listed(&ast, root) && !tables.is_empty();
+                        if query.is_some() {
+                            read.extend(tables.iter().map(|name| last_part(name).to_owned()));
+                        }
+                        // what another kind of statement names may exist
+                        if !ast.is_any(root, &[Kind::Select, Kind::SetOperation]) {
+                            tables.iter().for_each(|name| script.local.add(name, None));
+                        }
+                    }
                 }
-                Err(_) => {
-                    for name in writes::names_after_table(&piece.sql) {
-                        let shape = script.shapes.entry(name).or_default();
-                        shape.merge(Shape::unknown());
+                None => {
+                    script.names = false;
+                    for name in writes::names_after_table(&piece) {
+                        found.entry(name).or_default().merge(Shape::unknown());
                     }
                 }
             }
-            script.pieces.push((piece.span.start, piece.sql));
+            script.pieces.push((offset, piece, proven));
         }
-        Ok(Some(script))
+        for (name, shape) in found {
+            let schema = shape.changes().then(|| shape.schema(None));
+            script.local.add(&name, schema);
+        }
+        Some(script)
     }
+}
+
+/// A statement and its trees, if it can be read.
+type Piece = (usize, String, Option<(Ast, Vec<Option<NodeId>>)>);
+
+fn split(sql: &str, dialect: &Dialect) -> Vec<Piece> {
+    let split = statements(dialect.clone(), sql.as_bytes(), ParserOptions::default());
+    let split: Result<Vec<Piece>, SqlglotError> = split.and_then(|found| {
+        found
+            .map(|piece| {
+                let piece = piece.map_err(|e| SqlglotError::Value(e.to_string()))?;
+                Ok((piece.span.start, piece.sql, piece.trees.ok()))
+            })
+            .collect()
+    });
+    // Athena and DAX cannot be split, and are checked as a whole
+    split.unwrap_or_else(|_| {
+        let trees = dialect.parse(sql, ParserOptions::default()).ok();
+        vec![(0, sql.to_owned(), trees)]
+    })
+}
+
+/// The kinds of statement whose names are proven: a query, `INSERT`, and a table or view.
+fn is_listed(ast: &Ast, stmt: NodeId) -> bool {
+    let kind = ast.text(stmt, "kind");
+    ast.is_any(
+        stmt,
+        &[
+            Kind::Select,
+            Kind::SetOperation,
+            Kind::Subquery,
+            Kind::Insert,
+        ],
+    ) || ast.is(stmt, Kind::Create)
+        && ["TABLE", "VIEW"]
+            .iter()
+            .any(|k| kind.eq_ignore_ascii_case(k))
 }
 
 /// Whether a statement which starts with `words` is part of a block, a loop or a procedure.

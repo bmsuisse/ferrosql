@@ -1,5 +1,6 @@
 """`ferrosql check` reports only what is certain: nothing on valid SQL."""
 
+import pathlib
 import re
 import subprocess
 import sys
@@ -9,6 +10,12 @@ import pytest
 import ferrosql
 
 DIALECTS = ["", "databricks", "duckdb", "postgres", "snowflake", "bigquery", "tsql"]
+# Valid scripts after the vendors' documentation, one file per dialect
+SCRIPTS = [
+    pytest.param(path.stem, script, id=f"{path.stem}{number}")
+    for path in sorted(pathlib.Path(__file__).with_name("check_scripts").glob("*.sql"))
+    for number, script in enumerate(path.read_text().split("-- ###\n"))
+]
 
 
 def check(folder, files, dialect="databricks", schema=None):
@@ -135,6 +142,84 @@ def test_a_file_which_is_not_utf8_hides_nothing(tmp_path):
 def cli(*arguments, cwd):
     run = subprocess.run([sys.executable, "-m", "ferrosql", "check", *arguments], capture_output=True, cwd=cwd)
     return run.returncode, run.stdout.decode(), run.stderr.decode()
+
+
+def names(messages):
+    return [message for message in messages if not message.startswith("ferrosql cannot read this: ")]
+
+
+@pytest.mark.parametrize(("dialect", "script"), SCRIPTS)
+def test_valid_scripts(tmp_path, dialect, script):
+    assert names(check(tmp_path / "own", {"q.sql": script}, dialect)) == []
+    # and with nothing but what the script says itself
+    (tmp_path / "none").mkdir()
+    assert names(check(tmp_path / "apart", {"q.sql": script}, dialect, tmp_path / "none")) == []
+
+
+@pytest.mark.parametrize(("dialect", "script"), [p for p in SCRIPTS if p.values[0] == "duckdb"])
+def test_duckdb_runs_the_scripts(dialect, script):
+    duckdb = pytest.importorskip("duckdb")
+    duckdb.connect().execute(script)
+
+
+@pytest.mark.parametrize(
+    ("dialect", "script", "found"),
+    [
+        # a table of the script is not the one of another qualifier
+        ("databricks", "CREATE TABLE orders (id INT); INSERT INTO orders SELECT order_no FROM staging.orders", []),
+        ("databricks", "CREATE TABLE s.t (a INT); SELECT b FROM t", []),
+        ("databricks", "CREATE TABLE s.t (a INT); SELECT b FROM s.t", ["unknown column 'b'"]),
+        ("databricks", "USE a; CREATE TABLE t (x INT); USE b; SELECT y FROM t", []),
+        # what cannot be read may have made anything
+        ("databricks", "SELECT a FROM src; SELECT a FROM src WHERE (((", []),
+        ("databricks", "CREATE TABLE t (a INT); SELECT b FROM t; SELECT (((", []),
+        # read before the script declares it: another table of that name
+        ("databricks", "SELECT old FROM t; CREATE OR REPLACE TABLE t (new INT)", []),
+        ("databricks", "DROP TABLE IF EXISTS t; CREATE TABLE t (a INT); SELECT b FROM t", ["unknown column 'b'"]),
+        # only the kinds of statement which are proven
+        ("databricks", "CREATE TABLE t (a INT); SELECT zz; DELETE FROM t WHERE zz = 1", []),
+        ("duckdb", "CREATE TABLE t (a INT); CREATE MACRO g(x) AS (SELECT max(a) + x FROM t)", []),
+    ],
+)
+def test_names_are_reported_where_certain(tmp_path, dialect, script, found):
+    (tmp_path / "none").mkdir()
+    assert names(check(tmp_path / "q", {"q.sql": script}, dialect, tmp_path / "none")) == found
+
+
+def test_another_qualifier_in_the_schema_folder(tmp_path):
+    check(tmp_path / "ddl", {"ddl.sql": "CREATE TABLE orders (id INT); CREATE TABLE s.t (a INT)"})
+    check(tmp_path / "ddl", {"alter.sql": "ALTER TABLE t ADD COLUMN b INT"})
+    sql = "SELECT order_no FROM staging.orders; SELECT b FROM s.t; SELECT zz FROM orders; SELECT zz FROM nope"
+    found = check(tmp_path / "q", {"q.sql": sql}, schema=tmp_path / "ddl")
+    assert found == ["unknown column 'zz'", "unknown table 'nope'"]
+
+
+def test_tsql_with_go_checks_no_names(tmp_path):
+    sql = "CREATE TABLE t (a INT)\nGO\nSELECT a FROM t\nGO 2\nSELECT zz FROM t\nGO\nSELECT (((\n"
+    (found,) = check(tmp_path, {"q.sql": sql}, "tsql")
+    assert found.startswith("ferrosql cannot read this: ")
+
+
+def test_api_says_nothing_of_what_it_does_not_follow():
+    tables = {"t": ["id", "a"], "z": ["a"]}
+    for dialect, sql in [
+        ("postgres", "WITH d AS (INSERT INTO t SELECT a FROM z RETURNING id) SELECT id FROM d"),
+        ("snowflake", "SELECT sq.NEXTVAL, a FROM t"),
+        ("duckdb", "WITH p AS (PIVOT t ON id USING sum(a)) SELECT c FROM p"),
+        ("duckdb", "CREATE MACRO g(x) AS (SELECT max(a) + x FROM t)"),
+        ("postgres", "SELECT cmin, cmax FROM t"),
+        ("tsql", "SELECT $IDENTITY, $ROWGUID FROM t"),
+    ]:
+        assert [d.message for d in ferrosql.check(sql, tables, dialect=dialect) if d.is_error] == [], sql
+
+
+def test_a_large_file_is_skipped(tmp_path):
+    (tmp_path / "big.sql").write_text("SELECT zz FROM t;\n" * 600_000)
+    (tmp_path / "q.sql").write_text("SELECT zz FROM t")
+    (tmp_path / "ddl.sql").write_text("CREATE TABLE t (a INT)")
+    status, out, err = cli(".", "--dialect", "duckdb", cwd=tmp_path)
+    assert (status, out.count("\n")) == (1, 1) and out.startswith("./q.sql:1:8: ")
+    assert "over 10 MiB" in err and "big.sql" in err
 
 
 def test_cli_says_that_a_dialect_can_be_given(tmp_path):

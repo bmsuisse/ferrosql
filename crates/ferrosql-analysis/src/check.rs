@@ -31,6 +31,8 @@ const PSEUDO_COLUMNS: &[&str] = &[
     "_partitiontime",
     "_rowid_",
     "_table_suffix",
+    "cmax",
+    "cmin",
     "ctid",
     "current_catalog",
     "current_date",
@@ -86,12 +88,24 @@ fn has_in_another_case(names: &[String], name: &str) -> bool {
 
 /// Catalog views and functions every engine brings, which no schema lists.
 fn is_system(catalog: Option<&str>, db: Option<&str>, name: &str) -> bool {
-    let schemas = ["information_schema", "pg_catalog", "system", "global_temp"];
+    let schemas = [
+        "account_usage",
+        "global_temp",
+        "information_schema",
+        "pg_catalog",
+        "sys",
+        "system",
+    ];
     let mut parts = [catalog, db].into_iter().flatten();
     parts.any(|part| schemas.iter().any(|s| s.eq_ignore_ascii_case(part)))
-        || ["duckdb_", "pragma_", "sqlite_"]
+        || ["duckdb_", "pg_", "pragma_", "sqlite_"]
             .iter()
             .any(|prefix| name.starts_with(prefix))
+        || ["dual", "syscolumns", "sysindexes", "sysobjects"]
+            .iter()
+            .any(|view| name.eq_ignore_ascii_case(view))
+        // BigQuery: a wildcard over many tables
+        || name.ends_with('*')
 }
 
 /// What a [`Diagnostic`] is about.
@@ -374,28 +388,25 @@ fn check_statement(
     schema: &mut Lookup<'_>,
     report: &mut Report,
 ) {
-    // `WITH d AS (DELETE .. RETURNING ..)`: a table with the columns of no query
-    let writing: Vec<String> = ast
+    // `WITH d AS (DELETE .. RETURNING ..)`, a `PIVOT` or a value: tables of unknown columns
+    let opaque: Vec<String> = ast
         .walk(statement, true)
         .filter(|&n| {
             ast.is(n, Kind::CTE)
                 && ast.child(n, "this").is_some_and(|body| {
-                    ast.is_any(
-                        body,
-                        &[Kind::Insert, Kind::Update, Kind::Delete, Kind::Merge],
-                    )
+                    !ast.is_any(body, &[Kind::Select, Kind::SetOperation, Kind::Subquery])
                 })
         })
         .map(|n| ast.alias(n).to_owned())
         .collect();
     let mut schema = |catalog: Option<&str>, db: Option<&str>, name: &str| {
-        let written = writing.iter().any(|cte| cte.eq_ignore_ascii_case(name));
+        let written = opaque.iter().any(|cte| cte.eq_ignore_ascii_case(name));
         match written && catalog.is_none() && db.is_none() {
             true => Some(TableSchema::default()),
             false => schema(catalog, db, name),
         }
     };
-    let unsure = has_unsure_columns(ast, statement, dialect, report.sql);
+    let unsure = !opaque.is_empty() || has_unsure_columns(ast, statement, dialect, report.sql);
     let built = check_size(ast, statement)
         .and_then(|_| inner_query(ast, statement, dialect))
         .and_then(|(query, _)| scopes_of(ast, query, dialect));
@@ -458,26 +469,17 @@ fn has_unsure_columns(ast: &Ast, statement: NodeId, dialect: &Dialect, sql: &str
                     Kind::MatchRecognize,
                     Kind::RecursiveWithSearch,
                     Kind::ModelAttribute,
+                    // Snowflake reads `PRIOR a` in a projection as an alias
+                    Kind::Connect,
                 ],
             ) || unnest && ast.is(n, Kind::Unnest)
-                // ClickHouse: `WITH 1 AS x` names a value
-                || ast.is(n, Kind::CTE)
-                    && ast.child(n, "this").is_some_and(|body| {
-                        !ast.is_any(
-                            body,
-                            &[
-                                Kind::Select,
-                                Kind::SetOperation,
-                                Kind::Subquery,
-                                Kind::Insert,
-                                Kind::Update,
-                                Kind::Delete,
-                                Kind::Merge,
-                            ],
-                        )
-                    })
+                // `FOR UPDATE OF t` names a table a second time
+                || ast.is(n, Kind::Lock) && !nodes(ast, n, "expressions").is_empty()
                 // the body of a function reads its parameters
-                || ast.is(n, Kind::Create) && ast.text(n, "kind").ends_with("FUNCTION")
+                || ast.is(n, Kind::Create)
+                    && ["FUNCTION", "MACRO"]
+                        .iter()
+                        .any(|kind| ast.text(n, "kind").ends_with(kind))
                 // the columns of `VALUES` without names differ between engines
                 || ast.is(n, Kind::Values)
                     && ast
@@ -789,13 +791,15 @@ impl Checker<'_, '_, '_, '_> {
         let Some(first) = parts.first() else {
             return;
         };
-        // `t.$1` is a column by position
-        let positional = |part: &String| {
-            part.trim_start_matches('$')
-                .chars()
-                .all(|c| c.is_ascii_digit())
-        };
-        if parts.iter().any(positional) {
+        // `t.$1` is a column by position, `$identity` one the engine knows
+        let positional =
+            |part: &String| part.starts_with('$') || part.chars().all(|c| c.is_ascii_digit());
+        // `seq.NEXTVAL` names a sequence
+        let sequence = parts.len() > 1
+            && parts.last().is_some_and(|last| {
+                last.eq_ignore_ascii_case("nextval") || last.eq_ignore_ascii_case("currval")
+            });
+        if sequence || parts.iter().any(positional) {
             return;
         }
         if star

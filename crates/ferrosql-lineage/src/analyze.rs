@@ -11,7 +11,7 @@ use ferrosql::ast::{Ast, Kind, NodeId, nodes};
 use ferrosql::check::{Diagnostic, check as run_check};
 use ferrosql::dialects::Dialect;
 use ferrosql::parser::ParserOptions;
-use ferrosql::partial_lineage::{NamedTables, OutputColumn, TableSchema, partial_lineage_of};
+use ferrosql::partial_lineage::{OutputColumn, TableSchema, partial_lineage_of};
 use ferrosql::tokens::TokenType;
 use serde::Serialize;
 
@@ -69,11 +69,31 @@ pub struct Neighborhood {
 pub(crate) type TraceCacheEntry = Arc<Result<Option<crate::trace::FileTrace>, String>>;
 pub(crate) type RevColumns = HashMap<(String, String), Vec<(String, String)>>;
 
-const NONE: [(&str, TableSchema); 0] = [];
+/// Tables as `check` knows them.
+#[derive(Default)]
+pub(crate) struct Known {
+    /// The columns, by the lower-case dotted name as written.
+    pub(crate) tables: HashMap<String, TableSchema>,
+    /// The last part of every name which exists, however it is qualified.
+    pub(crate) last: HashSet<String>,
+}
+
+impl Known {
+    pub(crate) fn add(&mut self, name: &str, schema: Option<TableSchema>) {
+        self.last.insert(last_part(name).to_owned());
+        if let Some(schema) = schema {
+            self.tables.insert(name.to_owned(), schema);
+        }
+    }
+}
+
+pub(crate) fn last_part(name: &str) -> &str {
+    name.rsplit('.').next().unwrap_or(name)
+}
 
 struct CheckIndex {
     names: Vec<String>,
-    by_name: NamedTables,
+    known: Known,
 }
 
 pub const DEFAULT_DIALECT: &str = "databricks";
@@ -119,7 +139,7 @@ pub struct LineageGraph {
     sql_cache: OnceLock<Vec<crate::index::CachedSqlFile>>,
     rev_columns: OnceLock<RevColumns>,
     summary_cache: OnceLock<crate::index::CodebaseSummary>,
-    check_indices: Mutex<HashMap<String, Arc<CheckIndex>>>,
+    check_index: OnceLock<CheckIndex>,
     /// What the statements of all files say about the columns of each table they name.
     shapes: BTreeMap<String, Shape>,
     /// The tables whose defining statement does not prove their columns, for `check`.
@@ -404,72 +424,51 @@ impl LineageGraph {
         })
     }
 
-    pub fn check_sql(&self, sql: &str, dialect: &Dialect, dialect_key: &str) -> Vec<Diagnostic> {
-        self.check_sql_in(
-            sql,
-            dialect,
-            dialect_key,
-            &NamedTables::new(NONE, dialect),
-            false,
-        )
+    pub fn check_sql(&self, sql: &str, dialect: &Dialect, _dialect_key: &str) -> Vec<Diagnostic> {
+        self.check_sql_in(sql, dialect, &Known::default())
     }
 
-    /// [`Self::check_sql`] in a script: the tables `local` are those it makes or changes, and
-    /// after `used`, a `USE`, a name may mean another table.
+    /// [`Self::check_sql`] in a script, whose statements make or change the tables `local`.
+    ///
+    /// A table's columns are those of the name as written: `orders` says nothing about
+    /// `staging.orders`, though both exist where one of them does.
     pub(crate) fn check_sql_in(
         &self,
         sql: &str,
         dialect: &Dialect,
-        dialect_key: &str,
-        local: &NamedTables,
-        used: bool,
+        local: &Known,
     ) -> Vec<Diagnostic> {
-        let index = {
-            let guard = self
-                .check_indices
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            guard.get(dialect_key).cloned()
-        };
-        let index = match index {
-            Some(found) => found,
-            None => {
-                let schemas = self.check_schemas();
-                let names = schemas.iter().map(|(n, _)| n.clone()).collect();
-                let by_name = NamedTables::new(schemas, dialect);
-                let built = Arc::new(CheckIndex { names, by_name });
-                let mut guard = self
-                    .check_indices
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                Arc::clone(guard.entry(dialect_key.to_owned()).or_insert_with(|| built))
+        let index = self.check_index.get_or_init(|| {
+            let schemas = self.check_schemas();
+            let mut known = Known::default();
+            let names = schemas.iter().map(|(n, _)| n.clone()).collect();
+            for (name, schema) in schemas {
+                known.add(&name, Some(schema));
             }
-        };
+            CheckIndex { names, known }
+        });
         run_check(sql, dialect, &index.names, |catalog, db, name| {
-            if let Some(mut schema) = local.get(catalog, db, name) {
+            let parts = [catalog, db, Some(name)];
+            let written = parts.into_iter().flatten().collect::<Vec<_>>().join(".");
+            let written = written.to_lowercase();
+            let other = index.known.tables.get(&written);
+            if let Some(mut schema) = local.tables.get(&written).cloned() {
                 // another file may have added columns to what the script declares
-                if schema.complete
-                    && let Some(other) = index.by_name.get(catalog, db, name)
-                {
-                    let added = other.columns.into_iter();
-                    let added: Vec<_> = added
+                if let Some(other) = other.filter(|_| schema.complete) {
+                    let added: Vec<_> = other
+                        .columns
+                        .iter()
                         .filter(|(name, _)| !schema.columns.iter().any(|(c, _)| c == name))
+                        .cloned()
                         .collect();
                     schema.columns.extend(added);
                 }
                 return Some(schema);
             }
-            // after `USE CATALOG`, `db.table` is relative too
-            if used && catalog.is_none() {
-                return Some(TableSchema::default());
-            }
-            index.by_name.get(catalog, db, name).or_else(|| {
-                // engines differ in which names ignore case, so this is no proof of a wrong name
-                let parts = [catalog, db, Some(name)];
-                let written = parts.into_iter().flatten().collect::<Vec<_>>().join(".");
-                let written = written.to_lowercase();
-                let known = index.names.iter().any(|table| same_table(table, &written));
-                known.then(TableSchema::default)
+            other.cloned().or_else(|| {
+                let last = name.to_lowercase();
+                let exists = local.last.contains(&last) || index.known.last.contains(&last);
+                exists.then(TableSchema::default)
             })
         })
     }
@@ -502,6 +501,22 @@ impl LineageGraph {
         }
         for name in suffixed {
             tables.entry(name).or_default();
+        }
+        // what another statement did to `t` may have been done to `s.t`
+        let mut doubtful: HashMap<&str, Vec<&str>> = HashMap::new();
+        for (name, shape) in &self.shapes {
+            if shape.doubtful() {
+                doubtful.entry(last_part(name)).or_default().push(name);
+            }
+        }
+        for (name, schema) in &mut tables {
+            let others = doubtful.get(last_part(name)).into_iter().flatten();
+            if others
+                .into_iter()
+                .any(|other| other != name && same_table(other, name))
+            {
+                *schema = TableSchema::default();
+            }
         }
         tables.into_iter().collect()
     }
@@ -606,6 +621,15 @@ pub fn analyze_with_dialect(
     root: &Path,
     dialect_name: &str,
 ) -> Result<(LineageGraph, Summary), String> {
+    analyze_capped(root, dialect_name, u64::MAX)
+}
+
+/// [`analyze_with_dialect`] which does not parse a file over `max_bytes`.
+pub(crate) fn analyze_capped(
+    root: &Path,
+    dialect_name: &str,
+    max_bytes: u64,
+) -> Result<(LineageGraph, Summary), String> {
     let started = Instant::now();
     let dialect_name = dialect_name.trim();
     let dialect = Dialect::get_or_raise(dialect_name).map_err(|e| e.to_string())?;
@@ -618,9 +642,9 @@ pub fn analyze_with_dialect(
         files.into_iter().partition(|f| is_hook(&f.rel_path));
     let file_count = files.len();
 
-    let parsed = parse_all(&files, &dialect);
+    let parsed = parse_all(&files, &dialect, max_bytes);
 
-    let hook_parsed = parse_all(&hooks, &dialect);
+    let hook_parsed = parse_all(&hooks, &dialect, max_bytes);
 
     let mut base_names: Vec<String> = files
         .iter()
@@ -1213,7 +1237,7 @@ pub fn analyze_with_dialect(
             sql_cache: OnceLock::new(),
             rev_columns: OnceLock::new(),
             summary_cache: OnceLock::new(),
-            check_indices: Mutex::default(),
+            check_index: OnceLock::new(),
             shapes: table_shapes,
             open,
         },
@@ -1684,11 +1708,13 @@ pub(crate) fn par_map<T: Sync, R: Send>(
     pairs.into_iter().map(|(_, val)| val).collect()
 }
 
-fn parse_all(files: &[SqlFile], dialect: &Dialect) -> Vec<ParsedFile> {
-    par_map(files, WORKER_STACK_BYTES, |file| parse_one(file, dialect))
+fn parse_all(files: &[SqlFile], dialect: &Dialect, max_bytes: u64) -> Vec<ParsedFile> {
+    par_map(files, WORKER_STACK_BYTES, |file| {
+        parse_one(file, dialect, max_bytes)
+    })
 }
 
-fn parse_one(file: &SqlFile, dialect: &Dialect) -> ParsedFile {
+fn parse_one(file: &SqlFile, dialect: &Dialect, max_bytes: u64) -> ParsedFile {
     match catch_unwind(AssertUnwindSafe(|| {
         let sql = match std::fs::read_to_string(&file.abs_path) {
             Ok(sql) => sql,
@@ -1705,9 +1731,15 @@ fn parse_one(file: &SqlFile, dialect: &Dialect) -> ParsedFile {
             }
         };
         let meta = meta::parse_sql_comments(&sql);
-        let (ast, statements) = match dialect.parse(&sql, ParserOptions::default()) {
+        let parsed = match sql.len() as u64 > max_bytes {
+            true => Err("over the size limit".to_owned()),
+            false => dialect
+                .parse(&sql, ParserOptions::default())
+                .map_err(|e| e.to_string()),
+        };
+        let (ast, statements) = match parsed {
             Ok(parsed) => parsed,
-            Err(e) => {
+            Err(error) => {
                 let unparsed = writes::names_after_table(&sql)
                     .into_iter()
                     .map(|name| (name, Shape::unknown()));
@@ -1721,7 +1753,7 @@ fn parse_one(file: &SqlFile, dialect: &Dialect) -> ParsedFile {
                         .collect(),
                     created: Vec::new(),
                     functions: Functions::default(),
-                    body: Err(e.to_string()),
+                    body: Err(error),
                 };
             }
         };

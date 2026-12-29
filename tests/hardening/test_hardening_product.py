@@ -108,8 +108,10 @@ def test_check(tmp_path):
     script.write_bytes(
         "\ufeffSET x = 1;\r\nSELECT id,\r\n  '\u00fc', prise FROM items;\r\n"
         "CREATE TEMPORARY VIEW v AS SELECT id FROM items;\r\nSELECT id FROM v;\r\n"
-        "SELECT * FROM nope;\r\nSELECT 'ab".encode()
+        "SELECT * FROM nope;\r\n".encode()
     )
+    broken = models / "sub" / "r.sql"
+    broken.write_bytes(b"SELECT nope FROM items;\r\nSELECT 'ab")
     findings = (
         f"{script}:3:8: unknown column 'prise'\n"
         f"{script}:6:15: unknown table 'nope'\n"
@@ -118,7 +120,8 @@ def test_check(tmp_path):
     assert status == 1 and err.startswith("hint: no --dialect")
     # one line each, though the tokenizer quotes SQL which has a line break
     assert len(out.splitlines()) == 3 and out.startswith(findings)
-    assert out.splitlines()[2].startswith(f"{script}:7:10: Error tokenizing ")
+    # and no name of a file which cannot be read is reported
+    assert out.splitlines()[2].startswith(f"{broken}:2:10: ferrosql cannot read this: Error tokenizing ")
 
     # a file is checked against the current folder, or against `--schema`
     query = tmp_path / "query.sql"

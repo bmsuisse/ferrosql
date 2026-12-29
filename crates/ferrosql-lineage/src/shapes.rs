@@ -36,6 +36,16 @@ impl Shape {
         self.unknown |= other.unknown;
     }
 
+    /// Changed otherwise than by creating it.
+    pub(crate) fn doubtful(&self) -> bool {
+        self.unknown || !self.added.is_empty()
+    }
+
+    /// Whether it declares the columns.
+    pub(crate) fn declares(&self) -> bool {
+        self.declared.is_some()
+    }
+
     /// Whether it is more than a name which some statement mentions.
     pub(crate) fn changes(&self) -> bool {
         self.unknown || self.query || self.declared.is_some() || !self.added.is_empty()
@@ -99,6 +109,8 @@ fn created(ast: &Ast, stmt: NodeId) -> Shape {
                 Kind::LikeProperty,
                 Kind::InheritsProperty,
                 Kind::PartitionedOfProperty,
+                // Snowflake: an external table has a column `VALUE` too
+                Kind::ExternalProperty,
             ],
         )
     });
@@ -142,6 +154,26 @@ fn created(ast: &Ast, stmt: NodeId) -> Shape {
     }
 }
 
+/// The columns of an `ALTER TABLE` which only adds some or changes their types.
+fn added_columns(ast: &Ast, stmt: NodeId) -> Option<(String, BTreeSet<String>)> {
+    if !ast.is(stmt, Kind::Alter) {
+        return None;
+    }
+    let mut added = BTreeSet::new();
+    for action in nodes(ast, stmt, "actions") {
+        if ast.is(action, Kind::ColumnDef) {
+            added.insert(ast.name(action).to_owned());
+        } else if !ast.is_any(
+            action,
+            &[Kind::AlterColumn, Kind::AddConstraint, Kind::AlterSet],
+        ) {
+            return None;
+        }
+    }
+    let name = ast.child(stmt, "this").and_then(|t| table_name(ast, t))?;
+    Some((name, added))
+}
+
 /// What the statements say, by the table's dotted name in lower case. A name which is only
 /// written or altered by what is not followed is unknown.
 pub(crate) fn shapes(ast: &Ast, statements: &[Option<NodeId>]) -> BTreeMap<String, Shape> {
@@ -154,34 +186,24 @@ pub(crate) fn shapes(ast: &Ast, statements: &[Option<NodeId>]) -> BTreeMap<Strin
             uses = true;
         } else if ast.is(stmt, Kind::Create) {
             let kind = ast.text(stmt, "kind").to_ascii_uppercase();
-            if (kind.ends_with("TABLE") || kind == "VIEW")
-                && let Some(name) = target(stmt)
-            {
-                add(name, created(ast, stmt));
+            if let Some(name) = target(stmt) {
+                // a stream, a synonym and whatever else exists too
+                let table = kind.ends_with("TABLE") || kind == "VIEW";
+                let shape = table.then(|| created(ast, stmt));
+                add(name, shape.unwrap_or_else(Shape::unknown));
             }
         } else if ast.is(stmt, Kind::Cache) {
             target(stmt)
                 .into_iter()
                 .for_each(|n| add(n, Shape::unknown()));
-        } else if ast.is(stmt, Kind::Alter) {
-            let Some(name) = target(stmt) else { continue };
-            let mut shape = Shape::default();
-            for action in nodes(ast, stmt, "actions") {
-                if ast.is(action, Kind::ColumnDef) {
-                    shape.added.insert(ast.name(action).to_owned());
-                } else if ast.is(action, Kind::AlterRename) {
-                    shape.unknown = true;
-                    target(action)
-                        .into_iter()
-                        .for_each(|n| add(n, Shape::unknown()));
-                } else if !ast.is_any(
-                    action,
-                    &[Kind::AlterColumn, Kind::AddConstraint, Kind::AlterSet],
-                ) {
-                    shape.unknown = true;
-                }
-            }
-            add(name, shape);
+        } else if let Some((name, added)) = added_columns(ast, stmt) {
+            add(
+                name,
+                Shape {
+                    added,
+                    ..Shape::default()
+                },
+            );
         } else if ast.is(stmt, Kind::Merge)
             && matches!(ast.get(stmt, "schema_evolution"), Value::Bool(true))
         {
