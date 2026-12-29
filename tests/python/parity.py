@@ -19,7 +19,7 @@ KEPT = ("INSTR(a, b, 1, 2)", "CAST(b AS TIME WITHOUT TIME ZONE)")
 FIXED = {
     9709: ("snowflake", (r"REGEXP_REPLACE(x, '(a)', '\\1b')",)),
     "spark": ("spark", KEPT),
-    "databricks": ("databricks", ("INSTR(a, b, 1, 2)", "BEGIN /* b */;", "FROM t |> TABLESAMPLE SYSTEM")),
+    "databricks": ("databricks", ("INSTR(a, b, 1, 2)",)),
     # test_hardening_tsql_blocks.py
     "continued": ("postgres", ("\n'b'", "\n 'b'")),
     "continued-redshift": ("redshift", ("\n'b'", "\n 'b'")),
@@ -87,21 +87,51 @@ WRONG_RESULTS = (
 )
 
 
-# Parts of an input, read as any dialect. Pipe operators apply in turn and more of them are read
-# (test_hardening_pipe.py), and
-# T-SQL's CURRENT_DATE is a date (test_hardening_syntax.py)
-ANYWHERE = (
-    "GROUP AND ORDER BY", "GROUP BY b ASC", "LIMIT ALL OFFSET 1", "OFFSET 99999999999999999999 |>",
-    "OFFSET 170141183460469231731687303715884105727", "|> UNION DISTINCT BY NAME (SELECT 1 ORDER BY",
-    "|> UNION ALL (SELECT 1 UNION SELECT 2)", "SELECT CURDATE()", "CURDATE (FORMAT", "ADD_MONTHS(CURRENT_DATE, 1)",
-    "AND CURRENT_DATE", "|> SET ", "|> DROP ", "|> OFFSET 1", "|> OFFSET 999", "|> WINDOW ", "|> CALL ",
-)
+# Whole inputs whose outcome differs from sqlglot's on purpose, with the read dialects it differs in; None where
+# the parser itself differs, in every dialect. Pipe operators apply in turn and more of them are read
+# (test_hardening_pipe.py); T-SQL's CURRENT_DATE is a date (test_hardening_syntax.py).
+HUGE = "999999999999999999999999999999999999999999"
+DIFFERENT = {
+    "FROM t |> OFFSET 1": None,
+    "FROM t |> OFFSET 1 |> OFFSET 2": None,
+    "FROM t |> OFFSET 1 |> OFFSET 1.25": None,
+    "FROM t |> OFFSET 1 |> OFFSET -" + HUGE: None,
+    f"FROM t |> OFFSET {HUGE} |> OFFSET {HUGE}": None,
+    "FROM t |> LIMIT 3 |> OFFSET 1 |> OFFSET 2": None,
+    "FROM t |> DROP a": None,
+    "FROM t |> SET a = 1": None,
+    "FROM t |> SELECT a |> SET a = 1 |> RENAME a AS b |> DROP a": None,
+    "FROM t |> AS x |> EXTEND 1 AS y |> DROP y |> RENAME a AS b": None,
+    "FROM t |> WINDOW SUM(a) OVER () AS w |> CALL f()": None,
+    "FROM t |> CALL f(1)": None,
+    "FROM t |> AGGREGATE COUNT(*) GROUP AND ORDER BY a": None,
+    "FROM t |> AGGREGATE COUNT(*) GROUP AND ORDER BY a DESC": None,
+    "FROM t |> UNION ALL (SELECT 1 UNION SELECT 2), (SELECT 3)": None,
+    "FROM t |> WHERE a |> UNION DISTINCT BY NAME (SELECT 1 ORDER BY 1 LIMIT 1)": None,
+    "FROM t |> LIMIT 1 OFFSET 99999999999999999999 |> LIMIT 2 OFFSET 99999999999999999999": None,
+    "FROM t |> LIMIT 1 OFFSET 170141183460469231731687303715884105727 |> LIMIT 1 OFFSET 1": None,
+    "FROM t |> LIMIT 2 |> LIMIT ALL OFFSET 1": (
+        "athena", "databricks", "duckdb", "dune", "materialize", "postgres", "presto", "redshift", "risingwave",
+        "spark", "trino",
+    ),
+    "FROM t |> AGGREGATE SUM(a) AS s DESC, COUNT(*) GROUP BY b ASC": ("bigquery", "postgres"),
+    "FROM t |> TABLESAMPLE SYSTEM (1 PERCENT)": ("databricks",),
+    "/* a */ BEGIN /* b */; COMMIT AND NO CHAIN": ("databricks",),
+    "DATE_TRUNC('month', c) = c AND EXTRACT(YEAR FROM c) = 2024 AND CURRENT_DATE": ("tsql",),
+    "SELECT CURTIME (FORMAT 'HH'), CURDATE (FORMAT 'YY')": ("teradata",),
+    "SELECT CURDATE()": ("exasol", "teradata"),
+    "SELECT ADD_MONTHS(CURRENT_DATE, 1), ADD_MONTHS(CURRENT_TIMESTAMP, 1.5)": ("snowflake",),
+}
 
 
 def fixed(case):
     """Whether a case, `(read, ..., sql)` or `(sql, ...)`, is one a fix changes."""
-    if any(part in str(case) for part in ANYWHERE):
-        return True
+    values = case if isinstance(case, tuple) else (case,)
+    for value in values:
+        if isinstance(value, str) and value in DIFFERENT:
+            reads = DIFFERENT[value]
+            if reads is None or any(read in values for read in reads):
+                return True
     return isinstance(case, tuple) and (
         case[0] in WRONG_RESULTS
         or case[:2] in WRONG_RESULTS
