@@ -106,7 +106,7 @@ Any other MCP client: run `uvx ferrosql lineage mcp /path/to/sql` as a stdio ser
 | `tables(filter, offset, limit)` | Tables with layer, column counts, unresolved counts, metadata and errors |
 | `lineage(table, column?, offset?)` | Upstream and downstream, and `used_by`: where other files read a column in filters, joins and the like. Without `column`, what may read any column (`used_by_unknown`, such as a file which failed) is listed once for the table |
 | `trace(table, column)` | Each step back to the sources, with its expression and clauses |
-| `sql(table)` | The SQL file of a table |
+| `sql(table, offset?)` | The SQL file of a table, 48 KiB per call |
 | `duplicates(offset?, limit?, occurrence_offset?)` | CTEs and subqueries repeated across files, 20 occurrences of each per call |
 | `check(sql, read?)` | Check SQL against the folder's tables and columns (defaults to the configured `--dialect`) |
 | `transpile(sql, write, read?)` | Translate SQL to another dialect (defaults to the configured `--dialect`) |
@@ -114,12 +114,14 @@ Any other MCP client: run `uvx ferrosql lineage mcp /path/to/sql` as a stdio ser
 | `summary(offset?)` | Codebase counts, hubs, parse errors, and static-analysis `coverage` |
 | `impact(table, column?, max_depth?, offset?, limit?)` | Transitive downstream impact, `used_by` / `used_by_unknown`, and `coverage`. At most 500 entries of each list per call |
 
-No list is cut for good. While an answer of `tables`, `search`, `duplicates`, `summary`, `impact` or
-`lineage` (without `column`) has `next_offset`, call again with it as `offset`; `total` or
-`total_...` fields count all entries (`errors` and `coverage.ambiguous_names` in `summary`). A group
-of `duplicates` which has `next_occurrence_offset` is read on with `limit` 1 and
-`occurrence_offset`. What `trace` and `lineage` cut of a column's consumers and `used_by` lists,
-`impact` of the column pages through.
+While an answer of `tables`, `search`, `duplicates`, `summary`, `impact`, `sql` or `lineage`
+(without `column`) has `next_offset`, call again with it as `offset`; `total` or `total_...` fields
+count all entries (`errors` and `coverage.ambiguous_names` in `summary`). A group of `duplicates`
+which has `next_occurrence_offset` is read on with `limit` 1 and `occurrence_offset`. `impact` stops
+at `max_depth` hops (default 16, max 32): `truncated` without `next_offset` on a first page means
+that more may lie beyond. What `trace` and `lineage` cut of a column's consumers and `used_by` lists,
+`impact` of the column pages through. There is no next page for the `steps` of `trace` (trace a
+column further upstream) or for long answers of `check`, `optimize` and `transpile`.
 
 Questions to try on `examples/lineage/jaffle_shop`:
 
