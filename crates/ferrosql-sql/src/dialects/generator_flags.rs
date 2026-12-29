@@ -163,6 +163,17 @@ impl Dialect {
 
 impl Generator {
     /// `self.<NAME> = value` in a method of a user's generator.
+    ///
+    /// ```
+    /// # use ferrosql_sql::ast::Ast;
+    /// # use ferrosql_sql::dialects::{Dialect, FlagValue};
+    /// # use ferrosql_sql::generator::Generator;
+    /// let dialect = Dialect::get_or_raise("duckdb")?;
+    /// let mut generator = Generator::new(dialect, Default::default(), Ast::new())?;
+    /// generator.set_class_attribute("JOIN_HINTS", FlagValue::Bool(false))?;
+    /// assert!(!generator.flags.join_hints);
+    /// # Ok::<(), ferrosql_base::errors::SqlglotError>(())
+    /// ```
     pub fn set_class_attribute(&mut self, name: &str, value: FlagValue) -> Result<(), Error> {
         self.dialect
             .set_generator_flags([(name.to_owned(), value)])?;
