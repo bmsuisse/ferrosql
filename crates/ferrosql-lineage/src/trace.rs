@@ -507,10 +507,19 @@ fn analyze_file_trace(
             .parse(&sql, ParserOptions::default())
             .map_err(|e| e.to_string())?;
         let stmt = analyze::defining(&ast, &statements, table_id)?.stmt;
+        // lineage lower cases names to match them; the expressions show them as written
+        let written: Vec<(NodeId, Value)> = ast
+            .walk(stmt, true)
+            .filter(|&n| ast.is(n, Kind::Identifier))
+            .map(|n| (n, ast.get(n, "this").clone()))
+            .collect();
         let mut pl = partial_lineage_of(ast, stmt, dialect, |cat, db, tbl| {
             lookup_graph_schema(graph.tables(), cat, db, tbl)
         })
         .map_err(|e| e.to_string())?;
+        for (id, name) in written {
+            pl.graph.ast.set(id, "this", name);
+        }
         let cols = pl
             .columns
             .iter()
@@ -742,10 +751,8 @@ fn classify_node(
         if col_name.is_empty() || col_name == "*" {
             return TransformKind::Unresolved;
         }
-        let target = short_name(expected.unwrap_or(node_name));
-        if !col_name.eq_ignore_ascii_case(target)
-            || !short_name(node_name).eq_ignore_ascii_case(target)
-        {
+        let target = short_name(expected.unwrap_or(node_name)).to_lowercase();
+        if col_name.to_lowercase() != target || short_name(node_name).to_lowercase() != target {
             TransformKind::Rename
         } else {
             TransformKind::Copy

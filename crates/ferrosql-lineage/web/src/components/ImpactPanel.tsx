@@ -93,14 +93,38 @@ export function ImpactPanel({
         )}
         {tableId && !isLoading && !isError && impact && (
           <>
-            {impact.affected_tables.length === 0 ? (
-              <div className="pane-state">Leaf table — no downstream dependents.</div>
+            {impact.used_by_unknown && (
+              <>
+                <div className="trace-section-label">
+                  May also depend on it ({impact.used_by_unknown.length})
+                </div>
+                <div className="impact-chips">
+                  {impact.used_by_unknown.map((use) => (
+                    <button
+                      key={`${use.table}:${use.reason}`}
+                      type="button"
+                      className="impact-chip mono"
+                      title={use.reason}
+                      onClick={() => onSelectTable(use.table)}
+                    >
+                      {use.table}
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
+            {impact.total_tables === 0 ? (
+              <div className="pane-state">
+                {impact.coverage.complete
+                  ? 'Leaf table — no downstream dependents.'
+                  : 'No linked downstream tables, but the scan is incomplete: something may still read it.'}
+              </div>
             ) : (
               <>
                 <div className="impact-summary">
                   <div className="impact-stat">
                     <span className="impact-stat-val tabular">
-                      {impact.affected_tables.length}
+                      {impact.total_tables}
                     </span>
                     <span className="impact-stat-lbl">affected</span>
                   </div>
@@ -131,7 +155,9 @@ export function ImpactPanel({
 
                 {impact.truncated && (
                   <div className="trace-warn" role="status">
-                    Impact list truncated by depth limit.
+                    {impact.next_offset
+                      ? `Showing the first ${impact.affected_tables.length} of ${impact.total_tables} affected tables.`
+                      : 'Impact list truncated by depth limit.'}
                   </div>
                 )}
 

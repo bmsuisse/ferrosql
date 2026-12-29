@@ -19,6 +19,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::analyze::{self, ColumnSource, LineageGraph, TableSummary};
+use crate::index::{ImpactResponse, MAX_IMPACT_ENTRIES};
 use crate::trace::find_column;
 use crate::usage::{self, UsedBy, UsedByUnknown};
 
@@ -110,6 +111,12 @@ struct ImpactParams {
     /// Maximum hop depth to traverse downstream (default 16, max 32).
     #[serde(default)]
     max_depth: Option<usize>,
+    /// Affected tables and columns to skip: pass `next_offset` of the previous answer.
+    #[serde(default)]
+    offset: Option<usize>,
+    /// Maximum affected tables and columns to return (default and max 500).
+    #[serde(default)]
+    limit: Option<usize>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -180,6 +187,9 @@ struct TableLineageResponse {
     error: Option<String>,
     upstream_tables: Vec<String>,
     downstream_tables: Vec<String>,
+    /// What may read any of the columns, listed once.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    used_by_unknown: Vec<UsedByUnknown>,
     columns: Vec<ColumnSummaryLineage>,
     truncated: bool,
 }
@@ -428,20 +438,22 @@ impl LineageMcp {
             .collect();
         files.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
 
-        let per_file: Vec<Vec<(String, DuplicateOccurrence)>> =
+        let per_file: Vec<Vec<(String, String, DuplicateOccurrence)>> =
             analyze::par_map(&files, analyze::WORKER_STACK_BYTES, |(table, rel, abs)| {
                 extract_file_nodes(table, rel, abs, &dialect)
             });
 
-        let mut grouped: BTreeMap<String, Vec<DuplicateOccurrence>> = BTreeMap::new();
+        // the spelling of a group is that of its first file
+        let mut grouped: BTreeMap<String, (String, Vec<DuplicateOccurrence>)> = BTreeMap::new();
         for items in per_file {
-            for (sql, occ) in items {
-                grouped.entry(sql).or_default().push(occ);
+            for (key, shown, occ) in items {
+                let group = grouped.entry(key).or_insert_with(|| (shown, Vec::new()));
+                group.1.push(occ);
             }
         }
 
         let mut out: Vec<DuplicateGroup> = grouped
-            .into_iter()
+            .into_values()
             .filter_map(|(sql, mut occs)| {
                 let file_count = occs
                     .iter()
@@ -527,7 +539,7 @@ impl LineageMcp {
     }
 
     #[tool(
-        description = "Upstream and downstream table and column lineage. Paths follow values into output columns; `used_by` lists where other files read a column in WHERE, JOIN, GROUP BY, window and other non-output positions, so renaming or unused-column questions need both. `used_by_unknown` lists places which cannot be determined; do not treat them as unused. Scope & Coverage: static analysis of the folder's SQL files only; check `unresolved`, `used_by_unknown`, `coverage`, and external non-SQL consumers before dropping or renaming columns.",
+        description = "Upstream and downstream table and column lineage. Paths follow values into output columns; `used_by` lists where other files read a column in WHERE, JOIN, GROUP BY, window and other non-output positions, so renaming or unused-column questions need both. `used_by_unknown` lists places which cannot be determined; do not treat them as unused. Without `column`, the `used_by_unknown` next to `columns` applies to every column. Scope & Coverage: static analysis of the folder's SQL files only; check `unresolved`, `used_by_unknown`, `coverage`, and external non-SQL consumers before dropping or renaming columns.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -595,7 +607,9 @@ impl LineageMcp {
         }
 
         let max = MAX_PATHS_TABLE;
-        let mut truncated = false;
+        let mut shared = usage::table_unknown(&self.graph, &table.id);
+        let mut truncated = shared.len() > usage::MAX_USES;
+        shared.truncate(usage::MAX_USES);
         let columns: Vec<ColumnSummaryLineage> = table
             .columns
             .iter()
@@ -605,9 +619,10 @@ impl LineageMcp {
                 let (downstream_paths, down_t) =
                     self.collect_paths(&table.id, &col.name, Direction::Downstream, max);
                 truncated |= up_t || down_t;
-                let (used_by, used_by_unknown, cut) =
+                let (used_by, mut used_by_unknown, cut) =
                     usage::used_by(&self.graph, &table.id, &col.name);
                 truncated |= cut;
+                used_by_unknown.retain(|u| !shared.contains(u));
                 ColumnSummaryLineage {
                     used_by,
                     used_by_unknown,
@@ -626,6 +641,7 @@ impl LineageMcp {
             error: table.error.clone(),
             upstream_tables: upstream_tables.into_iter().collect(),
             downstream_tables: downstream_tables.into_iter().collect(),
+            used_by_unknown: shared,
             columns,
             truncated,
         };
@@ -739,7 +755,7 @@ impl LineageMcp {
     }
 
     #[tool(
-        description = "High-level codebase summary: counts by layer, total tables/edges/columns/unresolved/errors, root sources, leaf tables, top upstream/downstream hubs, tables with parse errors, and static-analysis `coverage` (`parse_errors`, `write_gaps`, `hook_files`, `complete`).",
+        description = "High-level codebase summary: counts by layer, total tables/edges/columns/unresolved/errors, root sources, leaf tables, top upstream/downstream hubs, tables with parse errors, names which may mean several tables (`ambiguous_names`), and static-analysis `coverage` (`parse_errors`, `write_gaps`, `hook_files`, `ambiguous_names`, `complete`).",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -752,7 +768,7 @@ impl LineageMcp {
     }
 
     #[tool(
-        description = "Transitive downstream blast radius for a table (and optionally a column): returns affected tables by hop depth, affected downstream columns, non-output `used_by` / `used_by_unknown` references, and static-analysis `coverage` (`parse_errors`, `write_gaps`, `hook_files`, `complete`). Scope & Coverage: static analysis of the folder's SQL files only; check `unresolved`, `used_by_unknown`, `coverage`, and external non-SQL consumers before dropping or renaming columns.",
+        description = "Transitive downstream blast radius for a table (and optionally a column): returns affected tables by hop depth, affected downstream columns, non-output `used_by` / `used_by_unknown` references, and static-analysis `coverage` (`parse_errors`, `write_gaps`, `hook_files`, `ambiguous_names`, `complete`). `total_tables` and `total_columns` count all of them; while `next_offset` is present, call again with it as `offset`. Scope & Coverage: static analysis of the folder's SQL files only; check `unresolved`, `used_by_unknown`, `coverage`, and external non-SQL consumers before dropping or renaming columns.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -775,15 +791,27 @@ impl LineageMcp {
                 table.id
             ));
         };
+        resp.page(
+            params.offset.unwrap_or(0),
+            params.limit.unwrap_or(MAX_IMPACT_ENTRIES),
+        );
         let text = fit_json(&mut resp, |r| {
-            let popped = if r.affected_columns.len() >= r.affected_tables.len() {
-                r.affected_columns.pop().is_some()
-            } else {
-                r.affected_tables.pop().is_some()
+            let entries = r.affected_columns.len().max(r.affected_tables.len());
+            let pop = |r: &mut ImpactResponse| {
+                if r.affected_columns.len() >= r.affected_tables.len() {
+                    r.affected_columns.pop().is_some()
+                } else {
+                    r.affected_tables.pop().is_some()
+                }
             };
-            let popped = popped || r.used_by.pop().is_some();
+            // never the last entry, or `next_offset` would not move
+            let popped = (entries > 50 && pop(r))
+                || r.used_by.pop().is_some()
+                || (r.used_by_unknown.len() > 1 && r.used_by_unknown.pop().is_some())
+                || (entries > 1 && pop(r));
             if popped {
                 r.truncated = true;
+                r.mark_page();
             }
             popped
         });
@@ -987,7 +1015,7 @@ fn extract_file_nodes(
     rel: &str,
     abs: &Path,
     dialect: &Dialect,
-) -> Vec<(String, DuplicateOccurrence)> {
+) -> Vec<(String, String, DuplicateOccurrence)> {
     catch_unwind(AssertUnwindSafe(|| {
         let Ok(sql) = std::fs::read_to_string(abs) else {
             return Vec::new();
@@ -1004,8 +1032,6 @@ fn extract_file_nodes(
             if ast.is(stmt, Kind::Semicolon) {
                 continue;
             }
-            normalize_identifiers(&mut ast, stmt, dialect, false);
-
             let mut candidates: Vec<(&'static str, Option<String>, NodeId)> = Vec::new();
             for node in ast.walk(stmt, true) {
                 if ast.is(node, Kind::CTE) {
@@ -1036,7 +1062,19 @@ fn extract_file_nodes(
                 }
             }
 
-            for (kind, name, body) in candidates {
+            // shown as written; matched with the names normalized
+            let mut shown_opts = GeneratorOptions::default();
+            shown_opts.comments = false;
+            let shown: Vec<String> = candidates
+                .iter()
+                .map(|&(_, _, body)| {
+                    let found = dialect.generate(&mut ast, body, shown_opts.clone());
+                    found.unwrap_or_default()
+                })
+                .collect();
+            normalize_identifiers(&mut ast, stmt, dialect, false);
+
+            for ((kind, name, body), shown) in candidates.into_iter().zip(shown) {
                 let Ok(generated) = dialect.generate(&mut ast, body, gen_opts.clone()) else {
                     continue;
                 };
@@ -1045,6 +1083,7 @@ fn extract_file_nodes(
                 }
                 out.push((
                     generated,
+                    shown,
                     DuplicateOccurrence {
                         table: table.to_owned(),
                         file: rel.to_owned(),

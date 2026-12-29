@@ -522,3 +522,107 @@ fn mcp_coverage_dialect_and_size_caps() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("dialect=postgres"), "stderr={stderr}");
 }
+
+#[test]
+fn mcp_impact_pages_and_lists_failed_files_once() {
+    let dir = TempDir::new("mcp-pages");
+    dir.write("base/hub.sql", "select id, qty from raw.big");
+    dir.write("base/broken.sql", "select from where (");
+    for (file, name) in [("d1", "`itemId`"), ("d2", "`ItemID`")] {
+        dir.write(
+            &format!("dup/{file}.sql"),
+            format!(
+                "with c as (select struct(id as {name}) as s from raw.other where id > 100) \
+                 select s from c"
+            ),
+        );
+    }
+    for i in 0..521 {
+        dir.write(&format!("base/c{i:03}.sql"), "select id from hub");
+    }
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ferrosql-lineage"))
+        .arg("mcp")
+        .arg(&dir.0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn mcp");
+
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+
+    mcp_send_recv(
+        &mut stdin,
+        &mut stdout,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-11-25",
+                "capabilities": {},
+                "clientInfo": { "name": "test", "version": "0.1.0" }
+            }
+        }),
+    );
+    writeln!(
+        stdin,
+        "{}",
+        json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })
+    )
+    .unwrap();
+    stdin.flush().unwrap();
+
+    // the file which failed is listed once, not under each column
+    let lineage = mcp_call(
+        &mut stdin,
+        &mut stdout,
+        2,
+        "lineage",
+        json!({ "table": "raw.big" }),
+    );
+    assert_eq!(lineage["used_by_unknown"].as_array().unwrap().len(), 1);
+    assert_eq!(lineage["used_by_unknown"][0]["table"], "broken");
+    for column in lineage["columns"].as_array().unwrap() {
+        assert!(column.get("used_by_unknown").is_none(), "{column}");
+    }
+
+    // following next_offset reaches every table, whatever the size cap cuts
+    let (mut offset, mut seen) = (0, std::collections::BTreeSet::new());
+    for call in 3..20 {
+        let page = mcp_call(
+            &mut stdin,
+            &mut stdout,
+            call,
+            "impact",
+            json!({ "table": "hub", "column": "id", "offset": offset }),
+        );
+        assert_eq!(page["total_tables"], 521);
+        for table in page["affected_tables"].as_array().unwrap() {
+            seen.insert(table["id"].as_str().unwrap().to_owned());
+        }
+        let Some(next) = page["next_offset"].as_u64() else {
+            break;
+        };
+        assert_eq!(page["truncated"], true);
+        assert!(next > offset);
+        offset = next;
+    }
+    assert_eq!(seen.len(), 521);
+
+    // quoted names match whatever their case, and are shown as the first file writes them
+    let found = mcp_call(&mut stdin, &mut stdout, 30, "duplicates", json!({}));
+    let groups = found["duplicates"].as_array().unwrap();
+    assert!(
+        groups
+            .iter()
+            .any(|g| g["files"] == 2 && g["sql"].as_str().unwrap().contains("`itemId`")),
+        "{found}"
+    );
+
+    drop(stdin);
+    drop(stdout);
+    let _ = child.wait_with_output();
+}

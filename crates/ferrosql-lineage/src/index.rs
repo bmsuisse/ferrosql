@@ -78,12 +78,56 @@ pub struct ImpactResponse {
     pub affected_tables: Vec<ImpactTable>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub affected_columns: Vec<ImpactColumn>,
+    /// All affected tables and columns, of which the lists may hold only a page.
+    pub total_tables: usize,
+    pub total_columns: usize,
+    pub offset: usize,
+    /// Where the next page starts, if the lists do not reach the totals.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_offset: Option<usize>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub used_by: Vec<UsedBy>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub used_by_unknown: Vec<UsedByUnknown>,
     pub truncated: bool,
     pub coverage: Coverage,
+}
+
+pub const MAX_IMPACT_ENTRIES: usize = 500;
+
+impl ImpactResponse {
+    /// Keeps `limit` (1 to [`MAX_IMPACT_ENTRIES`]) tables and columns from `offset` on.
+    pub fn page(&mut self, offset: usize, limit: usize) {
+        let limit = limit.clamp(1, MAX_IMPACT_ENTRIES);
+        self.offset = offset;
+        self.affected_tables = std::mem::take(&mut self.affected_tables)
+            .into_iter()
+            .skip(offset)
+            .take(limit)
+            .collect();
+        self.affected_columns = std::mem::take(&mut self.affected_columns)
+            .into_iter()
+            .skip(offset)
+            .take(limit)
+            .collect();
+        self.mark_page();
+    }
+
+    /// Sets `next_offset` and `truncated` after entries were left out.
+    pub(crate) fn mark_page(&mut self) {
+        let offset = self.offset;
+        let next = [
+            (self.affected_tables.len(), self.total_tables),
+            (self.affected_columns.len(), self.total_columns),
+        ]
+        .into_iter()
+        .map(|(len, total)| (offset.saturating_add(len), total))
+        .filter(|(end, total)| end < total)
+        .map(|(end, _)| end)
+        .min();
+        self.next_offset = next;
+        self.truncated |= next.is_some() || offset > 0;
+    }
 }
 
 #[derive(Clone, Serialize)]
@@ -107,6 +151,13 @@ pub struct ErrorTable {
 }
 
 #[derive(Clone, Serialize)]
+pub struct AmbiguousName {
+    pub name: String,
+    /// The tables of the files it may mean.
+    pub tables: Vec<String>,
+}
+
+#[derive(Clone, Serialize)]
 pub struct CodebaseSummary {
     pub tables: usize,
     pub edges: usize,
@@ -119,6 +170,8 @@ pub struct CodebaseSummary {
     pub top_upstream: Vec<HubTable>,
     pub top_downstream: Vec<HubTable>,
     pub error_tables: Vec<ErrorTable>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub ambiguous_names: Vec<AmbiguousName>,
     pub coverage: Coverage,
 }
 
@@ -340,10 +393,6 @@ pub(crate) fn impact(
             if !seen_tables.insert(next.clone()) {
                 continue;
             }
-            if affected_tables.len() >= 500 {
-                truncated = true;
-                continue;
-            }
             let next_info = graph.table(next);
             affected_tables.push(ImpactTable {
                 id: next.clone(),
@@ -385,10 +434,6 @@ pub(crate) fn impact(
                 if !seen_cols.insert((nt.clone(), nc.to_lowercase())) {
                     continue;
                 }
-                if affected_columns.len() >= 500 {
-                    truncated = true;
-                    continue;
-                }
                 affected_columns.push(ImpactColumn {
                     table: nt.clone(),
                     column: nc.clone(),
@@ -410,6 +455,18 @@ pub(crate) fn impact(
         truncated |= cut;
     }
 
+    let mut listed: HashSet<(String, String)> = used_by_unknown
+        .iter()
+        .map(|u| (u.table.clone(), u.reason.clone()))
+        .collect();
+    for id in std::iter::once(&info.id).chain(affected_tables.iter().map(|t| &t.id)) {
+        for found in usage::unlinked_unknown(graph, id) {
+            if listed.insert((found.table.clone(), found.reason.clone())) {
+                used_by_unknown.push(found);
+            }
+        }
+    }
+
     let item_unresolved = match col_name_out.as_deref() {
         Some(col_name) => find_column(info, col_name).is_some_and(|c| !c.unresolved.is_empty()),
         None => info.error.is_some() || info.columns.iter().any(|c| !c.unresolved.is_empty()),
@@ -420,6 +477,10 @@ pub(crate) fn impact(
     Some(ImpactResponse {
         table: info.id.clone(),
         column: col_name_out,
+        total_tables: affected_tables.len(),
+        total_columns: affected_columns.len(),
+        offset: 0,
+        next_offset: None,
         affected_tables,
         affected_columns,
         used_by,
@@ -455,21 +516,26 @@ pub(crate) fn codebase_summary(graph: &LineageGraph) -> CodebaseSummary {
             .filter(|c| !c.unresolved.is_empty())
             .count();
         *by_layer.entry(info.layer.clone()).or_default() += 1;
-        if let Some(err) = &info.error {
-            errors += 1;
-            if error_tables.len() < MAX_ERROR_TABLES {
-                error_tables.push(ErrorTable {
-                    id: info.id.clone(),
-                    layer: info.layer.clone(),
-                    error: truncate_utf8(err, MAX_SNIPPET_BYTES).0.to_owned(),
-                });
-            }
-        }
         if in_deg.get(info.id.as_str()).copied().unwrap_or(0) == 0 {
             sources += 1;
         }
         if out_deg.get(info.id.as_str()).copied().unwrap_or(0) == 0 {
             leaves += 1;
+        }
+    }
+
+    for (id, _, why) in graph.error_tables() {
+        let Some(info) = tables_map.get(id) else {
+            continue;
+        };
+        errors += 1;
+        if error_tables.len() < MAX_ERROR_TABLES {
+            let err = info.error.as_deref().unwrap_or(why);
+            error_tables.push(ErrorTable {
+                id: info.id.clone(),
+                layer: info.layer.clone(),
+                error: truncate_utf8(err, MAX_SNIPPET_BYTES).0.to_owned(),
+            });
         }
     }
 
@@ -519,6 +585,15 @@ pub(crate) fn codebase_summary(graph: &LineageGraph) -> CodebaseSummary {
         top_upstream,
         top_downstream,
         error_tables,
+        ambiguous_names: graph
+            .ambiguous()
+            .iter()
+            .take(MAX_ERROR_TABLES)
+            .map(|(name, tables)| AmbiguousName {
+                name: name.clone(),
+                tables: tables.clone(),
+            })
+            .collect(),
         coverage: graph.coverage(),
     }
 }
@@ -527,6 +602,7 @@ pub(crate) fn schemas(graph: &LineageGraph) -> Vec<(String, TableSchema)> {
     graph
         .tables()
         .values()
+        .filter(|t| !graph.is_function_file(&t.id))
         .map(|t| {
             let names = t.columns.iter().map(|c| c.name.as_str());
             let schema = analyze::table_schema(names, t.file.is_some() && t.error.is_none());

@@ -207,10 +207,8 @@ export function TracePanel({
                 (impact.affected_columns?.length ?? 0) > 0) && (
                 <>
                   <div className="trace-section-label">
-                    Downstream blast radius ({impact.affected_tables.length} tables
-                    {impact.affected_columns && impact.affected_columns.length > 0
-                      ? `, ${impact.affected_columns.length} cols`
-                      : ''}
+                    Downstream blast radius ({impact.total_tables} tables
+                    {impact.total_columns > 0 ? `, ${impact.total_columns} cols` : ''}
                     )
                   </div>
                   <div className="impact-chips">
@@ -226,9 +224,9 @@ export function TracePanel({
                         {t.id}
                       </button>
                     ))}
-                    {impact.affected_tables.length > 12 && (
+                    {impact.total_tables > 12 && (
                       <span className="trace-muted mono">
-                        +{impact.affected_tables.length - 12} more
+                        +{impact.total_tables - 12} more
                       </span>
                     )}
                   </div>
