@@ -163,9 +163,40 @@ pub fn pushdown_projections(
     expression: NodeId,
     journal: Option<&mut Journal>,
 ) -> Res<NodeId> {
-    let reachability = projection_reachability(ast, expression, true)?;
+    let reachability = match projection_reachability(ast, expression, true) {
+        // The star stays and nothing is pruned
+        Err(SqlglotError::Optimize(message))
+            if message == STAR && is_star_over_series(ast, expression) =>
+        {
+            return Ok(expression);
+        }
+        found => found?,
+    };
     prune_projections(ast, &reachability, 0, true, journal)?;
     Ok(expression)
+}
+
+const STAR: &str = "projection_reachability requires star-free selections";
+
+/// Whether this is one `SELECT * FROM range(..)` with no other query in it: the columns are known,
+/// and no rule adds a source which the `*` would pick up too.
+fn is_star_over_series(ast: &Ast, expression: NodeId) -> bool {
+    let series = |source: NodeId| {
+        ast.child(source, "this").is_some_and(|table| {
+            ast.is(table, Kind::Table)
+                && ast
+                    .child(table, "this")
+                    .is_some_and(|this| ast.is(this, Kind::GenerateSeries))
+        })
+    };
+    ast.is(expression, Kind::Select)
+        && ast
+            .walk(expression, true)
+            .filter(|&node| ast.is(node, Kind::Query))
+            .count()
+            == 1
+        && ast.child(expression, "from_").is_some_and(series)
+        && nodes(ast, expression, "joins").into_iter().all(series)
 }
 
 fn optimize_error(message: &str) -> SqlglotError {
@@ -196,7 +227,6 @@ pub fn projection_reachability(
             "projection_reachability requires a query scope",
         ));
     }
-    let star = "projection_reachability requires star-free selections";
 
     // A single SELECT retaining all outputs needs no dependency graph.
     if whole_query
@@ -205,7 +235,7 @@ pub fn projection_reachability(
     {
         let query = scopes[scope].expression;
         if ast.is_star(query) {
-            return Err(optimize_error(star));
+            return Err(optimize_error(STAR));
         }
         let windows = nodes(ast, query, "windows");
         let projections = selects(ast, query)?;
@@ -389,9 +419,7 @@ pub fn projection_reachability(
 fn register(ast: &mut Ast, scopes: &Scopes, graph: &mut Graph, scope: ScopeId) -> Res<()> {
     let query = scopes[scope].expression;
     if ast.is(query, Kind::Select) && ast.is_star(query) {
-        return Err(optimize_error(
-            "projection_reachability requires star-free selections",
-        ));
+        return Err(optimize_error(STAR));
     }
     graph.by_expression.insert(query, scope);
     let scope_node = graph.node();

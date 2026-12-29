@@ -1,7 +1,7 @@
 use super::{Expressions, Generator, Sql, csv, is_space, prefixed, push_prefixed};
 use std::borrow::Cow;
 
-use crate::ast::{Ast, DType, Kind, NodeId, Value, str_repr};
+use crate::ast::{Ast, DType, FROM_SPARK, Kind, NodeId, Value, str_repr};
 use crate::dialects::Dialect;
 use crate::dialects::helpers::{generator_format_time, unit_to_str};
 use crate::errors::SqlglotError;
@@ -10,6 +10,25 @@ use crate::log::{Source, log};
 use crate::optimizer::annotate_types::{annotate_types, inferred_type};
 use crate::optimizer::schema::MappingSchema;
 use crate::tokenizer_core::{py_int_valid, py_isspace};
+
+/// What is known about the value a subscript reads.
+#[derive(Clone, Copy)]
+enum Shape {
+    List,
+    Typed(NodeId),
+    Keyed,
+    /// A struct literal, whose fields are looked up one by one.
+    Struct(NodeId),
+    Untyped,
+    Opaque,
+}
+
+/// Recursive CTEs, and CTEs which read each other more than once, must end the lookup of a type.
+fn spend(budget: &mut u32) -> bool {
+    let left = budget.checked_sub(1);
+    *budget = left.unwrap_or(0);
+    left.is_some()
+}
 
 hooks! { expr;
     jsonpathsubscript_sql => jsonpathsubscript_sql_base(this: Value) -> Sql;
@@ -400,7 +419,435 @@ impl Generator {
         let this = self.ast.child(id, "this");
         // The generator names no dialect, so the index is typed as the base dialect types it
         let types = Dialect::get_or_raise("")?;
-        self.apply_index_offset(this, items, delta, positional, types)
+        let shifted = self.apply_index_offset(this, items.clone(), delta, positional, types)?;
+        if shifted == items
+            && !positional
+            && let &[item] = &items[..]
+            && let Some(index) = self.hidden_list_index(id, item, delta)?
+        {
+            return Ok(vec![self.ast.number(&(index + delta).to_string())]);
+        }
+        Ok(shifted)
+    }
+
+    /// The index to shift of `this[item]` where `apply_index_offset` sees no list: its type is
+    /// behind a CTE, subquery or subscript, or it is nowhere and a list is assumed (`docs/fixes.md`).
+    fn hidden_list_index(
+        &mut self,
+        id: NodeId,
+        item: NodeId,
+        delta: i64,
+    ) -> Result<Option<i64>, SqlglotError> {
+        // not `hive` or BigQuery as the target: sqlglot's tests pin `col[1]` there
+        let towards_spark =
+            delta == -1 && ["spark2", "spark", "databricks"].contains(&self.dialect.data.name);
+        let from_spark = delta == 1 && self.ast[id].meta.get(FROM_SPARK).truthy();
+        // a negative index is a `Neg`, not a `Literal`
+        if !(towards_spark || from_spark)
+            || !(self.ast.is(item, Kind::Literal) && self.ast.is_int(item))
+        {
+            return Ok(None);
+        }
+        let Some(index) = self.ast.name(item).parse::<i64>().ok() else {
+            return Ok(None);
+        };
+        let Some(this) = self.ast.child(id, "this") else {
+            return Ok(None);
+        };
+        match self.shape_of(this, &mut 256)? {
+            Shape::List => Ok(Some(index)),
+            Shape::Typed(data_type)
+                if self.ast.this(data_type).as_dtype() == Some(DType::ARRAY) =>
+            {
+                Ok(Some(index))
+            }
+            Shape::Typed(_) | Shape::Keyed | Shape::Struct(_) => Ok(None),
+            // a list is assumed at every level of a chain or at none
+            Shape::Untyped if self.chain_is_shiftable(id, delta) => {
+                log(
+                    Source::GeneratorWarning,
+                    "Assumed a list and shifted its index",
+                );
+                Ok(Some(index))
+            }
+            Shape::Untyped | Shape::Opaque => {
+                let message = "Index left as written: cannot assume a list at every level";
+                log(Source::GeneratorWarning, message);
+                Ok(None)
+            }
+        }
+    }
+
+    /// Whether every subscript of the chain `id` is part of is a field name or a literal index.
+    fn chain_is_shiftable(&self, id: NodeId, delta: i64) -> bool {
+        let link = [Kind::Bracket, Kind::Dot, Kind::Paren];
+        let mut node = id;
+        while let Some(parent) = self.ast[node].parent.filter(|&parent| {
+            self.ast.is_any(parent, &link) && self.ast.child(parent, "this") == Some(node)
+        }) {
+            node = parent;
+        }
+        loop {
+            if self.ast.is(node, Kind::Bracket) {
+                let &[Value::Node(item)] = self.ast.expressions(node) else {
+                    return false;
+                };
+                let first = i64::from(delta < 0);
+                let literal = self.ast.is(item, Kind::Literal)
+                    && self
+                        .ast
+                        .name(item)
+                        .parse::<i64>()
+                        .is_ok_and(|index| index >= first);
+                if !(literal || self.ast.is_string(item)) {
+                    return false;
+                }
+            }
+            match self.ast.child(node, "this") {
+                Some(this) if self.ast.is_any(node, &link) => node = this,
+                _ => return true,
+            }
+        }
+    }
+
+    /// What is known about the value of `node`, followed through subscripts, CTEs and subqueries.
+    fn shape_of(&mut self, node: NodeId, budget: &mut u32) -> Result<Shape, SqlglotError> {
+        if !spend(budget) {
+            return Ok(Shape::Opaque);
+        }
+        if let Some(data_type) = self.ast.type_of(node)
+            && let shape @ Shape::Typed(_) = self.typed(data_type)
+        {
+            return Ok(shape);
+        }
+        let this = self.ast.child(node, "this");
+        Ok(match (self.ast[node].kind, this) {
+            (Kind::Paren | Kind::Alias, Some(this)) => self.shape_of(this, budget)?,
+            (Kind::Cast | Kind::TryCast, _) => match self.ast.child(node, "to") {
+                Some(to) => self.typed(to),
+                None => Shape::Opaque,
+            },
+            (Kind::Bracket, Some(this)) => {
+                let key = match *self.ast.expressions(node) {
+                    [Value::Node(item)] if self.ast.is_string(item) => {
+                        Some(self.ast.name(item).to_owned())
+                    }
+                    [Value::Node(item)] if self.ast.is(item, Kind::Slice) => {
+                        return self.shape_of(this, budget);
+                    }
+                    _ => None,
+                };
+                let outer = self.shape_of(this, budget)?;
+                self.element(outer, key.as_deref(), budget)?
+            }
+            (Kind::Dot, Some(this)) => {
+                let field = self
+                    .ast
+                    .child(node, "expression")
+                    .map(|field| self.ast.name(field).to_owned());
+                let outer = self.shape_of(this, budget)?;
+                self.element(outer, field.as_deref(), budget)?
+            }
+            (Kind::Column, _) => {
+                let name = self.ast.name(node).to_owned();
+                let table = self
+                    .ast
+                    .child(node, "table")
+                    .map(|table| self.ast.name(table).to_owned());
+                self.column_shape(node, &name, table.as_deref(), budget)?
+            }
+            (Kind::Map | Kind::VarMap | Kind::ToMap | Kind::StarMap, _) => Shape::Keyed,
+            (Kind::Struct, _) => Shape::Struct(node),
+            _ => {
+                let copy = self.ast.copy(node);
+                let mut schema = MappingSchema::empty(Dialect::get_or_raise("")?)?;
+                let annotated = annotate_types(&mut self.ast, copy, &mut schema, true)?;
+                match self.ast.type_of(annotated).map(|dtype| self.typed(dtype)) {
+                    Some(shape @ Shape::Typed(_)) => shape,
+                    _ if self.is_shiftable_container(node) => Shape::List,
+                    _ => Shape::Opaque,
+                }
+            }
+        })
+    }
+
+    fn typed(&self, data_type: NodeId) -> Shape {
+        match self.ast.this(data_type).as_dtype() {
+            Some(DType::UNKNOWN) => Shape::Untyped,
+            _ => Shape::Typed(data_type),
+        }
+    }
+
+    /// The value one subscript below `outer`, by the field name `key` if there is one.
+    fn element(
+        &mut self,
+        outer: Shape,
+        key: Option<&str>,
+        budget: &mut u32,
+    ) -> Result<Shape, SqlglotError> {
+        let is_key = |name: &str| key.is_some_and(|key| name.eq_ignore_ascii_case(key));
+        let data_type = match outer {
+            Shape::Untyped => return Ok(Shape::Untyped),
+            Shape::Typed(data_type) => data_type,
+            Shape::Struct(literal) => {
+                let value = self
+                    .nodes(literal, "expressions")
+                    .into_iter()
+                    .find_map(|field| {
+                        let value = self.ast.child(field, "expression");
+                        match (self.ast.is(field, Kind::PropertyEQ), value) {
+                            (true, Some(value)) => {
+                                let name = self.ast.child(field, "this")?;
+                                is_key(self.ast.name(name)).then_some(value)
+                            }
+                            _ => is_key(self.ast.alias_or_name(field)).then_some(field),
+                        }
+                    });
+                return match value {
+                    Some(value) => self.shape_of(value, budget),
+                    None => Ok(Shape::Opaque),
+                };
+            }
+            _ => return Ok(Shape::Opaque),
+        };
+        let nested: Vec<NodeId> = self
+            .ast
+            .expressions(data_type)
+            .iter()
+            .filter_map(Value::as_node)
+            .collect();
+        let element = match self.ast.this(data_type).as_dtype() {
+            Some(DType::ARRAY) => nested.first().copied(),
+            Some(DType::MAP) => nested.get(1).copied(),
+            Some(DType::STRUCT) => nested
+                .iter()
+                .find(|&&field| is_key(self.ast.name(field)))
+                .and_then(|&field| self.ast.child(field, "kind")),
+            _ => None,
+        };
+        Ok(element.map_or(Shape::Opaque, |element| self.typed(element)))
+    }
+
+    /// The shape of the projection a column reads, `Untyped` where it reads a table.
+    fn column_shape(
+        &mut self,
+        column: NodeId,
+        name: &str,
+        table: Option<&str>,
+        budget: &mut u32,
+    ) -> Result<Shape, SqlglotError> {
+        let readers = [Kind::Select, Kind::Update, Kind::Delete, Kind::Merge];
+        let mut scope = self.ast.find_ancestor(column, &readers);
+        while let Some(select) = scope {
+            let sources: Vec<NodeId> = self
+                .sources_of(select)
+                .into_iter()
+                .filter(|&source| {
+                    table.is_none_or(|t| self.ast.alias_or_name(source).eq_ignore_ascii_case(t))
+                })
+                .collect();
+            let found = !sources.is_empty();
+            for source in sources {
+                match self.source_shape(source, name, table.is_some(), budget)? {
+                    Shape::Untyped => {}
+                    shape => return Ok(shape),
+                }
+            }
+            if table.is_none() {
+                // a lateral column alias
+                let alias = self.nodes(select, "expressions").into_iter().find(|&p| {
+                    self.ast.is(p, Kind::Alias) && self.ast.alias(p).eq_ignore_ascii_case(name)
+                });
+                let inside = |alias| {
+                    std::iter::successors(Some(column), |&node| self.ast[node].parent)
+                        .any(|node| node == alias)
+                };
+                if let Some(alias) = alias.filter(|&alias| !inside(alias)) {
+                    return self.shape_of(alias, budget);
+                }
+            }
+            if found {
+                break;
+            }
+            // only a subquery expression reads the sources of an outer query
+            let mut outer = self.ast[select].parent;
+            while let Some(node) =
+                outer.filter(|&node| self.ast.is_any(node, &[Kind::Subquery, Kind::SetOperation]))
+            {
+                outer = self.ast[node].parent;
+            }
+            scope = outer
+                .filter(|&node| !self.ast.is_any(node, &[Kind::From, Kind::Join, Kind::CTE]))
+                .and_then(|_| self.ast.find_ancestor(select, &readers));
+        }
+        // `s.y` may also be the field `y` of a column `s`
+        let Some(table) = table else {
+            return Ok(Shape::Untyped);
+        };
+        let outer = self.column_shape(column, table, None, budget)?;
+        self.element(outer, Some(name), budget)
+    }
+
+    fn sources_of(&self, select: NodeId) -> Vec<NodeId> {
+        let using = self.ast.child(select, "using");
+        self.ast
+            .child(select, "from_")
+            .into_iter()
+            .chain(self.nodes(select, "joins"))
+            .filter_map(|from_or_join| self.ast.child(from_or_join, "this"))
+            .chain(using)
+            .chain(self.nodes(select, "laterals"))
+            .collect()
+    }
+
+    fn source_shape(
+        &mut self,
+        source: NodeId,
+        name: &str,
+        qualified: bool,
+        budget: &mut u32,
+    ) -> Result<Shape, SqlglotError> {
+        if !spend(budget) {
+            return Ok(Shape::Opaque);
+        }
+        if self.ast.is(source, Kind::Subquery) {
+            return match self.ast.child(source, "this") {
+                Some(query) => self.projection_shape(query, source, name, budget),
+                None => Ok(Shape::Opaque),
+            };
+        }
+        let exploded = self
+            .ast
+            .child(source, "this")
+            .filter(|&this| self.ast.is(source, Kind::Lateral) && self.ast.is(this, Kind::Explode))
+            .and_then(|this| self.ast.child(this, "this"));
+        if exploded.is_some() || self.ast.is_any(source, &[Kind::Unnest, Kind::Values]) {
+            let at = self
+                .ast
+                .alias_column_names(source)
+                .iter()
+                .position(|column| column.eq_ignore_ascii_case(name));
+            let Some(at) = at else {
+                return Ok(Shape::Untyped);
+            };
+            if self.ast.is(source, Kind::Values) {
+                let row = self.nodes(source, "expressions").first().copied();
+                let value = row.and_then(|row| self.nodes(row, "expressions").get(at).copied());
+                return match value {
+                    Some(value) => self.shape_of(value, budget),
+                    None => Ok(Shape::Opaque),
+                };
+            }
+            let list = exploded.or_else(|| self.nodes(source, "expressions").get(at).copied());
+            return match list {
+                Some(list) => {
+                    let list = self.shape_of(list, budget)?;
+                    self.element(list, None, budget)
+                }
+                None => Ok(Shape::Opaque),
+            };
+        }
+        let function = self.ast.child(source, "this");
+        if !self.ast.is(source, Kind::Table)
+            || function.is_some_and(|this| self.ast.is(this, Kind::Func))
+        {
+            // UNNEST, VALUES and table functions: opaque for the columns they are known to have
+            let named = self.ast.alias_column_names(source);
+            return Ok(
+                match qualified || named.iter().any(|c| c.eq_ignore_ascii_case(name)) {
+                    true => Shape::Opaque,
+                    false => Shape::Untyped,
+                },
+            );
+        }
+        if self.ast.child(source, "db").is_some() {
+            return Ok(Shape::Untyped);
+        }
+        let table = self.ast.name(source).to_owned();
+        let renames = !self.ast.alias_column_names(source).is_empty();
+        let mut inner = source;
+        while let Some(node) = self.ast[inner].parent {
+            // inside a CTE only the ones before it are visible, elsewhere under `WITH` all are
+            let ctes = if self.ast.is(node, Kind::With) {
+                let mut ctes = self.nodes(node, "expressions");
+                if !self.ast.get(node, "recursive").truthy()
+                    && let Some(at) = ctes.iter().position(|&cte| cte == inner)
+                {
+                    ctes.truncate(at);
+                }
+                ctes
+            } else {
+                match self.ast.child(node, "with_") {
+                    Some(with) if with != inner => self.nodes(with, "expressions"),
+                    _ => Vec::new(),
+                }
+            };
+            let cte = ctes
+                .into_iter()
+                .rev()
+                .find(|&cte| self.ast.alias(cte).eq_ignore_ascii_case(&table));
+            if let Some(cte) = cte
+                && let Some(query) = self.ast.child(cte, "this")
+            {
+                let holder = if renames { source } else { cte };
+                return self.projection_shape(query, holder, name, budget);
+            }
+            inner = node;
+        }
+        Ok(Shape::Untyped)
+    }
+
+    /// The shape of the column `name` of `query`, which `holder` may rename.
+    fn projection_shape(
+        &mut self,
+        query: NodeId,
+        holder: NodeId,
+        name: &str,
+        budget: &mut u32,
+    ) -> Result<Shape, SqlglotError> {
+        if !spend(budget) {
+            return Ok(Shape::Opaque);
+        }
+        if self.ast.is(query, Kind::SetOperation) {
+            for side in ["this", "expression"] {
+                if let Some(side) = self.ast.child(query, side) {
+                    match self.projection_shape(side, holder, name, budget)? {
+                        Shape::Untyped => {}
+                        shape => return Ok(shape),
+                    }
+                }
+            }
+            return Ok(Shape::Untyped);
+        }
+        if !self.ast.is(query, Kind::Select) {
+            return Ok(Shape::Opaque);
+        }
+        let projections = self.nodes(query, "expressions");
+        let renamed = self
+            .ast
+            .alias_column_names(holder)
+            .iter()
+            .position(|&column| column.eq_ignore_ascii_case(name));
+        let projection = match renamed {
+            Some(at) => projections.get(at).copied(),
+            None => projections
+                .iter()
+                .copied()
+                .find(|&p| self.ast.alias_or_name(p).eq_ignore_ascii_case(name)),
+        };
+        if let Some(projection) = projection {
+            return self.shape_of(projection, budget);
+        }
+        // a star passes the column through
+        if projections.iter().any(|&p| self.ast.is_star(p)) {
+            for source in self.sources_of(query) {
+                match self.source_shape(source, name, false, budget)? {
+                    Shape::Untyped => {}
+                    shape => return Ok(shape),
+                }
+            }
+        }
+        Ok(Shape::Untyped)
     }
 
     // py: expressions/builders.py::apply_index_offset

@@ -171,6 +171,7 @@ fn merge_ctes(ast: &mut Ast, tree: &mut Tree, budget: &mut CopyBudget) -> Res<bo
     }
     tree.order = order;
     let mut merged = false;
+    let mut liftable = HashMap::default();
     for (inner, found) in selections {
         let [(outer, table)] = found[..] else {
             continue;
@@ -182,7 +183,19 @@ fn merge_ctes(ast: &mut Ast, tree: &mut Tree, budget: &mut CopyBudget) -> Res<bo
         else {
             continue;
         };
-        if merge(ast, tree, budget, [outer, inner], from_or_join, table)? {
+        let outer_liftable = match liftable.get(&outer) {
+            Some(&known) => known,
+            None => {
+                let single = budget.options.leave_tables_isolated;
+                let known = takes_tables_in_place(ast, &mut tree.scopes, outer, single)?;
+                liftable.insert(outer, known);
+                known
+            }
+        };
+        if outer_liftable && lift_table(ast, &mut tree.scopes, inner, table) {
+            pop_cte(ast, tree.scopes[inner].expression);
+            merged = true;
+        } else if merge(ast, tree, budget, [outer, inner], from_or_join, table)? {
             pop_cte(ast, tree.scopes[inner].expression);
             tree.scopes[outer].clear_cache();
             merged = true;
@@ -228,6 +241,83 @@ fn merge_derived_tables(ast: &mut Ast, tree: &mut Tree, budget: &mut CopyBudget)
     res
 }
 
+/// Whether [`lift_table`] may skip `merge`'s checks in `outer`: nothing there can capture a name
+/// or pair rows.
+fn takes_tables_in_place(
+    ast: &mut Ast,
+    scopes: &mut Scopes,
+    outer: ScopeId,
+    isolated: bool,
+) -> Res<bool> {
+    let select = scopes[outer].expression;
+    Ok(ast.is(select, Kind::Select)
+        && !ast.is_star(select)
+        && scopes.pivots(ast, outer).is_empty()
+        && !(isolated && scopes.selected_sources(ast, outer)?.0.len() > 1)
+        && !walk_in_scope(ast, select).into_iter().any(|node| {
+            (node != select && ast.is(node, Kind::Query))
+                || (ast.is(node, Kind::Join)
+                    && (!ast.join_method(node).is_empty()
+                        || ["ASOF", "ANY", "PASTE"]
+                            .contains(&ast.text(node, "kind").to_uppercase().as_str())
+                        || ast.get(node, "nearest").truthy()))
+        }))
+}
+
+/// `merge` for a CTE that only projects the columns of one table under the alias it is read by, as
+/// `qualify` and `eliminate_subqueries` leave every joined table. No column of the outer query
+/// changes, so its scope is not collected again: `merge` does that once per CTE, which is cubic in
+/// the length of a `USING` chain.
+fn lift_table(ast: &mut Ast, scopes: &mut Scopes, inner: ScopeId, table: NodeId) -> bool {
+    let only = |ast: &Ast, node: NodeId, keys: &[&str]| {
+        ast[node]
+            .args
+            .iter()
+            .all(|(key, value)| !value.truthy() || keys.contains(&key))
+    };
+    let query = scopes[inner].expression;
+    if !ast.is(table, Kind::Table)
+        || !ast.is(query, Kind::Select)
+        || !only(ast, table, &["this", "alias"])
+        || !only(ast, query, &["expressions", "from_"])
+    {
+        return false;
+    }
+    let Some(from) = ast
+        .child(query, "from_")
+        .and_then(|from| ast.child(from, "this"))
+    else {
+        return false;
+    };
+    let alias = ast.alias_or_name(table);
+    if !ast.is(from, Kind::Table)
+        || !only(ast, from, &["this", "db", "catalog", "alias"])
+        || ast.alias_or_name(from) != alias
+        || !matches!(scopes[inner].sources.get(alias), Some(Source::Table(_)))
+    {
+        return false;
+    }
+    let identity = ast.expressions(query).iter().all(|value| {
+        value.as_node().is_some_and(|projection| {
+            let column = ast.unalias(projection);
+            ast.is(column, Kind::Column)
+                && only(ast, column, &["this", "table"])
+                && ast.text(column, "table") == alias
+                && ast.alias_or_name(projection) == ast.name(column)
+        })
+    });
+    if !identity {
+        return false;
+    }
+    for key in ["this", "db", "catalog", "alias"] {
+        if let Some(part) = ast.child(from, key) {
+            ast.set(table, key, part);
+        }
+    }
+    ast[table].comments = std::mem::take(&mut ast[from].comments);
+    true
+}
+
 /// Merges `inner` into `outer` where `source` selects from it, if it can be.
 fn merge(
     ast: &mut Ast,
@@ -262,7 +352,8 @@ fn key_error(key: &str) -> SqlglotError {
 
 // py: optimizer/merge_subqueries.py::_is_numeric_literal
 fn is_numeric_literal(ast: &Ast, mut expression: NodeId) -> bool {
-    while ast.is_any(expression, &[Kind::Paren, Kind::Neg])
+    // `canonicalize` may drop a `CAST` later, and a bare number in GROUP BY is positional
+    while ast.is_any(expression, &[Kind::Paren, Kind::Neg, Kind::Cast])
         && let Some(this) = ast.child(expression, "this")
     {
         expression = this;
@@ -514,7 +605,7 @@ fn mergeable(
             && !joins_on_inner_join(ast, scopes, &outer, inner_scope, &projections)?
             && !window_projection_blocks_merge(ast, scopes, &outer, &projections.window)?
             && !literal_group_unmergeable(ast, &outer, &projections.number_literal)?
-            && !literal_in_order_by(ast, &outer, &projections.number_literal)
+            && !literal_in_order_by(ast, &outer, &projections.column_free)
             && !outer_join_blocks_merge(ast, scopes, &outer, inner_scope, &projections)?
             && !(scopes[inner_scope].scope_type == ScopeType::Cte
                 && is_recursive(ast, &outer, scopes[inner_scope].expression)),
@@ -662,16 +753,16 @@ fn is_recursive(ast: &Ast, outer: &Outer<'_>, inner: NodeId) -> bool {
     ast.ancestors(outer.select).any(|node| Some(node) == cte)
 }
 
-/// A numeric literal under a bare ORDER BY key would become positional.
+/// A constant under a bare ORDER BY key would be positional, or a literal DuckDB refuses.
 // py: optimizer/merge_subqueries.py::_literal_in_order_by
-fn literal_in_order_by(ast: &Ast, outer: &Outer<'_>, number_literal: &HashSet<String>) -> bool {
+fn literal_in_order_by(ast: &Ast, outer: &Outer<'_>, constants: &HashSet<String>) -> bool {
     let Some(order) = ast.child(outer.select, "order") else {
         return false;
     };
     nodes(ast, order, "expressions").into_iter().any(|ordered| {
         ast.child(ordered, "this").is_some_and(|this| {
             let key = ast.unnest(this);
-            ast.is(key, Kind::Column) && reads(ast, key, outer.inner_name, number_literal)
+            ast.is(key, Kind::Column) && reads(ast, key, outer.inner_name, constants)
         })
     })
 }

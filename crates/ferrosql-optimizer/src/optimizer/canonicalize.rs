@@ -208,7 +208,10 @@ fn remove_redundant_casts(ast: &mut Ast, expression: NodeId) -> NodeId {
     let is_redundant = (ast.is(expression, Kind::Cast)
         && ast
             .child(expression, "to")
-            .is_some_and(|to| ast.eq(to, this_type)))
+            .is_some_and(|to| ast.eq(to, this_type))
+        // A literal's cast is not redundant: `0.3` is typed DOUBLE but read as a decimal, `3` adapts
+        // to a smaller column where `CAST(3 AS INT)` does not, and `ORDER BY 1` is a position
+        && !ast.is_number(ast.unnest(this)))
         || (ast.is_any(expression, &[Kind::Date, Kind::TsOrDsToDate])
             && has_type(ast, this, &[DType::DATE])
             && ast.expressions(this_type).is_empty());

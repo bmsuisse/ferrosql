@@ -1,0 +1,203 @@
+"""Silent wrong results, most of them shared with sqlglot (`docs/fixes.md`). DuckDB decides."""
+
+import logging
+import time
+
+import duckdb
+import pytest
+
+import ferrosql
+from ferrosql.errors import OptimizeError
+from ferrosql.optimizer import optimize
+
+SCHEMA = {"t": {"id": "INT", "a": "INT", "b": "INT", "d": "DOUBLE"}}
+
+
+@pytest.fixture(scope="module")
+def con():
+    con = duckdb.connect()
+    con.execute("CREATE TABLE t (id INT, a INT, b INT, d DOUBLE)")
+    con.execute("INSERT INTO t VALUES (5, 1, 3, 0.1), (2, 2, 2, 1e-17), (3, 3, 1, 0.3), (NULL, NULL, 0, NULL)")
+    return con
+
+
+def optimized(sql, schema=SCHEMA):
+    return optimize(ferrosql.parse_one(sql, "duckdb"), schema=schema, dialect="duckdb").sql("duckdb")
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        # constants must not move across a comparison of floats
+        "SELECT * FROM t WHERE d + 0.2 = 0.3",
+        "SELECT * FROM t WHERE d + 1 = 1",
+        "SELECT d + 0.1 + 0.2 AS x FROM t",
+        "SELECT -0.2 + CAST(0.3 AS DOUBLE) < 0.1 AS x",
+        "SELECT CAST(0.1 AS DOUBLE) + CAST(0.2 AS DOUBLE) = 0.3 AS x",
+        # DuckDB reads `~a + b` as `~(a + b)`
+        "SELECT CASE WHEN TRUE THEN ~id END + 1 AS x FROM t",
+        "SELECT (~id) * 2 AS x, IF(TRUE, ~id, 0) - 1 AS y, COALESCE(~id) + 1 AS z FROM t",
+        "SELECT x + 1 AS y FROM (SELECT ~id AS x FROM t) AS s",
+        "SELECT -(~id) / 2 AS x FROM t",
+        # a sort key must not turn into a column position or a literal
+        "SELECT a, b FROM t ORDER BY 1 + 1, a",
+        "SELECT a FROM t ORDER BY CASE WHEN TRUE THEN 2 END, a",
+        "SELECT * FROM (SELECT 1 = 0 AS c0, b FROM t) AS o ORDER BY c0, b LIMIT 2",
+        "SELECT * FROM (SELECT a < b OR 1 = 1 AS c0, b FROM t) AS o ORDER BY c0, b LIMIT 2",
+        "SELECT c0, COUNT(*) AS n FROM (SELECT CAST(2 AS INT) AS c0, b FROM t) AS o GROUP BY c0",
+        "SELECT MAX(b) AS m FROM (SELECT CAST(2 AS INT) AS c0, b FROM t) AS o GROUP BY c0",
+        # DuckDB's `/` of decimals is a DOUBLE, which rounds 4.5 to even
+        "SELECT CAST(b - 1.5 / -0.2 AS INT) AS x FROM t",
+        # table functions of unknown columns keep their names
+        "SELECT * FROM range(3)",
+        "SELECT * FROM generate_series(1, 3) WHERE generate_series > 1",
+        "SELECT * EXCLUDE (range), range + 1 AS x FROM range(3)",
+        "SELECT * FROM range(3) AS a JOIN range(3) AS b ON a.range = b.range",
+        "SELECT a FROM t JOIN t AS u USING (id, a) ORDER BY a",
+    ],
+)
+def test_optimize(con, sql):
+    want, got = con.sql(sql), con.sql(optimized(sql))
+    assert (got.columns, sorted(map(repr, got.fetchall()))) == (want.columns, sorted(map(repr, want.fetchall())))
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT * FROM json_each('[7]') WHERE id IN (SELECT id FROM t)",
+        "SELECT * FROM json_each('{\\\"k\\\":1}') AS a JOIN json_each('{\\\"k\\\":2}') AS b USING (key)",
+        "SELECT s.value FROM (SELECT * FROM json_each('[7]')) AS s",
+        "SELECT * FROM range(3) AS r WHERE range IN (SELECT id FROM t)",
+        "SELECT s.range FROM (SELECT * FROM range(3) AS r) AS s",
+    ],
+)
+def test_star_of_unknown_columns_raises(sql):
+    with pytest.raises(OptimizeError):
+        optimized(sql)
+
+
+@pytest.mark.parametrize("kind", ["int", "decimal(4, 2)"])
+def test_constants_move_for_exact_types(kind):
+    assert optimized("SELECT d + 0.2 = 0.3 AS x FROM t", {"t": {"d": kind}}).startswith('SELECT "t"."d" = 0.1 ')
+
+
+@pytest.mark.parametrize("read", ["duckdb", "postgres", "presto"])
+def test_one_based_index_of_an_unknown_column(read):
+    sql = "SELECT x[1], x[3], s.y[1], x[1][2], x[-1], x[i], m['k'] FROM t"
+    assert ferrosql.transpile(sql, read, "databricks")[0] == "SELECT x[0], x[2], s.y[0], x[0][1], x[-1], x[i], m['k'] FROM t"
+    # pinned by sqlglot's tests
+    assert ferrosql.transpile("SELECT x[1] FROM t", read, "bigquery")[0] == "SELECT x[1] FROM t"
+
+
+@pytest.mark.parametrize(
+    "source",
+    ["(SELECT MAP {1: 'a'} AS m)", "(SELECT MAP {a: b} AS m FROM u)", "(SELECT 'abc' AS m)"],
+)
+def test_index_of_a_known_map_or_string_stays(source):
+    assert "m[1]" in ferrosql.transpile(f"SELECT m[1] FROM {source} AS s", "duckdb", "databricks")[0]
+
+
+@pytest.mark.parametrize("kind", ["MAP<INT, VARCHAR>", "VARCHAR", "JSON"])
+def test_index_of_a_typed_column_stays(kind):
+    tree = optimize(ferrosql.parse_one("SELECT x[1] AS a FROM t", "duckdb"), schema={"t": {"x": kind}}, dialect="duckdb")
+    assert "`x`[1]" in tree.sql("databricks")
+
+
+def test_long_using_chain():
+    """Merging one CTE per joined table collected the whole query again each time: minutes."""
+    n = 300
+    sql = "SELECT id FROM t0" + "".join(f" JOIN t{i} USING (id)" for i in range(1, n + 1))
+    start = time.process_time()
+    out = optimized(sql, {f"t{i}": {"id": "int"} for i in range(n + 1)})
+    assert "WITH" not in out
+    assert time.process_time() - start < 12
+
+
+N = {"n": {"dc": "DECIMAL(6, 2)", "ti": "TINYINT"}}
+
+
+@pytest.mark.parametrize(
+    "sql, schema",
+    [
+        # DuckDB's `/` of a decimal is a DOUBLE
+        ("SELECT dc / 3 + 0.2 = 0.3 AS x FROM n", N),
+        ("SELECT dc FROM n WHERE dc / 3 + 0.2 = 0.3", N),
+        ("SELECT q + 0.2 = 0.3 AS x FROM (SELECT dc / 3 AS q FROM n LIMIT 5) AS s", N),
+        ("SELECT dc, ti FROM n ORDER BY CAST(1 AS INT), ti", N),
+        ("SELECT COUNT(*) AS c FROM n GROUP BY CAST(2 AS INT)", N),
+        ("SELECT CAST((0.3) AS DOUBLE) + 0 AS x FROM n", N),
+        ("SELECT n.ti + CAST(3 AS INT) > 0.3 AS x FROM n", None),
+    ],
+)
+def test_optimize_exactness(sql, schema):
+    con = duckdb.connect()
+    con.execute("CREATE TABLE n (dc DECIMAL(6, 2), ti TINYINT)")
+    con.execute("INSERT INTO n VALUES (0.30, 1), (-1.00, 127)")
+    want, got = con.sql(sql), con.sql(optimized(sql, schema))
+    assert (got.types, got.fetchall()) == (want.types, want.fetchall())
+
+
+def transpiled(sql, read="duckdb", write="databricks"):
+    return ferrosql.transpile(sql, read, write)[0]
+
+
+@pytest.mark.parametrize(
+    "sql, index",
+    [
+        # a type seen through a CTE or a subquery decides
+        ("WITH s AS (SELECT MAP {1: 'a'} AS m) SELECT m[1] FROM s", "m[1]"),
+        ("WITH s AS (SELECT MAP {a: b} AS m FROM u) SELECT m[1] FROM s", "m[1]"),
+        ("SELECT m[1] FROM (SELECT MAP {1: 'a'} AS m) AS s JOIN u ON TRUE", "m[1]"),
+        ("WITH a AS (SELECT MAP {1: 'a'} AS m), b AS (SELECT m AS k FROM a) SELECT k[1] FROM b", "k[1]"),
+        ("WITH s AS (SELECT CAST(x AS MAP(INT, TEXT)) FROM u) SELECT x[1] FROM s", "x[1]"),
+        ("WITH s AS (SELECT CAST(x AS INT[]) AS l FROM u) SELECT l[1] FROM s", "l[0]"),
+        ("WITH s AS (SELECT * FROM u) SELECT l[1] FROM s", "l[0]"),
+        ("SELECT f(x) AS m, m[1] FROM u", "m[1]"),
+        ("SELECT m[1] FROM (VALUES (MAP {1: 'a'})) AS v(m)", "m[1]"),
+        ("SELECT m[1] FROM UNNEST([MAP {1: 'a'}]) AS v(m)", "m[1]"),
+        ("SELECT l[1] FROM u, UNNEST(u.a) AS v(l)", "l[0]"),
+        ("SELECT l[1] FROM UNNEST([[1]]) AS v(l)", "l[0]"),
+        ("SELECT l[1] FROM UNNEST([MAP {1: 'a'}]) AS v(l)", "l[1]"),
+        ("WITH s AS (SELECT STRUCT_PACK(k := CAST(x AS MAP(INT, INT))) AS s FROM u) SELECT s.k[1] FROM s", "s.k[1]"),
+        ("WITH s AS (SELECT STRUCT_PACK(k := [a]) AS s FROM u) SELECT s.k[1] FROM s", "s.k[0]"),
+        ("WITH s AS (SELECT MAP {1: 2} AS m) UPDATE t SET y = m[1] FROM s", "m[1]"),
+        # every level by its own type
+        ("SELECT CAST(x AS MAP(INT, INT[]))[1][2] FROM u", "[1][1]"),
+        ("SELECT CAST(x AS MAP(INT, MAP(INT, TEXT)))[1][2] FROM u", "[1][2]"),
+        ("SELECT CAST(x AS INT[][])[1][2] FROM u", "[0][1]"),
+        # untyped: every level or none
+        ("SELECT x[1][2] FROM u", "x[0][1]"),
+        ("SELECT x[i][1] FROM u", "x[i][1]"),
+        ("SELECT x[1][i] FROM u", "x[1][i]"),
+        ("SELECT x[-1][1] FROM u", "x[-1][1]"),
+        ("SELECT x['k'][1] FROM u", "x['k'][0]"),
+        ("SELECT s.y[1] FROM u", "s.y[0]"),
+        ("SELECT f(x)[1][2] FROM u", "F(x)[1][2]"),
+    ],
+)
+def test_index_follows_the_type(sql, index):
+    assert index in transpiled(sql)
+
+
+@pytest.mark.parametrize("sql", ["SELECT x[1] FROM u", "SELECT f(x)[1] FROM u"])
+def test_guessed_or_kept_index_warns(caplog, sql):
+    with caplog.at_level(logging.WARNING, "sqlglot"):
+        transpiled(sql)
+    assert "list" in caplog.text
+
+
+@pytest.mark.parametrize("read", ["databricks", "spark"])
+def test_zero_based_index_of_an_unknown_column(read):
+    sql = "SELECT x[0], x[0][1], s.y[2], x[i], m['k'], f(x)[0] FROM t"
+    assert transpiled(sql, read, "duckdb") == "SELECT x[1], x[1][2], s.y[3], x[i], m['k'], F(x)[0] FROM t"
+    assert "m[0]" in transpiled("WITH s AS (SELECT MAP(0, 'a') AS m) SELECT m[0] FROM s", read, "duckdb")
+
+
+@pytest.mark.parametrize("sql", ["SELECT x[1] FROM t", "SELECT x[1][2] FROM t"])
+def test_index_round_trip(sql):
+    assert transpiled(transpiled(sql), "databricks", "duckdb") == sql
+
+
+def test_bigquery_index_is_not_guessed():
+    # sqlglot's test_duckdb.py::test_array_index pins it
+    assert transpiled("SELECT x[1] FROM t", "bigquery", "duckdb") == "SELECT x[1] FROM t"
