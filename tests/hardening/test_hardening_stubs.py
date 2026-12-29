@@ -212,10 +212,10 @@ def test_docstrings(name):
 def test_generated_stub_is_current():
     sys.path.insert(0, str(ROOT / "tools"))
     try:
-        import gen_stubs
+        import build_stubs
     finally:
         sys.path.pop(0)
-    assert gen_stubs.render() == (STUBS / "exp.pyi").read_text(), "run tools/gen_stubs.py"
+    assert build_stubs.render() == (STUBS / "exp.pyi").read_text(), "run tools/build_stubs.py"
 
 
 def test_stubs_take_self_from_typing_extensions():
