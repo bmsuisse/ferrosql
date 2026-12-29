@@ -169,3 +169,7 @@ sqlglot does the same as before these fixes in every case (`tests/hardening/test
   (<https://www.postgresql.org/docs/current/sql-select.html>), as does Snowflake
   (<https://docs.snowflake.com/en/sql-reference/constructs/join>); MySQL and Databricks document it
   (<https://dev.mysql.com/doc/refman/8.4/en/join.html>).
+- DuckDB: a SQL function parameter default is `:=`, and a `RETURN` query is parenthesized
+  (<https://duckdb.org/docs/current/sql/statements/create_macro>).
+- DuckDB: `EXPLODE(map) AS (k, v)`, `INLINE`, `INLINE_OUTER`, `EXPLODE_OUTER` of a map and `POSEXPLODE` of a map unnest
+  one column each, in the select list, `FROM` and `LATERAL`. `POSEXPLODE_OUTER` in the select list is unsupported.

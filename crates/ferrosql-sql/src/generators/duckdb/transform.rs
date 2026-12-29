@@ -835,15 +835,41 @@ fn array_position(g: &mut Generator, id: NodeId) -> Sql {
 // py: generators/duckdb.py::_explode_to_unnest_sql
 fn lateral(g: &mut Generator, id: NodeId) -> Sql {
     let explode = required(&mut g.ast, id, "this")?;
-    if !g.ast.is(explode, Kind::Inline) {
+    let columns = g
+        .ast
+        .child(id, "alias")
+        .map_or(0, |alias| nodes(&g.ast, alias, "columns").len());
+    let position = g.ast.is(explode, Kind::Posexplode);
+    // As many columns only come from a map, which DuckDB unnests as keys and values
+    let map = g.ast.is(explode, Kind::Explode) && columns == if position { 3 } else { 2 };
+    if !g.ast.is(explode, Kind::Inline) && !map {
         return helpers::explode_to_unnest_sql(g, id, true);
     }
+    // `EXPLODE_OUTER` keeps the row without the `OUTER` keyword too
+    if map && g.ast.is(explode, Kind::ExplodeOuter) {
+        g.ast.set(id, "outer", true);
+    }
     let this = required(&mut g.ast, explode, "this")?;
-    let depth = build::var(&mut g.ast, "max_depth");
-    let two = build::num(&mut g.ast, 2);
-    let option = build::node2(&mut g.ast, Kind::Kwarg, depth, two);
-    let unnest = make!(g.ast, Kind::Unnest, expressions = vec![this, option]);
-    let select = make!(g.ast, Kind::Select, expressions = vec![unnest]);
+    let projections = if map {
+        let value = g.sql(this)?;
+        let keys = format!("UNNEST(MAP_KEYS({value}))");
+        let values = format!("UNNEST(MAP_VALUES({value}))");
+        let mut found = vec![
+            build::var(&mut g.ast, &keys),
+            build::var(&mut g.ast, &values),
+        ];
+        if position {
+            let at = format!("GENERATE_SUBSCRIPTS(MAP_KEYS({value}), 1) - 1");
+            found.insert(0, build::var(&mut g.ast, &at));
+        }
+        found
+    } else {
+        let depth = build::var(&mut g.ast, "max_depth");
+        let two = build::num(&mut g.ast, 2);
+        let option = build::node2(&mut g.ast, Kind::Kwarg, depth, two);
+        vec![make!(g.ast, Kind::Unnest, expressions = vec![this, option])]
+    };
+    let select = make!(g.ast, Kind::Select, expressions = projections);
     let subquery = build::node1(&mut g.ast, Kind::Subquery, select);
     let alias = g.ast.child(id, "alias");
     if let Some(alias) = alias

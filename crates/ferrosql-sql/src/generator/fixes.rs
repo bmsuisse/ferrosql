@@ -4,6 +4,7 @@ use crate::ast::{
 
 use super::{Generator, Sql};
 use crate::dialects::PropertiesLocation;
+use crate::errors::SqlglotError;
 
 impl Generator {
     pub(super) fn fixed_sql(&mut self, id: NodeId) -> Option<Sql> {
@@ -17,6 +18,12 @@ impl Generator {
             && self.dialect.data.name != "snowflake"
         {
             return Some(self.zero_based_position_sql(id));
+        }
+        if self.dialect.data.name == "duckdb" {
+            match self.strict_sql(id) {
+                Ok(None) => (),
+                written => return written.transpose(),
+            }
         }
         let percentile = matches!(
             self.ast[id].kind,
@@ -38,6 +45,167 @@ impl Generator {
             _ => return None,
         };
         written.transpose()
+    }
+
+    /// What DuckDB does not read as sqlglot writes it (docs/fixes.md). `None` goes
+    /// on the usual way, after a warning or a change to the tree.
+    fn strict_sql(&mut self, id: NodeId) -> Result<Option<String>, SqlglotError> {
+        match self.ast[id].kind {
+            Kind::Aliases if self.ast.expressions(id).len() > 1 => {
+                return self.several_aliases_sql(id);
+            }
+            Kind::Table => return self.generator_source_sql(id),
+            Kind::Create => self.fix_function(id)?,
+            Kind::DefaultColumnConstraint
+                if self
+                    .ast
+                    .find_ancestor(id, &[Kind::UserDefinedFunction])
+                    .is_some() =>
+            {
+                return Ok(Some(format!(":= {}", self.sql_key(id, "this")?)));
+            }
+            Kind::Inline => {
+                let parent = self.ast[id].parent;
+                let is = |kind| parent.is_some_and(|parent| self.ast.is(parent, kind));
+                let (select, alias) = (is(Kind::Select), is(Kind::Alias));
+                if select || alias {
+                    let array = self.sql_key(id, "this")?;
+                    return Ok(Some(match select {
+                        true => format!("UNNEST({array}, max_depth := 2)"),
+                        false => format!("STRUCT_EXTRACT_AT(UNNEST({array}), 1)"),
+                    }));
+                }
+            }
+            _ => (),
+        }
+        Ok(None)
+    }
+
+    /// `EXPLODE(m) AS (k, v)` and the like: DuckDB unnests each column of its own, side by side.
+    fn several_aliases_sql(&mut self, id: NodeId) -> Result<Option<String>, SqlglotError> {
+        let names = self.nodes(id, "expressions");
+        if let Some(call) = self.ast.child(id, "this") {
+            if let Some(columns) = self.unnested_columns_sql(call, &names)? {
+                return Ok(Some(columns));
+            }
+            // Two columns of a `POSEXPLODE` are written the usual way
+            if self.ast.is(call, Kind::Posexplode) && names.len() == 2 {
+                return Ok(None);
+            }
+        }
+        self.unsupported("Several column aliases for one expression are not supported")?;
+        Ok(None)
+    }
+
+    /// The same as a source: `FROM EXPLODE(m) AS t(k, v)`.
+    fn generator_source_sql(&mut self, table: NodeId) -> Result<Option<String>, SqlglotError> {
+        let parts = ["this", "alias"].map(|key| self.ast.child(table, key));
+        let [Some(call), Some(alias)] = parts else {
+            return Ok(None);
+        };
+        let generator = self.ast.is(call, Kind::Explode) || self.ast.is(call, Kind::Inline);
+        let names = self.nodes(alias, "columns");
+        let more = ["joins", "laterals", "pivots", "sample"];
+        if !generator || names.len() < 2 || more.iter().any(|key| self.flag(table, key)) {
+            return Ok(None);
+        }
+        if let Some(columns) = self.unnested_columns_sql(call, &names)? {
+            let name = self.sql_key(alias, "this")?;
+            let name = if name.is_empty() {
+                name
+            } else {
+                format!(" AS {name}")
+            };
+            return Ok(Some(format!("(SELECT {columns}){name}")));
+        }
+        Ok(None)
+    }
+
+    /// The DuckDB columns `names` of a map or struct generator, or `None` for any other call.
+    fn unnested_columns_sql(
+        &mut self,
+        call: NodeId,
+        names: &[NodeId],
+    ) -> Result<Option<String>, SqlglotError> {
+        let is = |kind| self.ast.is(call, kind);
+        let position = is(Kind::Posexplode) || is(Kind::PosexplodeOuter);
+        let map = names.len() == if position { 3 } else { 2 } && (position || is(Kind::Explode));
+        let inline_outer = is(Kind::Anonymous)
+            && self
+                .ast
+                .text(call, "this")
+                .eq_ignore_ascii_case("INLINE_OUTER");
+        let inline = is(Kind::Inline) || inline_outer;
+        let mut outer =
+            inline_outer || !position && (is(Kind::ExplodeOuter) || is(Kind::_ExplodeOuter));
+        if position && is(Kind::PosexplodeOuter) {
+            self.unsupported("POSEXPLODE_OUTER is not supported")?;
+            outer = false;
+        }
+        let value = match inline_outer {
+            true => self.ast.expressions(call).first().and_then(Value::as_node),
+            false => self.ast.child(call, "this"),
+        };
+        let Some(value) = value.filter(|_| map || inline) else {
+            return Ok(None);
+        };
+        let value = self.sql(value)?;
+        // The outer forms give one row of NULLs where there is nothing to unnest
+        let size = if inline { "LEN" } else { "CARDINALITY" };
+        let unnest = |list: String| match outer {
+            true => format!("UNNEST(CASE WHEN {size}({value}) > 0 THEN {list} ELSE [NULL] END)"),
+            false => format!("UNNEST({list})"),
+        };
+        let mut columns = Vec::new();
+        if position {
+            columns.push(format!("GENERATE_SUBSCRIPTS(MAP_KEYS({value}), 1) - 1"));
+        }
+        if inline {
+            for at in 1..=names.len() {
+                let element = unnest(value.clone());
+                columns.push(format!("STRUCT_EXTRACT_AT({element}, {at})"));
+            }
+        } else {
+            columns.push(unnest(format!("MAP_KEYS({value})")));
+            columns.push(unnest(format!("MAP_VALUES({value})")));
+        }
+        for (column, &name) in columns.iter_mut().zip(names) {
+            *column = format!("{column} AS {}", self.sql(name)?);
+        }
+        Ok(Some(columns.join(", ")))
+    }
+
+    /// A `RETURN` query needs parentheses.
+    fn fix_function(&mut self, create: NodeId) -> Result<(), SqlglotError> {
+        if !self
+            .ast
+            .text(create, "kind")
+            .eq_ignore_ascii_case("FUNCTION")
+        {
+            return Ok(());
+        }
+        let properties = self.ast.child(create, "properties");
+        let property = |kind| properties.and_then(|all| self.ast.find(all, &[kind], true));
+        let table = property(Kind::ReturnsProperty).is_some_and(|returns| {
+            self.flag(returns, "is_table")
+                || self
+                    .ast
+                    .child(returns, "this")
+                    .is_some_and(|this| self.ast.is(this, Kind::Schema))
+        });
+        let body = self.ast.child(create, "expression");
+        let Some(body) = body.filter(|&body| self.ast.is(body, Kind::Return)) else {
+            return Ok(());
+        };
+        if !table
+            && let Some(query) = self.ast.child(body, "this")
+            && self.ast.is(query, Kind::Query)
+            && !self.ast.is(query, Kind::Subquery)
+        {
+            let query = self.ast.subquery(query, None, false)?;
+            self.ast.set(body, "this", query);
+        }
+        Ok(())
     }
 
     /// Whether a joined `MATCH_RECOGNIZE` needs parentheses: Databricks reads
