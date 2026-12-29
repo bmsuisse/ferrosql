@@ -449,7 +449,7 @@ pub(super) fn bracket_sql(g: &mut Generator, id: NodeId) -> Sql {
     if g.ast[id].meta.get(FROM_DUCKDB).truthy()
         && let &[Value::Node(index)] = g.ast.expressions(id)
         && is_negative(g, index)
-        && g.shifts_container(g.ast.child(id, "this"))?
+        && g.is_known_list(g.ast.child(id, "this"))?
     {
         let args = [value(g, id, "this"), index.into()];
         // out of bounds is NULL, as in DuckDB; Spark 2 is so without `TRY_`

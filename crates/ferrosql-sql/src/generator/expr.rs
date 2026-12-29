@@ -516,6 +516,21 @@ impl Generator {
         }
     }
 
+    /// A list by what is known of its value, also behind a CTE, subquery or subscript.
+    pub(crate) fn is_known_list(&mut self, this: Option<NodeId>) -> Result<bool, SqlglotError> {
+        if self.shifts_container(this)? {
+            return Ok(true);
+        }
+        let Some(this) = this else {
+            return Ok(false);
+        };
+        Ok(match self.shape_of(this, &mut 256)? {
+            Shape::List => true,
+            Shape::Typed(data_type) => self.ast.this(data_type).as_dtype() == Some(DType::ARRAY),
+            _ => false,
+        })
+    }
+
     /// Whether every subscript of the chain `id` is part of is a field name or a literal index.
     fn chain_is_shiftable(&self, id: NodeId, delta: i64) -> bool {
         let link = [Kind::Bracket, Kind::Dot, Kind::Paren];

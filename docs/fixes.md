@@ -341,8 +341,8 @@ reads differently. No `FIXES` entry.
   are `CAST(NULL AS ..)` in DuckDB and PostgreSQL; `MM` and `yy` are spelled out. Plural units (`days`), which Spark
   does not know either, are written in the singular. <https://docs.databricks.com/aws/en/sql/language-manual/functions/date_trunc>
 - A DuckDB negative list index counts from the end: `[10, 20][-1]` is `TRY_ELEMENT_AT(ARRAY(10, 20), -1)`
-  (`ELEMENT_AT` for Spark 2). Only for a literal index on what is known to be a list: `l[-1]` of a column of unknown
-  type stays, and fails in Spark. <https://docs.databricks.com/aws/en/sql/language-manual/functions/try_element_at>
+  (`ELEMENT_AT` for Spark 2). Only for a literal index on what is known to be a list, also behind a CTE or
+  subquery: `l[-1]` of a column of unknown type stays, and fails in Spark. <https://docs.databricks.com/aws/en/sql/language-manual/functions/try_element_at>
 - Fields of a date. Spark and Databricks `date_part('dow', d)` count from 1 on Sunday, and `dow_iso` is `ISODOW`.
   Their `second` has a fraction, DuckDB's is whole. DuckDB's becomes `CAST(.. AS INT)`, unless an integer cast
   around it truncates anyway. Spark's is read from `microsecond` only where it reaches the result, a comparison

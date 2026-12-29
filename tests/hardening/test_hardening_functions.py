@@ -563,3 +563,15 @@ def test_spark_truncates_an_unknown_fraction_type():
 def test_epoch_of_parsed_seconds_is_whole():
     written = spark("SELECT CAST(epoch(strptime(s, '%Y-%m-%d %H:%M:%S')) AS INT) FROM t")
     assert "RINT" not in written and "ROUND" not in written
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT (array_agg(x))[-1] FROM t",
+        "SELECT q.l[-1] FROM (SELECT [1, 2] AS l) AS q",
+        "WITH c AS (SELECT [1, 2] AS l) SELECT l[-1] FROM c",
+    ],
+)
+def test_negative_index_of_a_list_behind_a_name_counts_from_the_end(sql):
+    assert "TRY_ELEMENT_AT(" in spark(sql)
