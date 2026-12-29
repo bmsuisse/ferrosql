@@ -557,7 +557,8 @@ pub struct Parser {
     pub prev_comments: Vec<String>,
     pub(crate) chunks: Vec<Vec<Token>>,
     /// Reads T-SQL without its statements and blocks (docs/fixes.md).
-    pub(crate) legacy: bool,
+    /// Statements of a T-SQL script are being read, which no `;` need separate
+    pub(crate) script: bool,
     pub(crate) chunk_index: usize,
     node_count: i64,
     /// Read at every position outside the tokens.
@@ -707,7 +708,7 @@ impl Parser {
             next_type: TokenType::SENTINEL,
             prev_comments: Vec::new(),
             chunks: Vec::new(),
-            legacy: false,
+            script: false,
             chunk_index: 0,
             node_count: 0,
             sentinel: sentinel(),
@@ -808,13 +809,6 @@ impl Parser {
 
     pub(crate) fn has_next_chunk(&self) -> bool {
         self.chunk_index < self.chunks.len()
-    }
-
-    pub(crate) fn next_chunk_starts(&self, token_type: TokenType) -> bool {
-        self.chunks
-            .get(self.chunk_index)
-            .and_then(|chunk| chunk.first())
-            .is_some_and(|token| token.token_type == token_type)
     }
 
     // py: parser.py::Parser._advance_chunk
@@ -1257,7 +1251,48 @@ impl Parser {
     }
 
     pub(crate) fn is_tsql(&self) -> bool {
-        !self.legacy && matches!(self.dialect.data.name, "tsql" | "fabric")
+        matches!(self.dialect.data.name, "tsql" | "fabric")
+    }
+
+    /// Whether nothing of the statement is left: the tokens end, or in a T-SQL script the next
+    /// statement starts.
+    pub(crate) fn at_end(&self) -> bool {
+        !self.has_curr() || self.script && self.may_follow()
+    }
+
+    /// Whether the current word of a T-SQL script starts a statement or labels one, so names
+    /// nothing.
+    #[inline]
+    pub(crate) fn reserved(&self) -> bool {
+        self.script
+            && usize::try_from(self.index).is_ok_and(|at| {
+                crate::parsers::tsql::starter(&self.tokens, at).is_some()
+                    || crate::parsers::tsql::labels(&self.tokens, at)
+            })
+    }
+
+    /// Whether a statement may start here: after another of its chunk only as a T-SQL statement's
+    /// word says it does.
+    pub(crate) fn may_follow(&self) -> bool {
+        !self.script
+            || self.index <= 0
+            || crate::parsers::tsql::follows(&self.tokens, self.index as usize)
+    }
+
+    /// The whole of a T-SQL script which cannot be read, as one `Command`.
+    pub(crate) fn parse_as_written(
+        mut self,
+        tokens: &[Token],
+        sql: &str,
+    ) -> Option<(Ast, Vec<Option<NodeId>>)> {
+        let (first, last) = (tokens.first()?, tokens.last()?);
+        self.sql = sql.to_owned();
+        self.char_offsets = OnceCell::new();
+        let text = self.sql_between(first.start, last.end + 1).to_owned();
+        let split = text.char_indices().nth(first.text.chars().count())?.0;
+        let (this, expression) = text.split_at(split);
+        let command = make!(self.ast, Kind::Command, this, expression);
+        Some((self.ast, vec![Some(command)]))
     }
 
     /// The `BEGIN` of a plain block: T-SQL's `BEGIN TRY`, `BEGIN CATCH` and `BEGIN TRAN` are
@@ -1268,9 +1303,11 @@ impl Parser {
                 .tokens
                 .get((self.index + 1) as usize)
                 .is_some_and(|next| {
-                    ["TRY", "CATCH", "TRAN", "TRANSACTION", "DISTRIBUTED"]
+                    let next = crate::parsers::tsql::keyword(next);
+                    ["TRY", "CATCH"]
                         .iter()
-                        .any(|word| next.text.eq_ignore_ascii_case(word))
+                        .chain(crate::parsers::tsql::NOT_BLOCKS)
+                        .any(|word| next.eq_ignore_ascii_case(word.as_bytes()))
                 });
         !tried && self.match_(TokenType::BEGIN)
     }
@@ -1303,7 +1340,7 @@ impl Parser {
             if self.has_curr() || !self.is_tsql() || !self.has_next_chunk() {
                 expressions.push(parse_method(self)?);
                 // The next chunk must not swallow what is left of this one.
-                if self.is_tsql() && self.has_curr() && self.has_next_chunk() {
+                if self.is_tsql() && !self.script && self.has_curr() && self.has_next_chunk() {
                     self.raise_error("Invalid expression / Unexpected token")?;
                     self.check_errors()?;
                 }
@@ -1319,12 +1356,22 @@ impl Parser {
         sep_first_statement: bool,
         expressions: &mut Vec<Option<NodeId>>,
     ) -> Res<()> {
-        while self.chunk_index < self.chunks.len() {
-            self.advance_chunk();
+        loop {
+            // A T-SQL chunk may hold further statements
+            if self.script && self.has_curr() {
+                if !self.may_follow() {
+                    self.raise_error("Invalid expression / Unexpected token")?;
+                    self.check_errors()?;
+                }
+            } else if self.chunk_index < self.chunks.len() {
+                self.advance_chunk();
+            } else {
+                return Ok(());
+            }
             if self.peek(TokenType::ELSE) {
                 // At the top level the rest of the script would be dropped; a BigQuery script
                 // keeps it as written.
-                if !sep_first_statement && !self.legacy {
+                if !sep_first_statement {
                     if self.dialect.data.name == "bigquery" {
                         let start = self.curr().clone();
                         self.advance();
@@ -1336,17 +1383,35 @@ impl Parser {
                 }
                 return Ok(());
             }
-            if !expressions.is_empty() && !self.has_next() && self.match_(TokenType::END) {
+            let index = (self.chunk_index, self.index);
+            // `GO` ends the body of a T-SQL module
+            if sep_first_statement && self.script && self.peek_go() {
+                return Ok(());
+            }
+            let ends = self.script && sep_first_statement || !self.has_next();
+            if !expressions.is_empty() && ends && self.match_(TokenType::END) {
                 expressions.push(Some(self.parse_batch_end()?));
                 continue;
             }
             expressions.push(parse_method(self)?);
-            if self.index < self.tokens.len() as isize {
+            // A T-SQL `IF` body may hold its own `ELSE`
+            if sep_first_statement && self.is_tsql() && self.peek(TokenType::ELSE) {
+                return Ok(());
+            }
+            if self.index < self.tokens.len() as isize
+                && (!self.script || index == (self.chunk_index, self.index))
+            {
                 self.raise_error("Invalid expression / Unexpected token")?;
+                self.check_errors()?;
+                return Ok(());
             }
             self.check_errors()?;
         }
-        Ok(())
+    }
+
+    fn peek_go(&self) -> bool {
+        usize::try_from(self.index)
+            .is_ok_and(|at| crate::parsers::tsql::starter(&self.tokens, at) == Some("GO"))
     }
 
     // py: parser.py::Parser._parse
@@ -1368,15 +1433,17 @@ impl Parser {
             .set_limit(nodes.saturating_add(BASE_BUDGET + COPIED_NODES));
         let splits =
             |token: &Token| matches!(token.token_type, TokenType::SEMICOLON | TokenType::UESCAPE);
-        // T-SQL statements need no `;`.
-        // A plain query has no break to find and nothing it could lose
-        let checked = self.is_tsql() && !crate::dialects::is_plain_query(&raw_tokens);
-        let breaks = match checked {
-            true => crate::parsers::tsql::statement_breaks(&raw_tokens),
+        // T-SQL statements need no `;`. A plain query could only hold one for each
+        self.script = self.is_tsql() && !crate::dialects::is_plain_query(&raw_tokens);
+        if self.script {
+            crate::parsers::tsql::mark_update_functions(&mut raw_tokens);
+        }
+        let expected = match self.script {
+            true => destructive_keywords(&raw_tokens),
             false => Vec::new(),
         };
-        let expected = match checked {
-            true => destructive_keywords(&raw_tokens),
+        let kept = match self.script {
+            true => crate::parsers::tsql::kept_modules(&raw_tokens),
             false => Vec::new(),
         };
         keep_query_comments(&mut raw_tokens);
@@ -1399,7 +1466,7 @@ impl Parser {
             .last()
             .is_some_and(|t| t.token_type == TokenType::SEMICOLON && t.comments.is_empty());
         let prefix = &raw_tokens[..raw_tokens.len() - usize::from(trailing_bare_semi)];
-        let single_stmt = breaks.is_empty() && !prefix.iter().any(splits);
+        let single_stmt = !self.script && !prefix.iter().any(splits);
         if single_stmt && self.tables.default_batch_statements {
             if trailing_bare_semi {
                 raw_tokens.pop();
@@ -1409,7 +1476,7 @@ impl Parser {
             self.advance();
             let statements = (|| -> Res<Vec<Option<NodeId>>> {
                 if self.peek(TokenType::ELSE) {
-                    if !self.legacy && self.dialect.data.name == "bigquery" {
+                    if self.dialect.data.name == "bigquery" {
                         let start = self.curr().clone();
                         self.advance();
                         return Ok(vec![Some(self.parse_as_command(&start)?)]);
@@ -1452,11 +1519,10 @@ impl Parser {
         };
         let mut tokens = raw_tokens.into_iter().enumerate().peekable();
         while let Some((i, mut token)) = tokens.next() {
-            if breaks.binary_search(&i).is_ok() && !chunks[chunks.len() - 1].is_empty() {
-                chunks.push(Vec::new());
-            }
             let last = chunks.len() - 1;
-            if token.token_type == TokenType::SEMICOLON {
+            if token.token_type == TokenType::SEMICOLON
+                && !kept.iter().any(|module| module.contains(&i))
+            {
                 if !token.comments.is_empty() {
                     chunks.push(vec![token]);
                 }

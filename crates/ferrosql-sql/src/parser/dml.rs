@@ -43,6 +43,7 @@ impl Parser {
         let local = Value::Bool(self.match_text_seq(&["LOCAL"]));
         let mut alternative = Value::None;
         let mut is_function = Value::None;
+        let mut top = None;
 
         let mut this = if self.match_text_seq(&["DIRECTORY"]) {
             let path = self.parse_var_or_string(false)?;
@@ -68,6 +69,7 @@ impl Parser {
             if self.match_(TokenType::OR) && self.match_texts(flags.insert_alternatives) {
                 alternative = self.prev_text().into();
             }
+            top = self.parse_dml_top()?;
             self.match_(TokenType::INTO);
             comments.extend(self.prev_comments.clone());
             self.match_(TokenType::TABLE);
@@ -145,6 +147,8 @@ impl Parser {
         let default = Value::Bool(self.match_text_seq(&["DEFAULT", "VALUES"]));
         let expression = match set_values {
             Some(values) => Some(values),
+            // In a T-SQL script the next statement may be a query
+            None if self.script && default == Value::Bool(true) => None,
             // `INSERT INTO t EXEC p`
             None if self.is_tsql() && ["EXEC", "EXECUTE"].contains(&self.curr_upper().as_str()) => {
                 self.parse_statement()?
@@ -163,6 +167,13 @@ impl Parser {
             true => self.parse_table_plain()?.into(),
             false => Value::Bool(false),
         };
+        if self.script
+            && expression.is_none()
+            && default == Value::Bool(false)
+            && source == Value::Bool(false)
+        {
+            self.raise_error("Expected VALUES or a query")?;
+        }
         let insert = self.ast.create(
             Kind::Insert,
             [
@@ -186,6 +197,9 @@ impl Parser {
                 ("source", source),
             ],
         );
+        if let Some(top) = top {
+            self.ast.set(insert, "limit", top);
+        }
         self.finish(insert, comments).map(Some)
     }
 
@@ -319,6 +333,8 @@ impl Parser {
         self.reach("_parse_delete");
         let hint = self.parse_hint()?;
 
+        let top = self.parse_dml_top()?;
+
         // MySQL's multiple-table syntax.
         let mut tables = Value::None;
         if !self.peek(TokenType::FROM) {
@@ -353,7 +369,10 @@ impl Parser {
             None => self.parse_returning()?,
         };
         let order = self.parse_order(None, false, true)?;
-        let limit = self.parse_limit(None, false, false)?;
+        let limit = match top {
+            Some(top) => Some(top),
+            None => self.parse_limit(None, false, false)?,
+        };
         self.expression(
             Kind::Delete,
             [
@@ -369,6 +388,17 @@ impl Parser {
             ],
         )
         .map(Some)
+    }
+
+    /// T-SQL's `TOP (n) [PERCENT]` of a `DELETE`, `UPDATE` or `INSERT`; sqlglot reads it as a name.
+    fn parse_dml_top(&mut self) -> Res {
+        if matches!(self.dialect.data.name, "tsql" | "fabric")
+            && self.curr_type() == TokenType::TOP
+            && self.next_type() == TokenType::L_PAREN
+        {
+            return self.parse_limit(None, true, false);
+        }
+        Ok(None)
     }
 
     // py: parser.py::Parser._parse_update_assignment
@@ -411,8 +441,12 @@ impl Parser {
                 self.raise_error("Expected conflict resolution algorithm after UPDATE OR")?;
             }
         }
+        let top = self.parse_dml_top()?;
         let table = self.parse_table_joined(Some(flags.update_alias_tokens))?;
         args.push(("this", table.into()));
+        if let Some(top) = top {
+            args.push(("limit", top.into()));
+        }
 
         let mut set = |name: &'static str, value: Value| {
             // Keeps the position of the first occurrence.

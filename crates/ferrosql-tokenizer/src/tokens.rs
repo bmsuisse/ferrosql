@@ -514,13 +514,13 @@ impl Text {
         }
     }
 
-    /// The same text as collecting `chars` into a `String`.
     /// As `str`'s, without reading the bytes as UTF-8 first: it runs for every token.
     #[inline]
     pub fn eq_ignore_ascii_case(&self, other: &str) -> bool {
         self.as_bytes().eq_ignore_ascii_case(other.as_bytes())
     }
 
+    /// The same text as collecting `chars` into a `String`.
     pub(crate) fn from_chars(chars: &[char]) -> Self {
         let mut bytes = [0; INLINE];
         let mut len = 0;

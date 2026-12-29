@@ -141,6 +141,13 @@ impl Parser {
         if self.can_parse_named_window() || self.can_parse_insert() {
             return Ok(this);
         }
+        if self.reserved() {
+            return Ok(this);
+        }
+        // `OUTPUT inserted.a DEFAULT VALUES`
+        if self.curr_type() == TokenType::DEFAULT && self.next_type() == TokenType::VALUES {
+            return Ok(this);
+        }
 
         let any_token = self.match_(TokenType::ALIAS);
         let mut comments = if self.prev_comments.is_empty() {

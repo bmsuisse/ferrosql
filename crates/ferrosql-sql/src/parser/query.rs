@@ -2438,7 +2438,10 @@ impl Parser {
             return Ok(Some(limit));
         }
 
-        if self.match_(TokenType::FETCH) {
+        // In a T-SQL script a `FETCH` which follows no `OFFSET n ROWS` reads a cursor
+        let cursor = self.script
+            && !(self.prev_type() == TokenType::ROW || upper_is(&self.prev().text, "ROWS"));
+        if !cursor && self.match_(TokenType::FETCH) {
             let direction = if self.match_any(&[TokenType::FIRST, TokenType::NEXT]) {
                 upper_text(&self.prev().text)
             } else {

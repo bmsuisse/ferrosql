@@ -97,7 +97,7 @@ impl Parser {
                 true => Value::Bool(self.match_text_seq(&["CASCADE"])),
                 false => false.into(),
             };
-            if !self.has_curr() {
+            if self.at_end() {
                 let kind = alter_token.text.to_uppercase();
                 return node!(
                     self,
@@ -223,7 +223,7 @@ impl Parser {
             self.parse_exists(false);
             if !matches!(self.curr_type(), TokenType::COLUMN | TokenType::CONSTRAINT)
                 && self.match_set(&flags.id_var_tokens)
-                && (!self.has_curr()
+                && (self.at_end()
                     || self.peek(TokenType::COMMA)
                     || self.peek_texts(&["CASCADE", "RESTRICT"]))
             {

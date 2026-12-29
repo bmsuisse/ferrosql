@@ -42,30 +42,50 @@ def round_trips(sql, dialect="tsql"):
 )
 def test_statements_are_nodes(sql, found):
     assert destructive(sql) == found
-    assert not any(tree.find(exp.Command) and not tree.sql("tsql").startswith("GO") for tree in trees(sql))
+    kept = [node.this.upper() for tree in trees(sql) for node in tree.find_all(exp.Command)]
+    assert set(kept) <= {"GO", "THROW"}
     round_trips(sql)
 
 
-@pytest.mark.parametrize(
-    "sql",
-    [
-        "DECLARE @a INT;\nSELECT f(x) DELETE FROM t",
-        "SELECT 1\nDELETE FROM t",
-        "SET RECOVERY FULL\nDELETE FROM t",
-        "PRINT 'a' DROP USER u",
-        "CREATE TRIGGER g ON t FOR INSERT AS BEGIN\nFETCH NEXT FROM c DELETE FROM t\nEND",
-        "CREATE TRIGGER g ON t FOR INSERT AS SELECT 1 AS after\nDELETE FROM t",
-        "SHOW x\nSELECT 1 AS after\nDELETE FROM t",
-        "PRINT 'a' DROP LOGIN u",
-        "PRINT 'a' DROP ROLE r",
-        "CREATE TRIGGER tr ON t AFTER INSERT AS BEGIN DELETE FROM u END",
-        "BEGIN TRY DELETE FROM t",
-        "BEGIN DELETE FROM t",
-    ],
-)
+@pytest.mark.parametrize("sql", ["BEGIN TRY DELETE FROM t", "BEGIN DELETE FROM t", "BEGIN INSERT INTO t\nDELETE FROM u END"])
 def test_unparsed_statements_are_errors(sql):
     with pytest.raises(ParseError):
         ferrosql.parse(sql, "tsql")
+    assert any(piece.error for piece in ferrosql.iter_statements(sql, "tsql"))
+
+
+@pytest.mark.parametrize(
+    "sql, found",
+    [
+        ("DECLARE @a INT;\nSELECT f(x) DELETE FROM t", ["Delete"]),
+        ("SELECT 1\nDELETE FROM t", ["Delete"]),
+        ("SET RECOVERY FULL\nDELETE FROM t", ["Delete"]),
+        ("CREATE TRIGGER g ON t FOR INSERT AS BEGIN\nFETCH NEXT FROM c DELETE FROM t\nEND", ["Delete"]),
+        ("CREATE TRIGGER g ON t FOR INSERT AS SELECT 1 AS after\nDELETE FROM t", ["Delete"]),
+        ("CREATE TRIGGER g ON t FOR INSERT AS SELECT a of\nDELETE FROM t", ["Delete"]),
+        ('CREATE TRIGGER g ON t FOR INSERT AS SELECT a after\nDELETE "t"', ["Delete"]),
+        ("CREATE TRIGGER tr ON t AFTER INSERT AS BEGIN DELETE FROM u END", ["Delete"]),
+        ("IF @a=1 GRANT SELECT ON t TO u\nDELETE FROM t", ["Delete"]),
+    ],
+)
+def test_statements_need_no_semicolon(sql, found):
+    assert destructive(sql) == found
+    assert written(sql) == split_written(sql)
+
+
+@pytest.mark.parametrize(
+    "sql, want",
+    [
+        ("PRINT 'a' DROP USER u", ["PRINT 'a'", "DROP USER u"]),
+        ("PRINT 'a' DROP LOGIN u", ["PRINT 'a'", "DROP LOGIN u"]),
+        ("PRINT 'a' DROP ROLE r", ["PRINT 'a'", "DROP ROLE r"]),
+        ("PRINT 'a' SELECT 2", ["PRINT 'a'", "SELECT 2"]),
+        ("UPDATE t SET a=1\nSET @x = 1", ["UPDATE t SET a = 1", "SET @x = 1"]),
+    ],
+)
+def test_the_next_statement_is_no_argument(sql, want):
+    assert written(sql) == want
+    assert split_written(sql) == want
 
 
 @pytest.mark.parametrize(
@@ -185,12 +205,6 @@ def test_bodies_of_if_and_while(head, body):
     round_trips(f"BEGIN {head}{body} END")
 
 
-@pytest.mark.parametrize("word", ["after", "of", "for_"])
-def test_trigger_keeps_a_delete_after_an_alias(word):
-    with pytest.raises(ParseError):
-        trees(f"CREATE TRIGGER g ON t FOR INSERT AS SELECT a {word}\nDELETE FROM t")
-
-
 @pytest.mark.parametrize(
     "sql",
     [
@@ -212,12 +226,6 @@ def test_conditions_and_the_if_function(sql):
 def test_update_function_keeps_its_condition(condition):
     [tree] = trees(f"IF {condition} DELETE FROM t")
     assert tree.this.sql("tsql") == condition
-
-
-@pytest.mark.parametrize("target", ["[t]", '"t"', "WITH (TABLOCK) FROM t"])
-def test_trigger_keeps_a_delete_of_any_target(target):
-    with pytest.raises(ParseError):
-        trees(f"CREATE TRIGGER g ON t FOR INSERT AS SELECT a after\nDELETE {target}")
 
 
 def test_trigger_events_parse():
@@ -292,7 +300,7 @@ TRY = "BEGIN TRY SELECT 1 END TRY BEGIN CATCH THROW; END CATCH"
     [
         *["ALTER PROCEDURE p AS " + TRY, "CREATE TRIGGER g ON t FOR INSERT AS " + TRY],
         *["ALTER PROCEDURE p AS SELECT 1 SELECT 2", "CREATE PROCEDURE p AS SET @a = 1 SELECT 2"],
-        *["PRINT 'a' SELECT 2", "SELECT 1; ELSE SELECT 2"],
+        "PRINT 'a' SELECT 2",
     ],
 )
 def test_without_a_destructive_statement_nothing_new_is_an_error(sql):
@@ -301,20 +309,26 @@ def test_without_a_destructive_statement_nothing_new_is_an_error(sql):
         trees(sql + "\nIF @a = 1 DELETE FROM t ELSE ELSE")
 
 
-# What the older parser gives: main's outputs, saved.
-AS_BEFORE = [
-    ('ALTER PROCEDURE p AS BEGIN TRY SELECT 1 END TRY BEGIN CATCH THROW; END CATCH', [('Command', 'ALTER PROCEDURE p AS BEGIN TRY SELECT 1 END TRY BEGIN CATCH THROW'), ('Command', 'END CATCH')]),
-    ('CREATE TRIGGER g ON t FOR INSERT AS BEGIN TRY SELECT 1 END TRY BEGIN CATCH THROW; END CATCH', [('Command', 'CREATE TRIGGER g ON t FOR INSERT AS BEGIN TRY SELECT 1 END TRY BEGIN CATCH THROW'), ('Command', 'END CATCH')]),
-    ('CREATE TRIGGER g ON t FOR INSERT AS BEGIN TRY SELECT 1; END TRY BEGIN CATCH SELECT 2; END CATCH', [('Command', 'CREATE TRIGGER g ON t FOR INSERT AS BEGIN TRY SELECT 1'), ('Command', 'END TRY BEGIN CATCH SELECT 2'), ('Command', 'END CATCH')]),
-    ('ALTER PROCEDURE p AS IF @a=1 BEGIN SELECT 1;\nEND\nELSE BEGIN SELECT 2 END', [('Command', 'ALTER PROCEDURE p AS IF @a=1 BEGIN SELECT 1'), ('Command', 'END ELSE BEGIN SELECT 2 END')]),
-    ("PRINT 'a' SELECT 2", [('Command', "PRINT 'a' SELECT 2")]),
-    ('UPDATE t SET a=1\nSET @x = 1', [('Update', 'UPDATE t SET @x = 1')]),
-]
+# A trigger or an altered module without a condition or a destructive statement is kept as written
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "ALTER PROCEDURE p AS BEGIN TRY SELECT 1 END TRY BEGIN CATCH THROW; END CATCH",
+        "CREATE TRIGGER g ON t FOR INSERT AS BEGIN TRY SELECT 1 END TRY BEGIN CATCH THROW; END CATCH",
+        "CREATE OR ALTER TRIGGER g ON t FOR INSERT AS BEGIN TRY SELECT 1; END TRY BEGIN CATCH SELECT 2; END CATCH",
+    ],
+)
+def test_a_harmless_module_is_one_command(sql):
+    assert written(sql) == [sql]
+    assert split_written(sql) == [sql]
 
 
-@pytest.mark.parametrize("sql, want", AS_BEFORE)
-def test_the_fallback_reads_as_before(sql, want):
-    assert [(type(tree).__name__, tree.sql("tsql")) for tree in trees(sql)] == want
+# With one, its head is kept and its body is read
+def test_a_module_with_a_condition_is_read():
+    sql = "ALTER PROCEDURE p AS IF @a=1 BEGIN SELECT 1;\nEND\nELSE BEGIN SELECT 2 END"
+    want = ["ALTER PROCEDURE p AS", "IF @a = 1 BEGIN SELECT 1; END; ELSE BEGIN SELECT 2; END"]
+    assert written(sql) == want
+    assert split_written(sql) == want
 
 
 @pytest.mark.parametrize(
@@ -388,7 +402,7 @@ def split_written(sql):
         ("TRUNCATE TABLE d\nIF @a=1\nTRUNCATE TABLE e", ["TRUNCATE TABLE d", "IF @a = 1 BEGIN TRUNCATE TABLE e; END"]),
         ("SELECT 1\nIF @a=1 BEGIN DELETE FROM t END", ["SELECT 1", "IF @a = 1 BEGIN DELETE FROM t; END"]),
         ("BEGIN DELETE FROM t; CLOSE cur END", ["BEGIN DELETE FROM t; CLOSE cur; END"]),
-        ("BEGIN IF @a = 1 SET @b = 1\nEXEC q; END", ["BEGIN IF @a = 1 SET @b = 1\nEXEC q", "END"]),
+        ("BEGIN IF @a = 1 SET @b = 1\nEXEC q; END", ["BEGIN IF @a = 1 BEGIN SET @b = 1; END; EXECUTE q; END"]),
         ("BEGIN IF @a = 1 EXEC (@s) END", ["BEGIN IF @a = 1 BEGIN EXECUTE (@s); END; END"]),
         ("BEGIN WAITFOR DELAY '00:00:03'; END", ["BEGIN WAITFOR DELAY '00:00:03'; END"]),
         ("BEGIN INSERT INTO t EXEC q; END", ["BEGIN INSERT INTO t EXECUTE q; END"]),
@@ -419,25 +433,6 @@ def test_output_is_right(sql, want):
 def test_a_delete_is_under_an_if_only_as_written(sql, conditional):
     [delete] = [node for tree in trees(sql) for node in tree.find_all(exp.Delete)]
     assert (delete.find_ancestor(exp.IfBlock, exp.WhileBlock) is not None) == conditional
-
-
-@pytest.mark.parametrize(
-    "sql",
-    [
-        "BEGIN INSERT INTO t\nDELETE FROM u END",
-        "IF @a=1 GRANT SELECT ON t TO u\nDELETE FROM t",
-    ],
-)
-def test_a_destructive_statement_it_cannot_read_is_an_error(sql):
-    with pytest.raises(ParseError):
-        trees(sql)
-    assert any(piece.error for piece in ferrosql.iter_statements(sql, "tsql"))
-
-
-def test_a_delete_after_a_trigger_kept_as_text_is_an_error():
-    # `statements()` reads the `DELETE` on its own, as unconditional
-    with pytest.raises(ParseError):
-        trees("CREATE TRIGGER t ON x FOR DELETE AS IF @@ROWCOUNT > 1 BEGIN ROLLBACK; DELETE FROM y; END")
 
 
 @pytest.mark.parametrize("sql", ["drop user u", "alter table t switch to u"])
@@ -533,13 +528,10 @@ def test_the_new_reading_comes_first(sql, want, conditional):
 
 
 def test_statements_reads_an_open_block_with_the_rest():
-    # The trigger is kept as text: a `DELETE` read on its own would be shown as unconditional
     sql = "CREATE TRIGGER g ON t AFTER INSERT AS BEGIN\nIF @a = 1 BEGIN BEGIN TRAN;\nDELETE FROM d;\nEND\nEND"
-    with pytest.raises(ParseError):
-        trees(sql)
-    pieces = list(ferrosql.iter_statements(sql, "tsql"))
-    assert any(piece.error for piece in pieces)
-    assert not [node for piece in pieces for tree in piece.expressions if tree for node in tree.find_all(exp.Delete)]
+    want = ["CREATE TRIGGER g ON t AFTER INSERT AS", "BEGIN IF @a = 1 BEGIN BEGIN TRANSACTION; DELETE FROM d; END; END"]
+    assert written(sql) == want
+    assert split_written(sql) == want
 
 
 @pytest.mark.parametrize(

@@ -117,34 +117,18 @@ impl Parser {
         }
     }
 
-    /// A `Command` keeps plain text, so a destructive statement in it would go unseen.
-    pub(crate) fn reject_hidden_statement(&mut self, tokens: &[Token]) -> Res<()> {
-        // The first token names the command itself.
-        for i in 1..tokens.len() {
-            if crate::parsers::tsql::destructive(tokens, i).is_some() {
-                self.raise_error("Unparsed text holds a statement; separate statements with ';'")?;
-            }
-            // `FETCH`, `SHOW` and the like keep what follows them as one string.
-            let before = &tokens[i - 1];
-            if tokens[i].token_type == TokenType::STRING
-                && self
-                    .dialect
-                    .tokenizer_config()?
-                    .commands
-                    .contains(&before.token_type)
-                && !before.text.eq_ignore_ascii_case("PRINT")
-            {
-                let rest = self.dialect.tokenize(&format!("_ {}", tokens[i].text))?;
-                self.reject_hidden_statement(&rest)?;
-            }
-        }
-        Ok(())
-    }
-
     // py: parser.py::Parser._parse_as_command
     pub fn parse_as_command(&mut self, start: &Token) -> Res<NodeId> {
         self.reach("_parse_as_command");
-        while self.has_curr() {
+        if self.script {
+            // It ends where the next statement starts
+            let from = self
+                .tokens
+                .partition_point(|token| token.start < start.start);
+            let end = crate::parsers::tsql::command_end(&self.tokens, from);
+            self.retreat(end as isize);
+        }
+        while !self.script && self.has_curr() {
             self.advance();
         }
         let text = self.find_sql(start, self.prev());
@@ -154,13 +138,6 @@ impl Parser {
             .nth(size)
             .map_or(text.len(), |(at, _)| at);
         let (this, expression) = text.split_at(split);
-        if self.is_tsql() {
-            let from = self
-                .tokens
-                .partition_point(|token| token.start < start.start);
-            let rest = self.tokens[from..].to_vec();
-            self.reject_hidden_statement(&rest)?;
-        }
         self.warn_unsupported();
         // The last token's comments are in `text`.
         Ok(make!(self.ast, Kind::Command, this, expression))
@@ -172,7 +149,9 @@ impl Parser {
             return;
         };
         let context = usize::try_from(self.options.error_message_context).unwrap_or(0);
-        let sql: String = self.find_sql(first, last).chars().take(context).collect();
+        // Only what is shown is read: a chunk of many commands would be read once for each
+        let end = (last.end + 1).min(first.start.saturating_add(context));
+        let sql = self.sql_between(first.start, end);
         let message =
             format!("'{sql}' contains unsupported syntax. Falling back to parsing as a 'Command'.");
         crate::log::log(crate::log::Source::ParserWarning, message);
@@ -388,7 +367,9 @@ impl Parser {
                     expression = Some(self.parse_as_command(&command)?);
                 } else {
                     begin = Value::Bool(self.match_block_begin());
-                    let return_ = self.match_text_seq(&["RETURN"]);
+                    // T-SQL's `RETURN` in a procedure, or after `BEGIN`, is a statement of the body
+                    let body = create_type == TokenType::PROCEDURE || begin == Value::Bool(true);
+                    let return_ = !(self.script && body) && self.match_text_seq(&["RETURN"]);
 
                     if self.peek(TokenType::STRING) {
                         // BigQuery's JavaScript UDF definitions end in an OPTIONS property
@@ -481,7 +462,11 @@ impl Parser {
                     self.extend_properties(&mut properties, Some(props));
                 }
             } else {
-                expression = self.parse_ddl_select()?;
+                // T-SQL's `CREATE TABLE .. AS SELECT` needs its `AS`: a query without it is the
+                // next statement
+                if !(self.script && create_type == TokenType::TABLE && !has_alias) {
+                    expression = self.parse_ddl_select()?;
+                }
 
                 // Some dialects also support using a table as an alias instead of a SELECT
                 if expression.is_none() && has_alias {
@@ -524,7 +509,7 @@ impl Parser {
             }
         }
 
-        if self.has_curr() && !self.peek(TokenType::R_PAREN) && !self.peek(TokenType::COMMA) {
+        if !self.at_end() && !self.peek(TokenType::R_PAREN) && !self.peek(TokenType::COMMA) {
             return self.parse_as_command(&start).map(Some);
         }
 
