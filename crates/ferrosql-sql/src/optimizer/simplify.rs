@@ -2016,9 +2016,11 @@ impl<'a> Simplifier<'a> {
             let exponent = |ast: &Ast, id| ast.name(digits(ast, id)).contains(['e', 'E']);
             let digits = digits(ast, folded);
             if exponent(ast, a) || exponent(ast, b) {
-                // `1e0 * 2` must not become the integer `2` nor `1e-3 - 2.5` a decimal: engines
-                // compute those with other widths
-                if !ast.is(expression, Kind::Div) && !exponent(ast, folded) {
+                // `1e-3 - 2.5` must not become a decimal nor `1e0 * 2e0` an integer: engines compute
+                // those with other widths. sqlglot's tests pin `1.2E1 + 15E-3`
+                let other_type =
+                    exponent(ast, a) != exponent(ast, b) || !ast.name(digits).contains('.');
+                if !ast.is(expression, Kind::Div) && !exponent(ast, folded) && other_type {
                     return Ok(None);
                 }
             } else if let Some(plain) = positional(ast.name(digits)) {
