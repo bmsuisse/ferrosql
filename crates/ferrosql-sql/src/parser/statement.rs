@@ -684,7 +684,13 @@ impl Parser {
             self.raise_error("Expected CTE to have alias")?;
         }
         let key_expressions = if self.match_text_seq(&["USING", "KEY"]) {
-            Some(self.parse_wrapped_id_vars(false)?)
+            // DuckDB also takes aggregates here: `USING KEY (k, max(v))`.
+            Some(
+                self.parse_wrapped_csv(false, |p| match p.next_type() == TokenType::L_PAREN {
+                    true => p.parse_function(false, true, false),
+                    false => p.parse_id_var_default(),
+                })?,
+            )
         } else {
             None
         };

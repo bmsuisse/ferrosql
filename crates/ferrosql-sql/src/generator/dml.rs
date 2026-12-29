@@ -293,6 +293,10 @@ impl Generator {
                     }
                 } else if all_by_name && only_star {
                     "UPDATE ALL BY NAME".to_owned()
+                } else if let [Value::Node(node)] = expressions.items()
+                    && self.ast.is(*node, Kind::Var)
+                {
+                    format!("UPDATE {}", self.ast.name(*node))
                 } else {
                     let items = self.expressions(update, Expressions::default())?;
                     match items.is_empty() {

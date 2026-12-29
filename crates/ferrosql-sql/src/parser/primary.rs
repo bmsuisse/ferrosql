@@ -1099,7 +1099,10 @@ impl Parser {
             }
         }
 
-        let constructor = this.and_then(|this| {
+        // `a.array[1]` subscripts a column; only the bare word starts a constructor.
+        let bare = this
+            .filter(|&this| !self.ast.is(this, Kind::Dot) && !self.ast.get(this, "table").truthy());
+        let constructor = bare.and_then(|this| {
             let name = self.ast.name(this);
             with_upper(name, |upper| {
                 flags

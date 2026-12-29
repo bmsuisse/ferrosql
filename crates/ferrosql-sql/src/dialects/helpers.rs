@@ -1284,7 +1284,9 @@ pub fn date_delta_to_binary_interval_op(g: &mut Generator, id: NodeId, to_cast: 
                 Kind::TimestampAdd,
                 Kind::TimestampSub,
             ];
-            to_type = Some(Value::DType(match g.ast.is_any(id, &timed) {
+            // A literal with a time of day must not lose it to a `DATE` cast.
+            let has_time = g.ast.name(this).contains(':');
+            to_type = Some(Value::DType(match has_time || g.ast.is_any(id, &timed) {
                 true => DType::DATETIME,
                 false => DType::DATE,
             }));

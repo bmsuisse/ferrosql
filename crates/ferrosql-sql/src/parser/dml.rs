@@ -373,7 +373,19 @@ impl Parser {
         let this = self.parse_comparison(None)?;
         if self.match_(TokenType::EQ) {
             let comments = self.prev_comments.clone();
-            let value = self.parse_disjunction()?;
+            let mut value = self.parse_disjunction()?;
+            // As in VALUES: a column named DEFAULT would be quoted or qualified later. Decided
+            // after parsing, since `default.f(b)` and `default + 1` start with a column.
+            if self.dialect.supports_values_default
+                && let Some(column) = value
+                && self.ast.is(column, Kind::Column)
+                && self.ast.child(column, "table").is_none()
+                && let Some(name) = self.ast.child(column, "this")
+                && !self.ast.get(name, "quoted").truthy()
+                && self.ast.name(name).eq_ignore_ascii_case("DEFAULT")
+            {
+                value = Some(self.ast.var(Name::Str("DEFAULT"))?);
+            }
             let node = make!(self.ast, Kind::EQ, this, expression = value);
             return self.finish(node, comments).map(Some);
         }
@@ -488,6 +500,13 @@ impl Parser {
         Ok(Some(merge))
     }
 
+    // DuckDB's `INSERT BY NAME`, `UPDATE BY POSITION` and `INSERT DEFAULT VALUES` in `MERGE`.
+    fn parse_merge_shorthand(&mut self) -> Option<&'static str> {
+        ["BY NAME", "BY POSITION", "DEFAULT VALUES"]
+            .into_iter()
+            .find(|words| self.match_text_seq(&words.split(' ').collect::<Vec<_>>()))
+    }
+
     // py: parser.py::Parser._parse_when_matched
     pub fn parse_when_matched(&mut self) -> Res<NodeId> {
         self.reach("_parse_when_matched");
@@ -514,9 +533,12 @@ impl Parser {
                 Some(match star {
                     Some(star) => node!(self, Kind::Insert, this = star)?,
                     None => {
-                        let this = match self.match_text_seq(&["ROW"]) {
-                            true => Some(self.ast.var(Name::Str("ROW"))?),
-                            false => self.parse_value(false)?,
+                        let this = match self.parse_merge_shorthand() {
+                            Some(words) => Some(self.ast.var(Name::Str(words))?),
+                            None if self.match_text_seq(&["ROW"]) => {
+                                Some(self.ast.var(Name::Str("ROW"))?)
+                            }
+                            None => self.parse_value(false)?,
                         };
                         let values = match self.match_text_seq(&["VALUES"]) {
                             true => self.parse_value(true)?.into(),
@@ -539,6 +561,9 @@ impl Parser {
                 } else if self.match_text_seq(&["ALL", "BY", "NAME"]) {
                     let star = make!(self.ast, Kind::Star);
                     node!(self, Kind::Update, expressions = vec![star])?
+                } else if let Some(words) = self.parse_merge_shorthand() {
+                    let words = self.ast.var(Name::Str(words))?;
+                    node!(self, Kind::Update, expressions = vec![words])?
                 } else {
                     let items = match self.match_(TokenType::SET) {
                         true => self.parse_csv(|p| p.parse_update_assignment())?.into(),
