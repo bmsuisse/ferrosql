@@ -58,6 +58,12 @@ pub fn optimize_joins(ast: &mut Ast, expression: NodeId) -> Result<NodeId, Sqlgl
                     }
                     let truth = ast.create(Kind::Boolean, [("this", true.into())]);
                     ast.replace(predicate, truth);
+                    // Unlike sqlglot, not where the tables would then depend on each other
+                    let read = ast.column_table_names(predicate, &name);
+                    if read.iter().any(|table| depends(ast, &joins, table, &name)) {
+                        ast.replace(truth, predicate);
+                        continue;
+                    }
                     let mut conditions: Vec<_> = ast.child(join, "on").into_iter().collect();
                     conditions.push(predicate);
                     let combined = ast.and_(&conditions, false, true)?;
@@ -68,6 +74,25 @@ pub fn optimize_joins(ast: &mut Ast, expression: NodeId) -> Result<NodeId, Sqlgl
     }
     let expression = reorder_joins(ast, expression)?;
     Ok(normalize(ast, expression))
+}
+
+/// Whether the join of `table` needs that of `other`, directly or through further ones.
+fn depends(ast: &Ast, joins: &[NodeId], table: &str, other: &str) -> bool {
+    let mut open = vec![table.to_owned()];
+    let mut seen = BTreeSet::new();
+    while let Some(table) = open.pop() {
+        for &join in joins.iter().filter(|&&join| ast.alias_or_name(join) == table) {
+            for needed in other_table_names(ast, join) {
+                if needed == other {
+                    return true;
+                }
+                if seen.insert(needed.clone()) {
+                    open.push(needed);
+                }
+            }
+        }
+    }
+    false
 }
 
 /// Reorders joins by topological sort order based on predicate references.

@@ -160,6 +160,8 @@ them unless said otherwise. No `FIXES` entry:
 - [#9006](https://github.com/tobymao/sqlglot/issues/9006): a comma before a `RIGHT` or `FULL` join stays a comma,
   which binds looser than the join, and `merge_subqueries` does not move one under an outer `RIGHT` or `FULL` join, or merge a filtered source joined by one.
   A `USING` after a comma reads the tables after that comma, sqlglot reads the first one which has the column.
+- `optimize_joins` does not move a condition onto a comma join where the tables would then need each other
+  (`x, y JOIN w ON y.a = w.a JOIN z ON w.a = z.a AND y.b = z.b`); sqlglot raises `Cycle error`.
 - [#8910](https://github.com/tobymao/sqlglot/issues/8910): `optimize` keeps an unused `LEFT JOIN` on unique keys
   whose types the engine casts apart (`'1'` and `'01'` both equal `1`). Without a schema the types are unknown and
   the join goes, as in sqlglot.

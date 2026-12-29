@@ -354,6 +354,26 @@ def test_negated_constant_sort_key_is_no_position(con, sql):
     assert con.execute(out).fetchall() == con.execute(sql).fetchall(), out
 
 
+@pytest.mark.parametrize(
+    "joins",
+    [
+        "JOIN w USING (a) JOIN z USING (a, b)",
+        "JOIN w ON y.a = w.a JOIN z ON w.a = z.a AND y.b = z.b",
+        "JOIN w ON y.a = w.a JOIN z ON w.a = z.a AND y.b = w.d",
+    ],
+)
+def test_joins_after_a_comma_do_not_become_a_cycle(joins):
+    con = duckdb.connect()
+    schema = {table: {"a": "INT", "d" if table == "w" else "b": "INT"} for table in "xywz"}
+    for table, columns in schema.items():
+        con.execute(f"CREATE TABLE {table} ({', '.join(f'{name} INT' for name in columns)})")
+        con.execute(f"INSERT INTO {table} VALUES (1, 1), (2, 1), (3, 2)")
+    sql = f"SELECT x.a, y.b, z.a FROM x, y {joins} ORDER BY ALL"
+    out = optimized(sql, schema)
+
+    assert con.execute(out).fetchall() == con.execute(sql).fetchall(), out
+
+
 def test_filtered_comma_source_before_a_right_join_stays_a_subquery():
     con = duckdb.connect()
     con.execute("CREATE TABLE a(x INT); INSERT INTO a VALUES (1), (2)")
