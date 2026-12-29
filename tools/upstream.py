@@ -56,6 +56,8 @@ GENERATORS = (
      ("sqlglot/tokens.py", "sqlglot/tokenizer_core.py", "sqlglot/dialects/")),
     ("crates/ferrosql-sql/src/dialects/data.rs", "gen_dialects.py", (), False,
      ("sqlglot/",)),
+    ("crates/ferrosql-python/src/sqlglot_names.py", "gen_overrides.py", (), False,
+     ("sqlglot/",)),
     ("crates/ferrosql-sql/src/optimizer/typing/data.rs", "gen_typing.py", (), True,
      ("sqlglot/",)),
     ("crates/ferrosql-python/src/expressions_classes.py", "gen_pyexpressions.py", (), False,

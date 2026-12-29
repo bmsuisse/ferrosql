@@ -490,6 +490,13 @@ impl Input {
     }
 }
 
+/// The `DType` of a member of Python's `DType`.
+fn dtype_of(value: &Bound<'_, PyAny>) -> Option<ast::DType> {
+    let members = DTYPE_MEMBERS.get(value.py())?;
+    let at = members.iter().position(|member| value.is(member))?;
+    Some(DTYPES[at].0)
+}
+
 /// Converts exactly the types the core distinguishes; anything else is kept as it is.
 /// Lists in `meta` are not converted: they must stay the caller's objects.
 #[recursive::recursive]
@@ -518,10 +525,8 @@ fn input(value: &Bound<'_, PyAny>, space: Space, handles: &mut Vec<Handle>) -> P
     {
         return scalar(Value::from(text));
     }
-    if let Some(members) = DTYPE_MEMBERS.get(py)
-        && let Some(at) = members.iter().position(|member| value.is(member))
-    {
-        return scalar(Value::DType(DTYPES[at].0));
+    if let Some(dtype) = dtype_of(value) {
+        return scalar(Value::DType(dtype));
     }
     if space == Space::Args {
         let mut items = || {

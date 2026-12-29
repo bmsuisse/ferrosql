@@ -5,7 +5,7 @@ use std::mem;
 use std::sync::Arc;
 
 use ferrosql_core::ast::{Ast, Handle, Key, Kind, NodeId, Value};
-use ferrosql_core::dialects::{Attribute, Dialect, Setting, class_attribute};
+use ferrosql_core::dialects::{Attribute, Dialect, FlagValue, Setting, class_attribute};
 use ferrosql_core::errors::{SqlglotError, TokenError as CoreTokenError};
 use ferrosql_core::generator::{Expressions, Generator, GeneratorOptions, Sql};
 use ferrosql_core::overrides::Overrides;
@@ -13,13 +13,14 @@ use ferrosql_core::parser::{Parser, Res};
 use ferrosql_core::tokenizer_core::TokenizerCore;
 use ferrosql_core::tokens::Token;
 use pyo3::exceptions::{
-    PyAttributeError, PyRecursionError, PyRuntimeError, PyTypeError, PyValueError,
+    PyAttributeError, PyNotImplementedError, PyRecursionError, PyRuntimeError, PyTypeError,
+    PyValueError,
 };
 use pyo3::intern;
 use pyo3::prelude::*;
-use pyo3::types::{PyBool, PyDict, PyInt, PyString, PyTuple};
+use pyo3::types::{PyBool, PyDict, PyInt, PyList, PyString, PyTuple};
 
-use super::{Node, class_of, handle, wrap};
+use super::{Node, class_of, dtype_of, handle, wrap};
 use crate::errors::{TokenError, to_py};
 use crate::tokens::{Token as PyToken, Tokenizer, customised};
 
@@ -56,6 +57,7 @@ pub fn attach(dialect: &mut Dialect, object: Option<&Bound<'_, PyAny>>) -> PyRes
         };
         if let Ok(target) = &target {
             set_flags(dialect, target)?;
+            set_generator_flags(dialect, target)?;
         }
         let found = target.and_then(|target| target.getattr(intern!(py, "_overrides")));
         match found {
@@ -95,6 +97,80 @@ fn set_flags(dialect: &mut Dialect, target: &Bound<'_, PyAny>) -> PyResult<()> {
         }
     }
     Ok(())
+}
+
+/// The attributes that user code set on the dialect's `Generator` class or its bases.
+fn set_generator_flags(dialect: &mut Dialect, target: &Bound<'_, PyAny>) -> PyResult<()> {
+    let py = target.py();
+    let dialects = crate::api::dialects(py)?;
+    let found = dialects
+        .getattr(intern!(py, "_generator_flags"))?
+        .call1((target,))?;
+    let found = found.cast::<PyDict>()?.iter().map(|(name, value)| {
+        let name: String = name.extract()?;
+        let value = flag_value(&name, &value)?;
+        Ok((name, value))
+    });
+    let found = found.collect::<PyResult<Vec<_>>>()?;
+    dialect
+        .set_generator_flags(found)
+        .map_err(|error| to_py(py, &error))
+}
+
+fn flag_value(name: &str, value: &Bound<'_, PyAny>) -> PyResult<FlagValue> {
+    let refused = || {
+        let message = format!("not ported: a generator's own {name}");
+        PyNotImplementedError::new_err(message)
+    };
+    Ok(if value.is_none() {
+        FlagValue::None
+    } else if let Ok(value) = value.cast::<PyBool>() {
+        FlagValue::Bool(value.is_true())
+    } else if let Ok(value) = value.cast::<PyString>() {
+        FlagValue::Str(value.to_cow()?.into_owned())
+    } else if value.cast::<PyTuple>().is_ok() || value.cast::<PyList>().is_ok() {
+        FlagValue::Strs(value.extract().map_err(|_| refused())?)
+    } else if let Ok(value) = value.cast::<PyDict>() {
+        let entries = value.iter().map(|(key, text)| {
+            let dtype = dtype_of(&key).ok_or_else(refused)?;
+            Ok((dtype, text.extract().map_err(|_| refused())?))
+        });
+        FlagValue::DTypes(entries.collect::<PyResult<_>>()?)
+    } else {
+        return Err(refused());
+    })
+}
+
+/// A [`FlagValue`] as `_value` of `dialects.py` reads it.
+fn flag_object<'py>(
+    py: Python<'py>,
+    value: FlagValue,
+) -> PyResult<(&'static str, Bound<'py, PyAny>)> {
+    Ok(match value {
+        FlagValue::None => ("none", py.None().into_bound(py)),
+        FlagValue::Bool(value) => ("bool", value.into_pyobject(py)?.to_owned().into_any()),
+        FlagValue::Str(value) => ("str", value.into_pyobject(py)?.into_any()),
+        FlagValue::Strs(value) => ("tuple", PyTuple::new(py, value)?.into_any()),
+        FlagValue::DTypes(value) => {
+            let found = PyDict::new(py);
+            for (dtype, text) in value {
+                found.set_item(format!("{dtype:?}"), text)?;
+            }
+            ("dtypes", found.into_any())
+        }
+    })
+}
+
+/// `getattr(cls.Generator, name)` for the attributes a subclass may set; `None` for any other.
+#[pyfunction]
+fn _generator_flag<'py>(
+    py: Python<'py>,
+    dialect: &str,
+    name: &str,
+) -> PyResult<Option<(&'static str, Bound<'py, PyAny>)>> {
+    let dialect = Dialect::get_or_raise(dialect).map_err(|error| to_py(py, &error))?;
+    let found = dialect.generator_flag(name);
+    found.map(|value| flag_object(py, value)).transpose()
 }
 
 /// A scalar class attribute; `None` for any other value.
@@ -213,7 +289,8 @@ fn _class_attribute<'py>(
 }
 
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
-    module.add_function(wrap_pyfunction!(_class_attribute, module)?)
+    module.add_function(wrap_pyfunction!(_class_attribute, module)?)?;
+    module.add_function(wrap_pyfunction!(_generator_flag, module)?)
 }
 
 /// The steps from the top of a node's tree down to it, as `(arg_key, index)`, and that top.
@@ -637,6 +714,28 @@ impl PyGenerator {
         };
         self.running()?
             .join_expressions(&items, args)
+            .map_err(|error| to_py(py, &error))
+    }
+
+    /// `self.<NAME>` of a class attribute that the class itself does not set.
+    fn _flag<'py>(
+        &mut self,
+        py: Python<'py>,
+        name: &str,
+    ) -> PyResult<Option<(&'static str, Bound<'py, PyAny>)>> {
+        let found = self.running()?.dialect.generator_flag(name);
+        found.map(|value| flag_object(py, value)).transpose()
+    }
+
+    /// `self.<NAME> = value`, for the rest of the generation.
+    fn _set_flag(&mut self, py: Python<'_>, name: &str, value: &Bound<'_, PyAny>) -> PyResult<()> {
+        let value = flag_value(name, value)?;
+        // `__init__` of a user's generator may set one before it runs
+        let Some(generator) = self.0.as_mut() else {
+            return Ok(());
+        };
+        generator
+            .set_class_attribute(name, value)
             .map_err(|error| to_py(py, &error))
     }
 

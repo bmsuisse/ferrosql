@@ -2,10 +2,13 @@
 
 import enum
 import pickle
+import subprocess
+import sys
 
 import pytest
 
 from ferrosql import exp, parse_one, select
+from ferrosql.dialects import DuckDB, Postgres
 
 
 class Items(list):
@@ -106,3 +109,93 @@ def test_null_ordering_of_a_window_built_with_tuples():
     assert parse_one("SELECT SUM(l) OVER (ORDER BY l) FROM t").sql("mysql") == (
         "SELECT SUM(l) OVER (ORDER BY l) FROM t"
     )
+
+
+def test_generator_class_attributes_are_applied():
+    class Fetch(Postgres):
+        class Generator(Postgres.Generator):
+            LIMIT_FETCH = "FETCH"
+            TYPE_MAPPING = {**Postgres.Generator.TYPE_MAPPING, exp.DataType.Type.TEXT: "MYTEXT"}
+
+    class Below(Fetch):
+        class Generator(Fetch.Generator):
+            JOIN_HINTS = False
+
+    for dialect in (Fetch, Below):
+        sql = parse_one("select cast(a as text) from t limit 1").sql(dialect)
+        assert sql == "SELECT CAST(a AS MYTEXT) FROM t FETCH FIRST 1 ROWS ONLY"
+    assert Below.Generator.LIMIT_FETCH == "FETCH"
+    assert parse_one("select cast(a as text)").sql("postgres") == "SELECT CAST(a AS TEXT)"
+
+
+def test_a_built_in_generator_changed_in_place():
+    # In a process of its own: the change holds for good, as with sqlglot
+    code = """
+from ferrosql import exp, parse_one
+from ferrosql.dialects import SQLite, Oracle
+SQLite.Generator.TYPE_MAPPING |= {exp.DataType.Type.BOOLEAN: "BOOLEAN"}
+Oracle.Generator.TYPE_MAPPING[exp.DataType.Type.TEXT] = "LONGTEXT"
+Oracle.Generator.TZ_TO_WITH_TIME_ZONE = True
+assert parse_one("select cast(a as boolean)").sql("sqlite") == "SELECT CAST(a AS BOOLEAN)"
+assert parse_one("select cast(a as text)").sql("oracle") == "SELECT CAST(a AS LONGTEXT)"
+assert "TIME ZONE" in parse_one("select cast(a as timestamptz)").sql("oracle")
+"""
+    subprocess.run([sys.executable, "-c", code], check=True)
+
+
+def test_an_attribute_set_inside_a_method():
+    class Braces(Postgres):
+        class Generator(Postgres.Generator):
+            def datatype_sql(self, expression):
+                before = self.STRUCT_DELIMITER
+                self.STRUCT_DELIMITER = ("{", "}")
+                sql = super().datatype_sql(expression)
+                self.STRUCT_DELIMITER = before
+                return sql + (str(before) if expression.is_type("struct") else "")
+
+    sql = exp.Cast(this=exp.column("a"), to=exp.DataType.build("struct<x int>", dialect="duckdb")).sql(Braces)
+    assert sql == "CAST(a AS STRUCT{x INT}('<', '>'))"
+
+
+@pytest.mark.parametrize(
+    "holder, name, value",
+    [
+        ("Parser", "MODIFIERS_ATTACHED_TO_SET_OP", False),
+        ("Parser", "NO_PAREN_FUNCTIONS", {}),
+        ("Parser", "_parse_select", lambda self: None),
+        ("Generator", "TOKEN_MAPPING", {}),
+        ("Generator", "RESERVED_KEYWORDS", {"a"}),
+        ("Generator", "query_modifiers", lambda self, expression: ""),
+        ("Generator", "_replace_line_breaks", lambda self, sql: sql),
+    ],
+)
+def test_an_override_the_core_would_ignore_is_refused(holder, name, value):
+    base = getattr(DuckDB, holder)
+    with pytest.raises(NotImplementedError, match=name):
+        type(holder, (base,), {name: value})
+    mixin = type("Mixin", (), {name: value})
+    with pytest.raises(NotImplementedError, match=name):
+        type(holder, (mixin, base), {})
+    with pytest.raises(NotImplementedError, match=name):
+        setattr(base, name, value)
+
+
+def test_own_names_of_a_parser_or_generator_are_kept():
+    class Own(DuckDB):
+        class Parser(DuckDB.Parser):
+            MY_FUNCTIONS = ("x",)
+            FUNCTIONS = {**DuckDB.Parser.FUNCTIONS, "DOUBLE_IT": lambda args: exp.Add(this=args[0], expression=args[0].copy())}
+
+            def _build_mine(self):
+                return None
+
+        class Generator(DuckDB.Generator):
+            MY_PREFIX = "x"
+
+            def my_helper(self):
+                return self.MY_PREFIX
+
+            def column_sql(self, expression):
+                return self.my_helper() + super().column_sql(expression)
+
+    assert parse_one("select double_it(a)", read=Own).sql(Own) == "SELECT xa + xa"

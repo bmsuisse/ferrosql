@@ -276,9 +276,13 @@ impl Generator {
                 end => Cow::Owned(end.repeat(2)),
             },
         };
+        let flags = match dialect.data.generator == class {
+            true => dialect.generator_flags(),
+            false => class.flags(),
+        };
         Ok(Self {
             hooks: table.hooks,
-            flags: class.flags(),
+            flags,
             table,
             user: dialect.user.clone(),
             dialect,

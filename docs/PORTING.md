@@ -107,6 +107,11 @@ methods and `Generator.TRANSFORMS`. The Rust `Dialect` holds them as `Rc<dyn ove
 `Parser` and `Generator` ask it before their own tables. A Python exception reaches the caller
 unchanged.
 
+What a user's `Parser` or `Generator` class overrides and the core would not see raises `NotImplementedError` when the
+class is made (`sqlglot_names.py`, from `tools/gen_overrides.py`, lists sqlglot's names). Of the `Generator`'s class
+attributes, the flags, strings, `STRUCT_DELIMITER` and `TYPE_MAPPING` are honoured (`Dialect::set_generator_flags`;
+`UNREAD_FLAGS` in `tools/gen_dialects.py` lists those the Rust generator does not read).
+
 ## Edit and check
 
 ```sh

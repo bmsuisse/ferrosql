@@ -563,6 +563,8 @@ fn install_dialects(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     ] {
         module.add(name, parent.getattr(name)?)?;
     }
+    let names = CString::new(include_str!("sqlglot_names.py"))?;
+    py.run(&names, Some(&module.dict()), None)?;
     let code = CString::new(include_str!("dialects.py"))?;
     module.add("_BaseTokenizer", parent.getattr("Tokenizer")?)?;
     py.run(&code, Some(&module.dict()), None)?;

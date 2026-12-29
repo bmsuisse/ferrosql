@@ -5,6 +5,8 @@
 - **As a drop-in for sqlglot:**
   - Tuples, subclasses of `list`, `str` and `int`, `str` enums, sets, `dict.values()` and generators given to a
     node or `set` were dropped or refused. They are now taken as sqlglot takes them.
+  - A custom `Generator`'s flags, strings, `STRUCT_DELIMITER` and `TYPE_MAPPING` are applied. Any other override of
+    a `Parser` or `Generator` which was silently ignored now raises `NotImplementedError` when the class is made.
 
 ## 0.6.1
 
