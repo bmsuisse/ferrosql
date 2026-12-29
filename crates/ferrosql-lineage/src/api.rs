@@ -105,6 +105,8 @@ struct SearchQuery {
     q: String,
     #[serde(default = "default_search_limit")]
     limit: usize,
+    #[serde(default)]
+    offset: usize,
 }
 
 fn default_search_limit() -> usize {
@@ -358,7 +360,7 @@ async fn trace(State(state): State<Arc<RouterState>>, Query(q): Query<TraceQuery
 async fn search(State(state): State<Arc<RouterState>>, Query(q): Query<SearchQuery>) -> Response {
     let cache = state.current_cache();
     let limit = q.limit.clamp(1, MAX_SEARCH_LIMIT);
-    let res = tokio::task::spawn_blocking(move || cache.graph.search(&q.q, limit)).await;
+    let res = tokio::task::spawn_blocking(move || cache.graph.search(&q.q, q.offset, limit)).await;
     match res {
         Ok(found) => Json(found).into_response(),
         Err(err) => internal_error(err),

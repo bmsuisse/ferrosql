@@ -51,7 +51,45 @@ pub struct SearchResponse {
     pub tables: Vec<SearchTableHit>,
     pub columns: Vec<SearchColumnHit>,
     pub sql: Vec<SearchSqlHit>,
+    /// All matches, of which the lists may hold only a page.
+    pub total_tables: usize,
+    pub total_columns: usize,
+    pub total_sql: usize,
+    pub offset: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_offset: Option<usize>,
     pub truncated: bool,
+}
+
+/// Keeps the `limit` entries from `offset` on.
+pub(crate) fn page<T>(list: &mut Vec<T>, offset: usize, limit: usize) {
+    list.drain(..offset.min(list.len()));
+    list.truncate(limit);
+}
+
+/// Where the next page starts, if a list does not reach its total: `(entries, total)` of each.
+pub(crate) fn next_offset(offset: usize, lists: &[(usize, usize)]) -> Option<usize> {
+    lists
+        .iter()
+        .map(|&(len, total)| (offset.saturating_add(len), total))
+        .filter(|(end, total)| end < total)
+        .map(|(end, _)| end)
+        .min()
+}
+
+impl SearchResponse {
+    /// Sets `next_offset` and `truncated` after matches were left out.
+    pub(crate) fn mark_page(&mut self) {
+        self.next_offset = next_offset(
+            self.offset,
+            &[
+                (self.tables.len(), self.total_tables),
+                (self.columns.len(), self.total_columns),
+                (self.sql.len(), self.total_sql),
+            ],
+        );
+        self.truncated = self.next_offset.is_some() || self.offset > 0;
+    }
 }
 
 #[derive(Clone, Serialize)]
@@ -81,6 +119,8 @@ pub struct ImpactResponse {
     /// All affected tables and columns, of which the lists may hold only a page.
     pub total_tables: usize,
     pub total_columns: usize,
+    pub total_used_by: usize,
+    pub total_used_by_unknown: usize,
     pub offset: usize,
     /// Where the next page starts, if the lists do not reach the totals.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -96,37 +136,29 @@ pub struct ImpactResponse {
 pub const MAX_IMPACT_ENTRIES: usize = 500;
 
 impl ImpactResponse {
-    /// Keeps `limit` (1 to [`MAX_IMPACT_ENTRIES`]) tables and columns from `offset` on.
+    /// Keeps `limit` (1 to [`MAX_IMPACT_ENTRIES`]) entries of each list from `offset` on.
     pub fn page(&mut self, offset: usize, limit: usize) {
         let limit = limit.clamp(1, MAX_IMPACT_ENTRIES);
         self.offset = offset;
-        self.affected_tables = std::mem::take(&mut self.affected_tables)
-            .into_iter()
-            .skip(offset)
-            .take(limit)
-            .collect();
-        self.affected_columns = std::mem::take(&mut self.affected_columns)
-            .into_iter()
-            .skip(offset)
-            .take(limit)
-            .collect();
+        page(&mut self.affected_tables, offset, limit);
+        page(&mut self.affected_columns, offset, limit);
+        page(&mut self.used_by, offset, limit);
+        page(&mut self.used_by_unknown, offset, limit);
         self.mark_page();
     }
 
     /// Sets `next_offset` and `truncated` after entries were left out.
     pub(crate) fn mark_page(&mut self) {
-        let offset = self.offset;
-        let next = [
-            (self.affected_tables.len(), self.total_tables),
-            (self.affected_columns.len(), self.total_columns),
-        ]
-        .into_iter()
-        .map(|(len, total)| (offset.saturating_add(len), total))
-        .filter(|(end, total)| end < total)
-        .map(|(end, _)| end)
-        .min();
-        self.next_offset = next;
-        self.truncated |= next.is_some() || offset > 0;
+        self.next_offset = next_offset(
+            self.offset,
+            &[
+                (self.affected_tables.len(), self.total_tables),
+                (self.affected_columns.len(), self.total_columns),
+                (self.used_by.len(), self.total_used_by),
+                (self.used_by_unknown.len(), self.total_used_by_unknown),
+            ],
+        );
+        self.truncated |= self.next_offset.is_some() || self.offset > 0;
     }
 }
 
@@ -173,6 +205,26 @@ pub struct CodebaseSummary {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub ambiguous_names: Vec<AmbiguousName>,
     pub coverage: Coverage,
+    /// Into `error_tables` and `ambiguous_names`.
+    pub offset: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_offset: Option<usize>,
+}
+
+impl CodebaseSummary {
+    /// Keeps a page of `error_tables` and `ambiguous_names` from `offset` on.
+    pub fn page(&mut self, offset: usize) {
+        self.offset = offset;
+        page(&mut self.error_tables, offset, MAX_ERROR_TABLES);
+        page(&mut self.ambiguous_names, offset, MAX_ERROR_TABLES);
+        self.next_offset = next_offset(
+            offset,
+            &[
+                (self.error_tables.len(), self.errors),
+                (self.ambiguous_names.len(), self.coverage.ambiguous_names),
+            ],
+        );
+    }
 }
 
 pub(crate) fn load_sql_cache(graph: &LineageGraph) -> Vec<CachedSqlFile> {
@@ -234,32 +286,62 @@ fn contains_ci(haystack: &str, needle_lower: &str) -> bool {
     }
 }
 
-pub(crate) fn search(graph: &LineageGraph, query: &str, limit: usize) -> SearchResponse {
+fn sql_hit(entry: &CachedSqlFile, line: usize, text: &str) -> SearchSqlHit {
+    SearchSqlHit {
+        table: entry.table.clone(),
+        file: entry.file.clone(),
+        line,
+        snippet: truncate_utf8(text.trim(), MAX_SNIPPET_BYTES).0.to_owned(),
+    }
+}
+
+/// Counts one match, and builds it only if it is on the page.
+fn keep<T>(
+    list: &mut Vec<T>,
+    total: &mut usize,
+    (offset, limit): (usize, usize),
+    hit: impl FnOnce() -> T,
+) {
+    if *total >= offset && list.len() < limit {
+        list.push(hit());
+    }
+    *total += 1;
+}
+
+pub(crate) fn search(
+    graph: &LineageGraph,
+    query: &str,
+    offset: usize,
+    limit: usize,
+) -> SearchResponse {
     let trimmed = query.trim();
-    if trimmed.is_empty() || limit == 0 {
-        return SearchResponse {
-            query: trimmed.to_owned(),
-            tables: Vec::new(),
-            columns: Vec::new(),
-            sql: Vec::new(),
-            truncated: false,
-        };
+    let mut found = SearchResponse {
+        query: trimmed.to_owned(),
+        tables: Vec::new(),
+        columns: Vec::new(),
+        sql: Vec::new(),
+        total_tables: 0,
+        total_columns: 0,
+        total_sql: 0,
+        offset,
+        next_offset: None,
+        truncated: false,
+    };
+    if trimmed.is_empty() {
+        return found;
     }
     let needle = trimmed.to_lowercase();
     let needle_ascii = needle.is_ascii();
     let has_newline = needle.contains('\n');
-    let per_bucket = limit;
-    let mut tables = Vec::new();
-    let mut columns = Vec::new();
-    let mut sql = Vec::new();
-    let mut truncated = false;
+    // a page of nothing would never move on
+    let page = (offset, limit.max(1));
 
     for info in graph.tables().values() {
         let id_match = contains_ci(&info.id, &needle);
         let layer_match = !id_match && contains_ci(&info.layer, &needle);
         if id_match || layer_match {
-            if tables.len() < per_bucket {
-                tables.push(SearchTableHit {
+            keep(&mut found.tables, &mut found.total_tables, page, || {
+                SearchTableHit {
                     id: info.id.clone(),
                     layer: info.layer.clone(),
                     columns: info.columns.len(),
@@ -269,34 +351,25 @@ pub(crate) fn search(graph: &LineageGraph, query: &str, limit: usize) -> SearchR
                         .filter(|c| !c.unresolved.is_empty())
                         .count(),
                     error: info.error.clone(),
-                });
-            } else {
-                truncated = true;
-            }
-        }
-        if columns.len() < per_bucket {
-            for col in &info.columns {
-                if contains_ci(&col.name, &needle) {
-                    if columns.len() < per_bucket {
-                        columns.push(SearchColumnHit {
-                            table: info.id.clone(),
-                            column: col.name.clone(),
-                            layer: info.layer.clone(),
-                        });
-                    } else {
-                        truncated = true;
-                        break;
-                    }
                 }
+            });
+        }
+        for col in &info.columns {
+            if contains_ci(&col.name, &needle) {
+                keep(&mut found.columns, &mut found.total_columns, page, || {
+                    SearchColumnHit {
+                        table: info.id.clone(),
+                        column: col.name.clone(),
+                        layer: info.layer.clone(),
+                    }
+                });
             }
-        } else {
-            truncated = true;
         }
     }
 
     if !has_newline {
         let cached = graph.sql_cache();
-        'outer: for entry in cached {
+        for entry in cached {
             if needle_ascii && let Some(lower) = entry.ascii_lower.as_deref() {
                 let mut search_from = 0usize;
                 let mut line_no = 1usize;
@@ -315,19 +388,9 @@ pub(crate) fn search(graph: &LineageGraph, query: &str, limit: usize) -> SearchR
                         .map_or(bytes.len(), |p| match_pos + p);
                     let raw_line = &entry.text[line_start..line_end];
                     let raw_line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
-                    if sql.len() < per_bucket {
-                        let trimmed_line = raw_line.trim();
-                        let snippet = truncate_utf8(trimmed_line, MAX_SNIPPET_BYTES).0;
-                        sql.push(SearchSqlHit {
-                            table: entry.table.clone(),
-                            file: entry.file.clone(),
-                            line: line_no,
-                            snippet: snippet.to_owned(),
-                        });
-                    } else {
-                        truncated = true;
-                        break 'outer;
-                    }
+                    keep(&mut found.sql, &mut found.total_sql, page, || {
+                        sql_hit(entry, line_no, raw_line)
+                    });
                     if line_end >= bytes.len() {
                         break;
                     }
@@ -338,32 +401,17 @@ pub(crate) fn search(graph: &LineageGraph, query: &str, limit: usize) -> SearchR
             } else {
                 for (idx, line) in entry.text.lines().enumerate() {
                     if contains_ci(line, &needle) {
-                        if sql.len() < per_bucket {
-                            let trimmed_line = line.trim();
-                            let snippet = truncate_utf8(trimmed_line, MAX_SNIPPET_BYTES).0;
-                            sql.push(SearchSqlHit {
-                                table: entry.table.clone(),
-                                file: entry.file.clone(),
-                                line: idx + 1,
-                                snippet: snippet.to_owned(),
-                            });
-                        } else {
-                            truncated = true;
-                            break 'outer;
-                        }
+                        keep(&mut found.sql, &mut found.total_sql, page, || {
+                            sql_hit(entry, idx + 1, line)
+                        });
                     }
                 }
             }
         }
     }
 
-    SearchResponse {
-        query: trimmed.to_owned(),
-        tables,
-        columns,
-        sql,
-        truncated,
-    }
+    found.mark_page();
+    found
 }
 
 pub(crate) fn impact(
@@ -449,10 +497,7 @@ pub(crate) fn impact(
                 .then_with(|| a.column.cmp(&b.column))
         });
 
-        let (ub, ub_unk, cut) = usage::used_by(graph, &info.id, &col);
-        used_by = ub;
-        used_by_unknown = ub_unk;
-        truncated |= cut;
+        (used_by, used_by_unknown) = usage::all_used_by(graph, &info.id, &col);
     }
 
     let mut listed: HashSet<(String, String)> = used_by_unknown
@@ -479,6 +524,8 @@ pub(crate) fn impact(
         column: col_name_out,
         total_tables: affected_tables.len(),
         total_columns: affected_columns.len(),
+        total_used_by: used_by.len(),
+        total_used_by_unknown: used_by_unknown.len(),
         offset: 0,
         next_offset: None,
         affected_tables,
@@ -529,14 +576,12 @@ pub(crate) fn codebase_summary(graph: &LineageGraph) -> CodebaseSummary {
             continue;
         };
         errors += 1;
-        if error_tables.len() < MAX_ERROR_TABLES {
-            let err = info.error.as_deref().unwrap_or(why);
-            error_tables.push(ErrorTable {
-                id: info.id.clone(),
-                layer: info.layer.clone(),
-                error: truncate_utf8(err, MAX_SNIPPET_BYTES).0.to_owned(),
-            });
-        }
+        let err = info.error.as_deref().unwrap_or(why);
+        error_tables.push(ErrorTable {
+            id: info.id.clone(),
+            layer: info.layer.clone(),
+            error: truncate_utf8(err, MAX_SNIPPET_BYTES).0.to_owned(),
+        });
     }
 
     let mut top_upstream: Vec<HubTable> = in_deg
@@ -588,13 +633,14 @@ pub(crate) fn codebase_summary(graph: &LineageGraph) -> CodebaseSummary {
         ambiguous_names: graph
             .ambiguous()
             .iter()
-            .take(MAX_ERROR_TABLES)
             .map(|(name, tables)| AmbiguousName {
                 name: name.clone(),
                 tables: tables.clone(),
             })
             .collect(),
         coverage: graph.coverage(),
+        offset: 0,
+        next_offset: None,
     }
 }
 
