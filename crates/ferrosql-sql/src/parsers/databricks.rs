@@ -2,6 +2,7 @@ use super::hive::{formatted_time, parse_distinct_arg_function};
 use super::{ColumnOperatorFn, FunctionFn, Key, ParseFn, ParserPort, Table};
 use crate::ast::{Kind, NodeId};
 use crate::dialects::helpers;
+use crate::errors::SqlglotError;
 use crate::expressions::Name;
 use crate::parser::{Parser, ParserHooks, Res};
 use crate::tokens::TokenType;
@@ -18,6 +19,133 @@ pub const PORT: ParserPort = ParserPort {
 fn hooks(hooks: &mut ParserHooks) {
     hooks.ddl.parse_primary_key_part = parse_primary_key_part;
     hooks.ddl.parse_cluster_property = parse_cluster_property;
+    hooks.ddl.parse_property = parse_property;
+    hooks.ddl.parse_with_property = parse_with_property;
+    hooks.ddl.parse_constraint = parse_constraint;
+    hooks.ddl.parse_create = parse_create;
+}
+
+/// Clauses of materialized views, streaming tables and row filters, which sqlglot leaves a
+/// `Command`: each is kept as its text, so that the statement around it still parses.
+fn parse_property(p: &mut Parser) -> Res<Vec<NodeId>> {
+    // The same as `AS query`, by the Databricks reference
+    if p.match_text_seq(&["FLOW", "INSERT", "BY", "NAME"]) {
+        return Ok(Vec::new());
+    }
+    let index = p.index;
+    // The base parser may already be past the `DEFAULT` of `DEFAULT COLLATION`
+    let start = match p.index > 0 && p.prev().token_type == TokenType::DEFAULT {
+        true => p.prev().clone(),
+        false => p.curr().clone(),
+    };
+    if !parse_clause(p)? {
+        p.retreat(index);
+        return super::spark2::parse_property(p);
+    }
+    let text = p.find_sql(&start, p.prev());
+    Ok(vec![p.ast.var(Name::Str(&text))?])
+}
+
+fn parse_clause(p: &mut Parser) -> Result<bool, SqlglotError> {
+    Ok(if p.match_text_seq(&["SCHEDULE"]) {
+        p.match_text_seq(&["REFRESH"]);
+        if p.match_text_seq(&["EVERY"]) {
+            p.parse_primary()?.is_some() && p.parse_var(true, None, false)?.is_some()
+        } else if p.match_text_seq(&["CRON"]) {
+            p.parse_string()?.is_some()
+                && (!p.match_text_seq(&["AT", "TIME", "ZONE"]) || p.parse_string()?.is_some())
+        } else {
+            false
+        }
+    } else if p.match_text_seq(&["TRIGGER", "ON", "UPDATE"]) {
+        !p.match_text_seq(&["AT", "MOST", "EVERY"]) || p.parse_disjunction()?.is_some()
+    } else if p.match_text_seq(&["REFRESH", "POLICY"]) {
+        let policy = p.parse_var(true, None, false)?.is_some();
+        p.match_text_seq(&["STRICT"]);
+        policy
+    } else if p.match_text_seq(&["DEFAULT", "COLLATION"]) || p.match_text_seq(&["COLLATION"]) {
+        p.parse_var(true, None, false)?.is_some()
+    } else {
+        false
+    })
+}
+
+/// `WITH ROW FILTER f ON (..)`, kept as its text too. `WITH` is already read.
+fn parse_with_property(p: &mut Parser) -> Res<Vec<NodeId>> {
+    let index = p.index;
+    let start = p.prev().clone();
+    if p.match_text_seq(&["ROW", "FILTER"])
+        && p.parse_table_parts_default()?.is_some()
+        && p.match_(TokenType::ON)
+    {
+        p.parse_wrapped_csv(false, |p| p.parse_disjunction())?;
+        let text = p.find_sql(&start, p.prev());
+        return Ok(vec![p.ast.var(Name::Str(&text))?]);
+    }
+    p.retreat(index);
+    p.parse_with_property_base()
+}
+
+/// `CONSTRAINT c EXPECT (..) ON VIOLATION ..`, an expectation of a pipeline. The base parser
+/// would read `ON` as the start of another constraint.
+fn parse_constraint(p: &mut Parser) -> Res {
+    let index = p.index;
+    if p.match_(TokenType::CONSTRAINT)
+        && let Some(name) = p.parse_id_var_default()?
+        && p.peek_text_seq(&["EXPECT", "("])
+        && let Some(expect) = p.parse_function(false, true, false)?
+    {
+        let mut expressions = vec![expect];
+        let start = p.curr().clone();
+        if p.match_text_seq(&["ON", "VIOLATION", "DROP", "ROW"])
+            || p.match_text_seq(&["ON", "VIOLATION", "FAIL", "UPDATE"])
+        {
+            let text = p.find_sql(&start, p.prev());
+            expressions.push(p.ast.var(Name::Str(&text))?);
+        }
+        return node!(p, Kind::Constraint, this = name, expressions).map(Some);
+    }
+    p.retreat(index);
+    p.parse_constraint_base()
+}
+
+/// `CREATE FLOW f AS INSERT INTO t BY NAME query`, so that both tables are seen.
+fn parse_create(p: &mut Parser) -> Res {
+    let index = p.index;
+    if p.match_text_seq(&["FLOW"])
+        && let Some(flow) = parse_flow(p)?
+    {
+        return Ok(Some(flow));
+    }
+    p.retreat(index);
+    p.parse_create_base()
+}
+
+fn parse_flow(p: &mut Parser) -> Res {
+    let this = p.parse_table_parts_default()?;
+    let mut properties = None;
+    if p.match_(TokenType::COMMENT)
+        && let Some(comment) = p.parse_string()?
+    {
+        let comment = node!(p, Kind::SchemaCommentProperty, this = comment)?;
+        properties = Some(node!(p, Kind::Properties, expressions = vec![comment])?);
+    }
+    if this.is_none() || !p.match_(TokenType::ALIAS) || !p.peek_text_seq(&["INSERT", "INTO"]) {
+        return Ok(None);
+    }
+    p.advance();
+    let Some(insert) = p.parse_insert()?.filter(|_| !p.has_curr()) else {
+        return Ok(None);
+    };
+    let flow = node!(
+        p,
+        Kind::Create,
+        this,
+        kind = "FLOW",
+        expression = insert,
+        properties
+    )?;
+    Ok(Some(flow))
 }
 
 // py: parsers/databricks.py::DatabricksParser.STATEMENT_PARSERS

@@ -142,6 +142,15 @@ impl Generator {
                         .map(|this| format!("{this} IGNORE NULLS")),
                 );
             }
+            (name, Kind::Constraint | Kind::Create)
+                if name != "databricks" && self.is_pipeline_only(id) =>
+            {
+                if let Err(error) =
+                    self.unsupported("Expectations and flows of a Databricks pipeline")
+                {
+                    return Some(Err(error));
+                }
+            }
             _ => {}
         }
         if matches!(self.dialect.data.name, "duckdb" | "postgres") {
@@ -176,6 +185,18 @@ impl Generator {
             _ => return None,
         };
         written.transpose()
+    }
+
+    fn is_pipeline_only(&self, id: NodeId) -> bool {
+        match self.ast[id].kind {
+            Kind::Create => self.ast.text(id, "kind") == "FLOW",
+            _ => self.ast.expressions(id).iter().any(|item| {
+                item.as_node().is_some_and(|item| {
+                    self.ast.is(item, Kind::Anonymous)
+                        && self.ast.name(item).eq_ignore_ascii_case("EXPECT")
+                })
+            }),
+        }
     }
 
     fn skips_nulls_in_window(&self, id: NodeId) -> bool {
@@ -632,6 +653,13 @@ impl Generator {
     /// Where DuckDB keeps a clause that is dropped when it comes from another dialect.
     pub(super) fn fixed_location(&self, id: NodeId) -> Option<PropertiesLocation> {
         let node = &self.ast[id];
+        // A Databricks clause kept as its text, which no other dialect has
+        if node.kind == Kind::Var {
+            return Some(match self.dialect.data.name {
+                "databricks" => PropertiesLocation::PostSchema,
+                _ => PropertiesLocation::Unsupported,
+            });
+        }
         // Fabric Warehouse clusters inside `WITH (..)`
         if matches!(self.dialect.data.name, "tsql" | "fabric") && node.kind == Kind::ClusterProperty
         {

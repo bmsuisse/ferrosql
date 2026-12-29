@@ -462,7 +462,10 @@ impl Generator {
             true => String::new(),
             false => format!("{} ", self.ast.text(id, "kind")),
         };
-        let options = self.refresh_options(id)?;
+        let options = match self.dialect.data.name {
+            "databricks" => self.prefixed_key(id, " ", "mode")?,
+            _ => self.refresh_options(id)?,
+        };
         Ok(format!("REFRESH {kind}{this}{options}"))
     }
 

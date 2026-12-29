@@ -307,8 +307,8 @@ first table only.
 Statements which sqlglot changes without a word, kept by ferrosql:
 
 - A statement of the engine without a parser stays a `Command` instead of a column with an alias:
-  DuckDB `CHECKPOINT db`, `UPDATE EXTENSIONS`, `EXPORT DATABASE`; PostgreSQL `REPACK`, `CLUSTER`, `CLOSE`;
-  Databricks `FSCK`, `REPAIR`, `RESTORE`, `REORG`, `LIST`, `UNDROP`. So does `REFRESH .. SYNC | ASYNC | FULL`.
+  DuckDB `CHECKPOINT db`, `UPDATE EXTENSIONS`, `EXPORT DATABASE`; PostgreSQL `REPACK`, `CLUSTER`, `CLOSE`; Databricks `APPLY CHANGES`,
+  `FSCK`, `REPAIR`, `RESTORE`, `REORG`, `LIST`, `UNDROP`.
 - Databricks: `ALTER TABLE .. SET EXTERNAL`, `TABLESAMPLE SYSTEM`, `BEGIN TRANSACTION` (a bare `BEGIN` opens a
   compound statement), `t@v1` and `t@<timestamp>` as `VERSION` / `TIMESTAMP AS OF`, a quoted argument name
   such as `` `databricks.connection` ``.
@@ -321,3 +321,9 @@ Statements which sqlglot changes without a word, kept by ferrosql:
 - Databricks `INSERT .. REPLACE ON <condition>` (also `(query) [AS] alias`) and `INSERT WITH SCHEMA EVOLUTION`
   (<https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-syntax-dml-insert-into>). To DuckDB and
   PostgreSQL, `REPLACE ON | USING | WHERE` and `INSERT OVERWRITE` are reported as unsupported.
+- Databricks materialized views, streaming tables and tables with `SCHEDULE`, `TRIGGER ON UPDATE`,
+  `REFRESH POLICY`, `DEFAULT COLLATION`, `WITH ROW FILTER` or `EXPECT .. ON VIOLATION`, and
+  `CREATE FLOW .. AS INSERT INTO`, parse, so their tables are seen; these clauses are kept as their text and are
+  reported as unsupported elsewhere. `FLOW INSERT BY NAME query` is written as `AS query`, which it equals.
+  `REFRESH .. FULL | SYNC | ASYNC` keeps the word. Other flows (`AUTO CDC`, `ONCE`) stay a `Command`
+  (<https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-syntax-ddl-create-materialized-view>).

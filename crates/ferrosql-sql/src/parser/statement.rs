@@ -210,6 +210,7 @@ impl Parser {
             }
             "duckdb" => &["ABORT", "CHECKPOINT", "DEALLOCATE", "EXPORT", "IMPORT"],
             "databricks" => &[
+                "APPLY",
                 "CLOSE",
                 "DEALLOCATE",
                 "FSCK",

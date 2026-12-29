@@ -4,6 +4,7 @@ import duckdb
 import pytest
 
 import ferrosql
+from ferrosql import exp
 from ferrosql.errors import ErrorLevel, SqlglotError
 
 
@@ -236,3 +237,59 @@ def test_insert_alias_without_as() -> None:
 def test_duckdb_warns_of_replacing_inserts(sql: str) -> None:
     with pytest.raises(SqlglotError):
         ferrosql.transpile(sql, read="databricks", write="duckdb", unsupported_level=ErrorLevel.RAISE)
+
+
+@pytest.mark.parametrize(
+    ("sql", "tables"),
+    [
+        ("CREATE MATERIALIZED VIEW m SCHEDULE EVERY 1 DAY AS SELECT a FROM src", ["m", "src"]),
+        ("CREATE MATERIALIZED VIEW m SCHEDULE REFRESH CRON '0 0 * * * ? *' AT TIME ZONE 'UTC' AS SELECT a FROM src",
+         ["m", "src"]),
+        ("CREATE MATERIALIZED VIEW m TRIGGER ON UPDATE AT MOST EVERY INTERVAL 1 MINUTE AS SELECT a FROM src",
+         ["m", "src"]),
+        ("CREATE MATERIALIZED VIEW m REFRESH POLICY INCREMENTAL STRICT AS SELECT a FROM src", ["m", "src"]),
+        ("CREATE MATERIALIZED VIEW m WITH ROW FILTER f ON (a) AS SELECT a FROM src", ["m", "src"]),
+        ("CREATE OR REFRESH STREAMING TABLE st SCHEDULE EVERY 2 HOURS AS SELECT a FROM STREAM src", ["st", "src"]),
+        ("CREATE FLOW f AS INSERT INTO st BY NAME SELECT a FROM STREAM src", ["f", "st", "src"]),
+        ("CREATE VIEW v DEFAULT COLLATION UTF8_BINARY AS SELECT a FROM src", ["v", "src"]),
+        ("CREATE TABLE t (a INT) WITH ROW FILTER c.s.f ON (a, 'x')", ["t"]),
+        ("CREATE TABLE t WITH ROW FILTER f ON () AS SELECT a FROM src", ["t", "src"]),
+        ("REFRESH MATERIALIZED VIEW m FULL", ["m"]),
+        ("REFRESH STREAMING TABLE st FULL", ["st"]),
+    ],
+)
+def test_pipeline_statements_show_their_tables(sql: str, tables: list) -> None:
+    expression = ferrosql.parse_one(sql, "databricks")
+    assert [table.name for table in expression.find_all(exp.Table)] == tables
+    assert expression.sql("databricks") == sql
+
+
+def test_expectations() -> None:
+    sql = (
+        "CREATE MATERIALIZED VIEW m (a INT, CONSTRAINT c EXPECT (a > 0) ON VIOLATION DROP ROW, "
+        "CONSTRAINT d EXPECT (a < 9) ON VIOLATION FAIL UPDATE) AS SELECT a FROM src"
+    )
+    written = one(sql, "databricks", "databricks")
+    assert written == sql.replace("EXPECT (", "EXPECT(")
+    assert one(written, "databricks", "databricks") == written
+    with pytest.raises(SqlglotError):
+        ferrosql.transpile(sql, read="databricks", write="duckdb", unsupported_level=ErrorLevel.RAISE)
+
+
+def test_flow_insert_is_the_query_of_the_table() -> None:
+    sql = "CREATE STREAMING TABLE st FLOW INSERT BY NAME SELECT a FROM STREAM src"
+    assert one(sql, "databricks", "databricks") == "CREATE STREAMING TABLE st AS SELECT a FROM STREAM src"
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "CREATE FLOW f AS AUTO CDC INTO st FROM STREAM(src) KEYS (id) SEQUENCE BY ts",
+        "CREATE FLOW f AS INSERT INTO ONCE st BY NAME SELECT a FROM src",
+        "CREATE STREAMING TABLE st FLOW INSERT ONCE BY NAME SELECT a FROM src",
+        "APPLY CHANGES INTO st FROM STREAM(src) KEYS (id) SEQUENCE BY ts",
+    ],
+)
+def test_other_flows_stay_commands(sql: str) -> None:
+    assert isinstance(ferrosql.parse_one(sql, "databricks"), exp.Command)
+    assert one(sql, "databricks", "databricks") == sql

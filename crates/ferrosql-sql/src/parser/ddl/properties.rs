@@ -779,7 +779,9 @@ impl Parser {
     pub fn parse_refresh_base(&mut self) -> Res {
         self.reach("_parse_refresh");
         let start = self.prev().clone();
-        let kind = if self.match_text_seq(&["EXTERNAL", "TABLE"]) {
+        let kind = if self.match_text_seq(&["STREAMING", "TABLE"]) {
+            "STREAMING TABLE"
+        } else if self.match_text_seq(&["EXTERNAL", "TABLE"]) {
             "EXTERNAL TABLE"
         } else if self.match_(TokenType::TABLE) {
             "TABLE"
@@ -796,12 +798,28 @@ impl Parser {
             Some(this) => Some(this),
             None => self.parse_table(TableArgs::default())?,
         };
-        // `SYNC`, `ASYNC` or `FULL`, which sqlglot reads as an alias of the view
-        let aliased = this.is_some_and(|this| self.ast.child(this, "alias").is_some());
-        if aliased || self.has_curr() && self.curr_type() != TokenType::SEMICOLON {
+        // `FULL`, `SYNC` or `ASYNC`, which sqlglot reads as an alias of the view
+        let mut mode = None;
+        if let Some(alias) = this.and_then(|this| self.ast.child(this, "alias")) {
+            let word = self.ast.alias_or_name(alias).to_owned();
+            if ["FULL", "SYNC", "ASYNC"]
+                .iter()
+                .any(|mode| word.eq_ignore_ascii_case(mode))
+            {
+                self.ast.pop(alias);
+                mode = Some(self.ast.var(crate::expressions::Name::Str(&word))?);
+            } else {
+                return self.parse_as_command(&start).map(Some);
+            }
+        }
+        if mode.is_none() && self.match_texts(&["FULL", "SYNC", "ASYNC"]) {
+            let word = self.prev().text.clone();
+            mode = Some(self.ast.var(crate::expressions::Name::Str(&word))?);
+        }
+        if self.has_curr() && self.curr_type() != TokenType::SEMICOLON {
             return self.parse_as_command(&start).map(Some);
         }
-        node!(self, Kind::Refresh, this, kind).map(Some)
+        node!(self, Kind::Refresh, this, kind, mode).map(Some)
     }
 
     // py: parser.py::Parser._parse_partition_bound_spec
