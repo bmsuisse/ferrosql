@@ -370,6 +370,11 @@ def test_databricks_nearest_join(join: str) -> None:
     assert sorted(con.execute(one(sql, "databricks", "duckdb")).fetchall()) == want
 
 
+def test_a_condition_before_nearest_is_not_dropped() -> None:
+    sql = "SELECT * FROM q JOIN p ON q.i = p.j EXACT NEAREST 1 BY DISTANCE ABS(q.v - p.w)"
+    assert "q.i = p.j" in one(sql, "databricks", "duckdb")
+
+
 @pytest.mark.parametrize("join", ["EXACT NEAREST BY DISTANCE ABS(q.v - p.w)", "NEAREST BY DISTANCE ABS(q.v - p.w)"])
 def test_duckdb_nearest_join_without_a_count(join: str) -> None:
     out = one(f"SELECT i, j FROM q JOIN p {join}", "duckdb", "databricks")

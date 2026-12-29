@@ -47,8 +47,12 @@ fn parse_join(
         && duckdb::opens_nearest(p)
     {
         duckdb::parse_nearest(p, join)?;
-        // the `ON TRUE` given to a join without a condition
-        p.ast.set(join, "on", Value::None);
+        // the `ON TRUE` given to a join without a condition; a written one stays, to be rejected
+        if let Some(on) = p.ast.child(join, "on")
+            && *p.ast.this(on) == Value::Bool(true)
+        {
+            p.ast.set(join, "on", Value::None);
+        }
     }
     Ok(join)
 }
