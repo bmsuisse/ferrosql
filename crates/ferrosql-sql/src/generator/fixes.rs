@@ -126,6 +126,24 @@ impl Generator {
         {
             return Some(self.zero_based_position_sql(id));
         }
+        match (self.dialect.data.name, self.ast[id].kind) {
+            // `CURRENT_DATE` needs SQL Server 2025, and `GETDATE()` is a datetime
+            ("tsql" | "fabric", Kind::CurrentDate) if self.ast.child(id, "this").is_none() => {
+                return Some(Ok("CAST(GETDATE() AS DATE)".to_owned()));
+            }
+            // Bare `BEGIN` opens a compound statement in Databricks
+            ("databricks", Kind::Transaction) if self.ast.get(id, "modes").items().is_empty() => {
+                return Some(Ok("BEGIN TRANSACTION".to_owned()));
+            }
+            // PostgreSQL 19 has it for window functions
+            ("postgres", Kind::IgnoreNulls) if self.skips_nulls_in_window(id) => {
+                return Some(
+                    self.sql_key(id, "this")
+                        .map(|this| format!("{this} IGNORE NULLS")),
+                );
+            }
+            _ => {}
+        }
         if matches!(self.dialect.data.name, "duckdb" | "postgres") {
             match self.strict_sql(id) {
                 Ok(None) => (),
@@ -158,6 +176,18 @@ impl Generator {
             _ => return None,
         };
         written.transpose()
+    }
+
+    fn skips_nulls_in_window(&self, id: NodeId) -> bool {
+        // Not `FIRST_VALUE` and its kin, where sqlglot's tests expect the warning
+        const FUNCTIONS: &[Kind] = &[Kind::Lag, Kind::Lead];
+        let node = &self.ast[id];
+        node.parent
+            .is_some_and(|parent| self.ast.is(parent, Kind::Window))
+            && self
+                .ast
+                .child(id, "this")
+                .is_some_and(|this| self.ast.is_any(this, FUNCTIONS))
     }
 
     /// What DuckDB and PostgreSQL do not read as sqlglot writes it (docs/fixes.md). `None` goes
@@ -602,6 +632,11 @@ impl Generator {
     /// Where DuckDB keeps a clause that is dropped when it comes from another dialect.
     pub(super) fn fixed_location(&self, id: NodeId) -> Option<PropertiesLocation> {
         let node = &self.ast[id];
+        // Fabric Warehouse clusters inside `WITH (..)`
+        if matches!(self.dialect.data.name, "tsql" | "fabric") && node.kind == Kind::ClusterProperty
+        {
+            return Some(PropertiesLocation::PostWith);
+        }
         if self.dialect.data.name != "duckdb" {
             return None;
         }

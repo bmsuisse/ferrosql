@@ -72,6 +72,11 @@ impl Parser {
         if !self.has_curr() {
             return Ok(None);
         }
+        if self.opens_unparsed_statement() {
+            let start = self.curr().clone();
+            self.advance();
+            return self.parse_as_command(&start).map(Some);
+        }
         let token_type = self.curr_type();
         if let Some((entry, fun)) = self.tables.statement_parsers.get(token_type) {
             let parse = match (entry, fun) {
@@ -177,6 +182,59 @@ impl Parser {
             expression => expression,
         };
         self.parse_query_modifiers(expression)
+    }
+
+    /// A statement of the engine which has no parser here. Read as an expression, its next word
+    /// would be an alias and `CHECKPOINT db` a column (sqlglot does that).
+    fn opens_unparsed_statement(&self) -> bool {
+        if !self.has_next() || self.curr_type() == TokenType::IDENTIFIER {
+            return false;
+        }
+        let words: &[&str] = match self.dialect.data.name {
+            "postgres" => &[
+                "ABORT",
+                "CHECKPOINT",
+                "CLOSE",
+                "CLUSTER",
+                "MOVE",
+                "REASSIGN",
+                "REPACK",
+            ],
+            // `UPDATE EXTENSIONS` is no `UPDATE` of a table
+            "duckdb" if upper_is(&self.curr().text, "UPDATE") => {
+                return upper_is(&self.next_token().text, "EXTENSIONS")
+                    && matches!(
+                        self.token(self.index + 2).token_type,
+                        TokenType::L_PAREN | TokenType::SENTINEL | TokenType::SEMICOLON
+                    );
+            }
+            "duckdb" => &["ABORT", "CHECKPOINT", "DEALLOCATE", "EXPORT", "IMPORT"],
+            "databricks" => &[
+                "CLOSE",
+                "DEALLOCATE",
+                "FSCK",
+                "LIST",
+                "MSCK",
+                "REORG",
+                "REPAIR",
+                "RESTORE",
+                "SYNC",
+                "UNDROP",
+            ],
+            "spark" => &["LIST", "MSCK", "REPAIR"],
+            _ => return false,
+        };
+        // Only where the next word would be an alias
+        matches!(
+            self.next_type(),
+            TokenType::VAR
+                | TokenType::IDENTIFIER
+                | TokenType::STRING
+                | TokenType::TABLE
+                | TokenType::DATABASE
+                | TokenType::SCHEMA
+                | TokenType::ALL
+        ) && words.iter().any(|word| upper_is(&self.curr().text, word))
     }
 
     // py: parser.py::Parser._parse_whileblock

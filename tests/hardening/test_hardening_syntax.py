@@ -129,3 +129,69 @@ def test_select_all_or_distinct_table_alias_is_not_table_query(sql: str) -> None
 def test_transform_column_named_table(dialect):
     sql = "SELECT TRANSFORM(b) USING 'cat' AS (table STRING) FROM x"
     assert ferrosql.transpile(sql, read=dialect, write=dialect) == [sql]
+
+
+@pytest.mark.parametrize(
+    ("dialect", "sql"),
+    [
+        ("databricks", "ALTER TABLE t SET EXTERNAL"),
+        ("databricks", "SELECT * FROM t TABLESAMPLE SYSTEM (10 PERCENT)"),
+        ("databricks", "REFRESH MATERIALIZED VIEW m SYNC"),
+        ("databricks", "REFRESH MATERIALIZED VIEW m FULL"),
+        ("databricks", "BEGIN TRANSACTION"),
+        ("databricks", "SELECT * FROM READ_FILES('u', `databricks.connection` => 'c')"),
+        ("databricks", "FSCK REPAIR TABLE t"),
+        ("databricks", "REPAIR TABLE t"),
+        ("databricks", "RESTORE t TO VERSION AS OF 1"),
+        ("duckdb", "CHECKPOINT lake"),
+        ("duckdb", "UPDATE EXTENSIONS (httpfs)"),
+        ("duckdb", "EXPORT DATABASE 'dir'"),
+        ("postgres", "SELECT LAG(a) IGNORE NULLS OVER (ORDER BY b) FROM t"),
+        ("postgres", "REPACK t"),
+        ("fabric", "CREATE TABLE dbo.t (a INT) WITH (CLUSTER BY (a))"),
+    ],
+)
+def test_statement_is_not_rewritten(dialect: str, sql: str) -> None:
+    assert one(sql, dialect, dialect) == sql
+
+
+@pytest.mark.parametrize(
+    "sql",
+    ["CHECKPOINT lake", "UPDATE EXTENSIONS (httpfs)"],
+)
+def test_duckdb_runs_its_own_statements(sql: str) -> None:
+    db = duckdb.connect()
+    assert len(db.extract_statements(one(sql, "duckdb", "duckdb"))) == 1
+
+
+@pytest.mark.parametrize(
+    "sql", ["SELECT checkpoint AS x FROM t", "UPDATE extensions SET a = 1", "UPDATE extensions AS e SET a = 1"]
+)
+def test_statement_words_stay_names(sql: str) -> None:
+    assert one(sql, "duckdb", "duckdb") == sql
+
+
+@pytest.mark.parametrize(
+    ("sql", "expected"),
+    [
+        ("SELECT * FROM t@v1", "SELECT * FROM t VERSION AS OF 1"),
+        ("SELECT * FROM s.t@20240131235959123 AS a", "SELECT * FROM s.t TIMESTAMP AS OF '2024-01-31 23:59:59.123' AS a"),
+    ],
+)
+def test_databricks_at_version(sql: str, expected: str) -> None:
+    assert one(sql, "databricks", "databricks") == expected
+
+
+def test_duckdb_copy_order_by_keeps_direction(tmp_path) -> None:
+    db = duckdb.connect()
+    db.execute("CREATE TABLE t AS SELECT * FROM range(3) AS r(a)")
+    target = tmp_path / "t.csv"
+    db.execute(one(f"COPY t TO '{target}' (HEADER false, ORDER_BY (a DESC NULLS LAST))", "duckdb", "duckdb"))
+    # DuckDB 2.0 writes a directory for an ordered COPY
+    files = sorted(target.iterdir()) if target.is_dir() else [target]
+    assert [line for file in files for line in file.read_text().split()] == ["2", "1", "0"]
+
+
+@pytest.mark.parametrize("read", ["tsql", "databricks", "postgres"])
+def test_tsql_current_date_is_a_date(read: str) -> None:
+    assert one("SELECT CURRENT_DATE", read, "tsql") == "SELECT CAST(GETDATE() AS DATE)"

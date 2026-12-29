@@ -303,3 +303,16 @@ aggregate of ordered or distinct rows, before `UNPIVOT` of filtered rows. Also k
 `SELECT`, `GROUP BY ALL`, the order of `GROUP AND ORDER BY`, and the parentheses of a set operand with its
 own `ORDER BY` or `LIMIT`. Kept as in sqlglot, whose tests expect it: `PIVOT` after a `JOIN` pivots the
 first table only.
+
+Statements which sqlglot changes without a word, kept by ferrosql:
+
+- A statement of the engine without a parser stays a `Command` instead of a column with an alias:
+  DuckDB `CHECKPOINT db`, `UPDATE EXTENSIONS`, `EXPORT DATABASE`; PostgreSQL `REPACK`, `CLUSTER`, `CLOSE`;
+  Databricks `FSCK`, `REPAIR`, `RESTORE`, `REORG`, `LIST`, `UNDROP`. So does `REFRESH .. SYNC | ASYNC | FULL`.
+- Databricks: `ALTER TABLE .. SET EXTERNAL`, `TABLESAMPLE SYSTEM`, `BEGIN TRANSACTION` (a bare `BEGIN` opens a
+  compound statement), `t@v1` and `t@<timestamp>` as `VERSION` / `TIMESTAMP AS OF`, a quoted argument name
+  such as `` `databricks.connection` ``.
+- DuckDB `COPY .. (ORDER_BY (a DESC))` keeps the direction.
+- PostgreSQL 19 keeps `LAG` / `LEAD .. IGNORE NULLS OVER`.
+- T-SQL `CURRENT_DATE` is `CAST(GETDATE() AS DATE)`; `GETDATE()` alone is a `datetime`.
+- Fabric `CLUSTER BY` of a table stays inside `WITH (..)`.

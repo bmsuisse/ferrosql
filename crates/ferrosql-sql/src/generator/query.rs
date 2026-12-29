@@ -1926,7 +1926,10 @@ impl Generator {
             return Ok(String::new());
         }
         let mut method = self.sql_key(id, "method")?;
-        method = match !method.is_empty() && self.flags.tablesample_with_method {
+        // Databricks samples blocks with `SYSTEM`, rows without
+        let written = self.flags.tablesample_with_method
+            || self.dialect.data.name == "databricks" && method.eq_ignore_ascii_case("SYSTEM");
+        method = match !method.is_empty() && written {
             true => format!("{method} "),
             false => String::new(),
         };

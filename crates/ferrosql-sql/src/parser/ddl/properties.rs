@@ -796,6 +796,11 @@ impl Parser {
             Some(this) => Some(this),
             None => self.parse_table(TableArgs::default())?,
         };
+        // `SYNC`, `ASYNC` or `FULL`, which sqlglot reads as an alias of the view
+        let aliased = this.is_some_and(|this| self.ast.child(this, "alias").is_some());
+        if aliased || self.has_curr() && self.curr_type() != TokenType::SEMICOLON {
+            return self.parse_as_command(&start).map(Some);
+        }
         node!(self, Kind::Refresh, this, kind).map(Some)
     }
 

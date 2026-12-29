@@ -1203,7 +1203,10 @@ impl Parser {
                     return Ok(Some(table));
                 }
                 let postfix = &flags.table_postfix_tokens;
-                if !postfix.contains(self.curr_type()) && !postfix.contains(self.next_type()) {
+                if !postfix.contains(self.curr_type())
+                    && !postfix.contains(self.next_type())
+                    && self.curr_type() != TokenType::PARAMETER
+                {
                     let tokens = alias_tokens.unwrap_or(flags.table_alias_tokens);
                     if let Some(alias) = self.parse_table_alias(Some(tokens))? {
                         self.ast.set(table, "alias", alias);
@@ -1293,7 +1296,11 @@ impl Parser {
             return self.parse_schema(Some(this));
         }
 
-        if self.dialect.alias_post_version {
+        if let Some(version) = self.parse_at_version()? {
+            self.ast.set(this, "version", version);
+        }
+
+        if self.dialect.alias_post_version && !self.ast.get(this, "version").truthy() {
             let version = self.parse_version()?;
             self.ast.set(this, "version", version);
         }
@@ -1346,7 +1353,7 @@ impl Parser {
             self.ast.set(this, "sample", sample);
         }
 
-        if !self.dialect.alias_post_version {
+        if !self.dialect.alias_post_version && !self.ast.get(this, "version").truthy() {
             let version = self.parse_version()?;
             self.ast.set(this, "version", version);
         }
@@ -1527,6 +1534,40 @@ impl Parser {
         };
 
         node!(self, Kind::Version, this = *this, expression, kind).map(Some)
+    }
+
+    /// Databricks `t@v1` and `t@yyyyMMddHHmmssSSS`, which sqlglot reads as an alias `${v1}`.
+    fn parse_at_version(&mut self) -> Res {
+        if self.dialect.data.name != "databricks"
+            || self.curr_type() != TokenType::PARAMETER
+            || !self.is_connected()
+            || self.next_token().start != self.curr().end + 1
+        {
+            return Ok(None);
+        }
+        let text = self.next_token().text.clone();
+        let digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+        let (this, expression) = match text.strip_prefix(['v', 'V']) {
+            Some(number) if digits(number) => ("VERSION", self.ast.number(number)),
+            None if text.len() == 17 && digits(&text) => {
+                let part = |range| &text[range];
+                let stamp = format!(
+                    "{}-{}-{} {}:{}:{}.{}",
+                    part(0..4),
+                    part(4..6),
+                    part(6..8),
+                    part(8..10),
+                    part(10..12),
+                    part(12..14),
+                    part(14..17),
+                );
+                ("TIMESTAMP", self.ast.string(&stamp))
+            }
+            _ => return Ok(None),
+        };
+        self.advance();
+        self.advance();
+        node!(self, Kind::Version, this, expression, kind = "AS OF").map(Some)
     }
 
     // py: parser.py::Parser._parse_unnest
