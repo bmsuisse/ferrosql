@@ -10,5 +10,5 @@
   "tokenize_postgres": { "allocs": 3, "bytes": 11888 },
   "tokenize_tsql": { "allocs": 2, "bytes": 3000 },
   "transpile_pg_to_duckdb": { "allocs": 81, "bytes": 23830 },
-  "transpile_tsql_to_bq": { "allocs": 260, "bytes": 113341 }
+  "transpile_tsql_to_bq": { "allocs": 259, "bytes": 109645 }
 }
