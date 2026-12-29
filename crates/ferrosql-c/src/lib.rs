@@ -471,22 +471,26 @@ impl JsonArg {
             Self::DateTime { value } => Arg::DateTime(Cow::Borrowed(value.as_str())),
             Self::Bind { value } => Arg::Bind(*value),
             Self::List { value } => Arg::List(value.iter().map(Self::as_arg).collect()),
-            Self::Fragment { value } => Arg::Fragment(Fragment {
-                texts: value
-                    .texts
-                    .iter()
-                    .map(|s| Cow::Borrowed(s.as_str()))
-                    .collect(),
-                slots: value
-                    .slots
-                    .iter()
-                    .map(|(n, s)| (Cow::Borrowed(n.as_str()), Cow::Borrowed(s.as_str())))
-                    .collect(),
-                args: value.args.iter().map(Self::as_arg).collect(),
-            }),
+            Self::Fragment { value } => {
+                let (texts, slots) = borrowed(&value.texts, &value.slots);
+                let args = value.args.iter().map(Self::as_arg).collect();
+                Arg::Fragment(Fragment { texts, slots, args })
+            }
         }
     }
 }
+
+/// Texts and slots as a [`Fragment`] holds them.
+fn borrowed<'a>(texts: &'a [String], slots: &'a [(String, String)]) -> (Texts<'a>, Slots<'a>) {
+    let texts = texts.iter().map(|s| Cow::Borrowed(s.as_str()));
+    let slots = slots
+        .iter()
+        .map(|(n, s)| (Cow::Borrowed(n.as_str()), Cow::Borrowed(s.as_str())));
+    (texts.collect(), slots.collect())
+}
+
+type Texts<'a> = Vec<Cow<'a, str>>;
+type Slots<'a> = Vec<(Cow<'a, str>, Cow<'a, str>)>;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -511,7 +515,6 @@ struct TemplateRequest {
 fn template_err(error: TemplateError) -> Json {
     match error {
         TemplateError::Sql(sql) => thrown(&sql),
-        TemplateError::Invalid(message) => failure("value", message),
         other => failure("value", other.to_string()),
     }
 }
@@ -525,8 +528,10 @@ fn template_gen_options(pretty: Option<bool>, identify: Option<bool>) -> Generat
     options
 }
 
-fn template_render(request: TemplateRequest) -> Reply {
-    let dialect = dialect(request.dialect.as_deref())?;
+fn prepare<'a>(
+    request: &'a TemplateRequest,
+    dialect: &Dialect,
+) -> Result<(Template, Vec<Arg<'a>>), Json> {
     let texts: Vec<_> = request.texts.iter().map(String::as_str).collect();
     let slots: Vec<_> = request
         .slots
@@ -534,14 +539,14 @@ fn template_render(request: TemplateRequest) -> Reply {
         .map(|(n, s)| (n.as_str(), s.as_str()))
         .collect();
     let args: Vec<_> = request.args.iter().map(JsonArg::as_arg).collect();
-    let (template, prepared_args) =
-        Template::prepare(&texts, &slots, &args, &dialect).map_err(template_err)?;
-    let sql = template
-        .render(
-            &prepared_args,
-            template_gen_options(request.pretty, request.identify),
-        )
-        .map_err(template_err)?;
+    Template::prepare(&texts, &slots, &args, dialect).map_err(template_err)
+}
+
+fn template_render(request: TemplateRequest) -> Reply {
+    let dialect = dialect(request.dialect.as_deref())?;
+    let (template, args) = prepare(&request, &dialect)?;
+    let options = template_gen_options(request.pretty, request.identify);
+    let sql = template.render(&args, options).map_err(template_err)?;
     Ok(json!(sql))
 }
 
@@ -551,15 +556,7 @@ fn template_bind(request: TemplateRequest) -> Reply {
         Some(name) => Some(ParamStyle::parse(name).map_err(template_err)?),
         None => None,
     };
-    let texts: Vec<_> = request.texts.iter().map(String::as_str).collect();
-    let slots: Vec<_> = request
-        .slots
-        .iter()
-        .map(|(n, s)| (n.as_str(), s.as_str()))
-        .collect();
-    let args: Vec<_> = request.args.iter().map(JsonArg::as_arg).collect();
-    let (template, prepared_args) =
-        Template::prepare(&texts, &slots, &args, &dialect).map_err(template_err)?;
+    let (template, prepared_args) = prepare(&request, &dialect)?;
     let bound = template
         .bind(
             &prepared_args,
@@ -600,16 +597,7 @@ fn template_join(request: TemplateJoinRequest) -> Reply {
         .parts
         .iter()
         .map(|part| {
-            let texts = part
-                .texts
-                .iter()
-                .map(|s| Cow::Borrowed(s.as_str()))
-                .collect();
-            let slots = part
-                .slots
-                .iter()
-                .map(|(n, s)| (Cow::Borrowed(n.as_str()), Cow::Borrowed(s.as_str())))
-                .collect();
+            let (texts, slots) = borrowed(&part.texts, &part.slots);
             let args = part.arg_indices.iter().map(|&idx| Arg::Bind(idx)).collect();
             Fragment::new(texts, slots, args)
         })

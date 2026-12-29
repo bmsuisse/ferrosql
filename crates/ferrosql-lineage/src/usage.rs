@@ -566,15 +566,8 @@ fn analyze_usage(graph: &LineageGraph, id: &str) -> Result<FileUsage, String> {
 
 /// The id of the table a table node names.
 fn resolved(graph: &LineageGraph, ast: &Ast, table: NodeId) -> Option<String> {
-    let part = |key| Some(ast.text(table, key).to_lowercase()).filter(|p| !p.is_empty());
-    let (catalog, db) = (part("catalog"), part("db"));
-    let name = Some(ast.name(table).to_lowercase()).filter(|n| !n.is_empty())?;
-    Some(analyze::resolve_table_id(
-        catalog.as_deref(),
-        db.as_deref(),
-        &name,
-        |id| graph.has_file(id),
-    ))
+    let read = analyze::raw_read(ast, table);
+    (!read.table.is_empty()).then(|| read.resolve(|id| graph.has_file(id)))
 }
 
 /// The table nodes of which any column may be read, though none is named: those under a `*`,

@@ -119,10 +119,43 @@ struct SqlFile {
     abs_path: PathBuf,
 }
 
-struct RawRead {
+impl SqlFile {
+    /// The table the file defines: its columns, or why there are none.
+    fn table(
+        &self,
+        found: Result<Vec<ColumnInfo>, String>,
+        meta: BTreeMap<String, MetaValue>,
+    ) -> TableInfo {
+        let (columns, error) = match found {
+            Ok(columns) => (columns, None),
+            Err(error) => (Vec::new(), Some(error)),
+        };
+        TableInfo {
+            id: self.id.clone(),
+            layer: self.layer.clone(),
+            file: Some(self.rel_path.clone()),
+            error,
+            columns,
+            meta,
+        }
+    }
+}
+
+pub(crate) struct RawRead {
     catalog: Option<String>,
     db: Option<String>,
-    table: String,
+    pub(crate) table: String,
+}
+
+impl RawRead {
+    pub(crate) fn resolve(&self, has_file: impl Fn(&str) -> bool) -> String {
+        resolve_table_id(
+            self.catalog.as_deref(),
+            self.db.as_deref(),
+            &self.table,
+            has_file,
+        )
+    }
 }
 
 struct ParsedBody {
@@ -145,6 +178,14 @@ struct ParsedFile {
 }
 
 impl LineageGraph {
+    /// `given`, or the folder's dialect when it is missing or blank.
+    pub(crate) fn dialect_or<'a>(&'a self, given: Option<&'a str>) -> &'a str {
+        given
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| self.dialect())
+    }
+
     pub fn dialect(&self) -> &str {
         &self.dialect
     }
@@ -448,16 +489,9 @@ pub fn analyze_with_dialect(
     let mut used: HashSet<String> = HashSet::new();
     for (file, base) in files.iter_mut().zip(&base_names) {
         let candidate = if counts.get(base.as_str()).copied().unwrap_or(0) > 1 {
-            let stem_path = file
-                .rel_path
-                .strip_suffix(".sql")
-                .or_else(|| {
-                    file.rel_path
-                        .len()
-                        .checked_sub(4)
-                        .and_then(|i| file.rel_path.get(..i))
-                })
-                .unwrap_or(&file.rel_path);
+            // without the `.sql` every file ends with, in whatever case
+            let end = file.rel_path.len().saturating_sub(4);
+            let stem_path = file.rel_path.get(..end).unwrap_or(&file.rel_path);
             format!("{base} ({stem_path})")
         } else {
             base.clone()
@@ -521,25 +555,14 @@ pub fn analyze_with_dialect(
         match result.body {
             Ok(body) => {
                 for read in body.mentions {
-                    let table = resolve_table_id(
-                        read.catalog.as_deref(),
-                        read.db.as_deref(),
-                        &read.table,
-                        |id| file_ids.contains(id),
-                    );
+                    let table = read.resolve(|id| file_ids.contains(id));
                     mentions.entry(table).or_default().insert(file.id.clone());
                 }
                 notes[idx] = body.note;
                 let mut dep_set = BTreeSet::new();
                 let mut resolved_reads = BTreeSet::new();
                 for read in body.reads {
-                    let catalog = read.catalog.clone();
-                    let resolved = resolve_table_id(
-                        read.catalog.as_deref(),
-                        read.db.as_deref(),
-                        &read.table,
-                        |id| file_ids.contains(id),
-                    );
+                    let resolved = read.resolve(|id| file_ids.contains(id));
                     if resolved == file.id {
                         continue;
                     }
@@ -548,7 +571,10 @@ pub fn analyze_with_dialect(
                     {
                         dep_set.insert(dep_idx);
                     }
-                    if catalog.is_some_and(|c| !resolved.starts_with(&format!("{c}."))) {
+                    if read
+                        .catalog
+                        .is_some_and(|c| !resolved.starts_with(&format!("{c}.")))
+                    {
                         guessed[idx].insert(resolved.clone());
                     }
                     resolved_reads.insert(resolved);
@@ -565,17 +591,7 @@ pub fn analyze_with_dialect(
             }
             Err(err) => {
                 done[idx] = true;
-                tables.insert(
-                    file.id.clone(),
-                    TableInfo {
-                        id: file.id.clone(),
-                        layer: file.layer.clone(),
-                        file: Some(file.rel_path.clone()),
-                        error: Some(err),
-                        columns: Vec::new(),
-                        meta: result.meta,
-                    },
-                );
+                tables.insert(file.id.clone(), file.table(Err(err), result.meta));
             }
         }
     }
@@ -733,30 +749,12 @@ pub fn analyze_with_dialect(
                     for (ext_table, ext_col) in analyzed.ext_source_cols {
                         source_cols.entry(ext_table).or_default().insert(ext_col);
                     }
-                    tables.insert(
-                        file.id.clone(),
-                        TableInfo {
-                            id: file.id.clone(),
-                            layer: file.layer.clone(),
-                            file: Some(file.rel_path.clone()),
-                            error: None,
-                            columns: analyzed.columns,
-                            meta: std::mem::take(&mut pending_meta[idx]),
-                        },
-                    );
+                    let meta = std::mem::take(&mut pending_meta[idx]);
+                    tables.insert(file.id.clone(), file.table(Ok(analyzed.columns), meta));
                 }
                 Err(err) => {
-                    tables.insert(
-                        file.id.clone(),
-                        TableInfo {
-                            id: file.id.clone(),
-                            layer: file.layer.clone(),
-                            file: Some(file.rel_path.clone()),
-                            error: Some(err),
-                            columns: Vec::new(),
-                            meta: std::mem::take(&mut pending_meta[idx]),
-                        },
-                    );
+                    let meta = std::mem::take(&mut pending_meta[idx]);
+                    tables.insert(file.id.clone(), file.table(Err(err), meta));
                 }
             }
             for &dep_of in &dependents[idx] {
@@ -916,6 +914,20 @@ pub fn analyze_with_dialect(
 
 pub(crate) fn is_star(column: &str) -> bool {
     column == "*" || column.ends_with(".*")
+}
+
+/// The schema of a table with these columns, which a star leaves incomplete.
+pub(crate) fn table_schema<'a>(
+    names: impl Iterator<Item = &'a str> + Clone,
+    complete: bool,
+) -> TableSchema {
+    TableSchema {
+        complete: complete && !names.clone().any(is_star),
+        columns: names
+            .filter(|name| !is_star(name))
+            .map(|name| (name.to_owned(), None))
+            .collect(),
+    }
 }
 
 /// A column read from a `SELECT *` over a table with unknown columns continues through the star.
@@ -1184,12 +1196,8 @@ fn discover_files(
 }
 
 fn is_sql_file(name: &str) -> bool {
-    let suffix_ci = |s: &str| {
-        name.len() >= s.len()
-            && name.is_char_boundary(name.len() - s.len())
-            && name[name.len() - s.len()..].eq_ignore_ascii_case(s)
-    };
-    suffix_ci(".sql")
+    let end = name.len().checked_sub(4);
+    end.is_some_and(|end| name.as_bytes()[end..].eq_ignore_ascii_case(b".sql"))
 }
 
 fn is_hook(path: &str) -> bool {
@@ -1527,26 +1535,7 @@ fn create_target_of(ast: &Ast, stmt: NodeId) -> Option<String> {
     if !matches!(kind.as_str(), "TABLE" | "VIEW") {
         return None;
     }
-    let mut target = ast.child(stmt, "this")?;
-    if ast.is(target, Kind::Schema) {
-        target = ast.child(target, "this")?;
-    }
-    if !ast.is(target, Kind::Table) {
-        return None;
-    }
-    let name = ast.name(target);
-    if name.is_empty() {
-        return None;
-    }
-    let catalog = ast.text(target, "catalog");
-    let db = ast.text(target, "db");
-    let out = match (catalog, db) {
-        ("", "") => name.to_owned(),
-        ("", d) => format!("{d}.{name}"),
-        (c, "") => format!("{c}.{name}"),
-        (c, d) => format!("{c}.{d}.{name}"),
-    };
-    Some(out.to_lowercase())
+    table_name(ast, ast.child(stmt, "this")?)
 }
 
 pub(crate) fn query_root(ast: &Ast, stmt: NodeId) -> Option<NodeId> {
@@ -1564,7 +1553,7 @@ pub(crate) fn query_root(ast: &Ast, stmt: NodeId) -> Option<NodeId> {
         .then_some(q)
 }
 
-fn raw_read(ast: &Ast, table: NodeId) -> RawRead {
+pub(crate) fn raw_read(ast: &Ast, table: NodeId) -> RawRead {
     let part = |key| Some(ast.text(table, key).to_lowercase()).filter(|p| !p.is_empty());
     RawRead {
         catalog: part("catalog"),
@@ -1592,23 +1581,14 @@ fn extract_reads(ast: &Ast, stmt: NodeId, query: NodeId) -> Vec<RawRead> {
             {
                 continue;
             }
-            let name = ast.name(node);
-            if name.is_empty() {
+            if ast.name(node).is_empty() {
                 continue;
             }
-            let catalog = match ast.text(node, "catalog") {
-                "" => None,
-                cat => Some(cat.to_lowercase()),
-            };
-            let db = match ast.text(node, "db") {
-                "" => None,
-                d => Some(d.to_lowercase()),
-            };
-            let table = name.to_lowercase();
-            if catalog.is_none() && cte_of(ast, node).is_some() {
+            let read = raw_read(ast, node);
+            if read.catalog.is_none() && cte_of(ast, node).is_some() {
                 continue;
             }
-            reads.push(RawRead { catalog, db, table });
+            reads.push(read);
         }
     }
     reads
@@ -1630,18 +1610,8 @@ fn build_analyzed_file(
     note: Option<&str>,
     guessed: &BTreeSet<String>,
 ) -> AnalyzedFile {
-    let has_star = out_cols
-        .iter()
-        .any(|c| c.name == "*" || c.name.ends_with(".*"));
-    let schema_cols = out_cols
-        .iter()
-        .filter(|c| c.name != "*" && !c.name.ends_with(".*"))
-        .map(|c| (c.name.clone(), None))
-        .collect();
-    let schema = Arc::new(TableSchema {
-        columns: schema_cols,
-        complete: !has_star,
-    });
+    let names = out_cols.iter().map(|c| c.name.as_str());
+    let schema = Arc::new(table_schema(names, true));
 
     let mut edges = Vec::with_capacity(table_reads.len() + 2);
     let mut ext_tables = Vec::new();
@@ -1753,26 +1723,31 @@ fn lookup_schema(
     db: Option<&str>,
     table: &str,
 ) -> Option<TableSchema> {
-    let get = |key: String| {
+    by_name(catalog, db, table, |key| {
         schemas
-            .binary_search_by(|entry| entry.0.cmp(key.as_str()))
+            .binary_search_by(|entry| entry.0.cmp(key))
             .ok()
             .map(|i| schemas[i].1.as_ref().clone())
-    };
-    if let (Some(cat), Some(d)) = (catalog, db)
-        && let Some(s) = get(format!("{cat}.{d}.{table}").to_lowercase())
-    {
-        return Some(s);
+    })
+}
+
+/// What `get` knows a source as: by `catalog.db.table`, else by `db.table`; by the table alone
+/// only if nothing qualifies it.
+pub(crate) fn by_name<T>(
+    catalog: Option<&str>,
+    db: Option<&str>,
+    table: &str,
+    get: impl Fn(&str) -> Option<T>,
+) -> Option<T> {
+    let get = |key: String| get(&key.to_lowercase());
+    match (catalog, db) {
+        (Some(cat), Some(d)) => {
+            get(format!("{cat}.{d}.{table}")).or_else(|| get(format!("{d}.{table}")))
+        }
+        (None, Some(d)) => get(format!("{d}.{table}")),
+        (None, None) => get(table.to_owned()),
+        (Some(_), None) => None,
     }
-    if let Some(d) = db
-        && let Some(s) = get(format!("{d}.{table}").to_lowercase())
-    {
-        return Some(s);
-    }
-    if catalog.is_none() && db.is_none() {
-        return get(table.to_lowercase());
-    }
-    None
 }
 
 pub(crate) fn resolve_table_id(

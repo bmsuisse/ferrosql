@@ -77,6 +77,21 @@ fn flag_value(
     Ok(Some(val))
 }
 
+/// An argument which is no known flag: the folder, once.
+fn folder_arg(arg: String, folder: &mut Option<PathBuf>) -> Result<(), String> {
+    if arg == "-h" || arg == "--help" {
+        return Err(USAGE.to_owned());
+    }
+    if arg.starts_with('-') {
+        return Err(format!("unknown flag: {arg}\n{USAGE}"));
+    }
+    if folder.is_some() {
+        return Err(format!("unexpected argument: {arg}\n{USAGE}"));
+    }
+    *folder = Some(PathBuf::from(arg));
+    Ok(())
+}
+
 fn parse_meta_args(mut args: impl Iterator<Item = String>) -> Result<MetaConfig, String> {
     let mut folder = None;
     let mut database = None;
@@ -97,14 +112,8 @@ fn parse_meta_args(mut args: impl Iterator<Item = String>) -> Result<MetaConfig,
             Some("invalid --warehouse: empty"),
         )? {
             warehouse = Some(val);
-        } else if arg == "-h" || arg == "--help" {
-            return Err(USAGE.to_owned());
-        } else if arg.starts_with('-') {
-            return Err(format!("unknown flag: {arg}\n{USAGE}"));
-        } else if folder.is_none() {
-            folder = Some(PathBuf::from(arg));
         } else {
-            return Err(format!("unexpected argument: {arg}\n{USAGE}"));
+            folder_arg(arg, &mut folder)?;
         }
     }
 
@@ -129,14 +138,8 @@ fn parse_mcp_args(mut args: impl Iterator<Item = String>) -> Result<McpConfig, S
         )? {
             validate_dialect(&val)?;
             dialect = val;
-        } else if arg == "-h" || arg == "--help" {
-            return Err(USAGE.to_owned());
-        } else if arg.starts_with('-') {
-            return Err(format!("unknown flag: {arg}\n{USAGE}"));
-        } else if folder.is_none() {
-            folder = Some(PathBuf::from(arg));
         } else {
-            return Err(format!("unexpected argument: {arg}\n{USAGE}"));
+            folder_arg(arg, &mut folder)?;
         }
     }
     let folder = folder.ok_or_else(|| USAGE.to_owned())?;
@@ -176,14 +179,8 @@ fn parse_serve_args(mut args: impl Iterator<Item = String>) -> Result<Config, St
             agent = val;
         } else if arg == "--terminal" {
             terminal = true;
-        } else if arg == "-h" || arg == "--help" {
-            return Err(USAGE.to_owned());
-        } else if arg.starts_with('-') {
-            return Err(format!("unknown flag: {arg}\n{USAGE}"));
-        } else if folder.is_none() {
-            folder = Some(PathBuf::from(arg));
         } else {
-            return Err(format!("unexpected argument: {arg}\n{USAGE}"));
+            folder_arg(arg, &mut folder)?;
         }
     }
 

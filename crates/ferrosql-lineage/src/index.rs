@@ -3,8 +3,9 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use ferrosql::partial_lineage::TableSchema;
 use serde::Serialize;
 
-use crate::analyze::{self, Coverage, LineageGraph, TableInfo};
+use crate::analyze::{self, Coverage, LineageGraph};
 use crate::mcp::truncate_utf8;
+use crate::trace::find_column;
 use crate::usage::{self, UsedBy, UsedByUnknown};
 
 const MAX_SQL_CACHE_BYTES: u64 = 1024 * 1024;
@@ -527,31 +528,9 @@ pub(crate) fn schemas(graph: &LineageGraph) -> Vec<(String, TableSchema)> {
         .tables()
         .values()
         .map(|t| {
-            let has_star = t
-                .columns
-                .iter()
-                .any(|c| c.name == "*" || c.name.ends_with(".*"));
-            let columns = t
-                .columns
-                .iter()
-                .filter(|c| c.name != "*" && !c.name.ends_with(".*"))
-                .map(|c| (c.name.clone(), None))
-                .collect();
-            let schema = TableSchema {
-                columns,
-                complete: !has_star && t.file.is_some() && t.error.is_none(),
-            };
+            let names = t.columns.iter().map(|c| c.name.as_str());
+            let schema = analyze::table_schema(names, t.file.is_some() && t.error.is_none());
             (t.id.clone(), schema)
         })
         .collect()
-}
-
-fn find_column<'a>(table: &'a TableInfo, column: &str) -> Option<&'a crate::analyze::ColumnInfo> {
-    if let Some(col) = table.columns.iter().find(|c| c.name == column) {
-        return Some(col);
-    }
-    table
-        .columns
-        .iter()
-        .find(|c| c.name.eq_ignore_ascii_case(column))
 }

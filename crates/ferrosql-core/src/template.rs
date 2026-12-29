@@ -38,13 +38,20 @@ impl<'a> Fragment<'a> {
         slots: Vec<(Cow<'a, str>, Cow<'a, str>)>,
         args: Vec<Arg<'a>>,
     ) -> Res<Self> {
-        if texts.len() != slots.len() + 1 {
+        let found = Self { texts, slots, args };
+        found.validate()?;
+        Ok(found)
+    }
+
+    /// The fields are public, so a fragment may not have come from [`Fragment::new`].
+    fn validate(&self) -> Res<()> {
+        if self.texts.len() != self.slots.len() + 1 {
             return invalid("A fragment needs one text more than it has slots");
         }
-        if args.len() != slots.len() {
+        if self.args.len() != self.slots.len() {
             return invalid("A fragment needs one value per slot");
         }
-        Ok(Self { texts, slots, args })
+        Ok(())
     }
 
     /// Parses a named-slot fragment template (`{name}`, `{name:i}`, `{name:l}`, `{name:q}`, etc.).
@@ -83,46 +90,29 @@ impl<'a> Fragment<'a> {
             return false;
         };
         let mut words = first.split_ascii_whitespace();
-        let w0 = words.next();
-        let is = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
-        if let Some(w0) = w0 {
-            if is(w0, "WHERE")
-                || is(w0, "SET")
-                || is(w0, "HAVING")
-                || is(w0, "QUALIFY")
-                || is(w0, "LIMIT")
-                || is(w0, "OFFSET")
-                || is(w0, "RETURNING")
-                || is(w0, "JOIN")
-            {
-                return true;
-            }
-            if let Some(w1) = words.next() {
-                if (is(w0, "ORDER") || is(w0, "GROUP")) && is(w1, "BY") {
-                    return true;
-                }
-                if (is(w0, "INNER")
-                    || is(w0, "LEFT")
-                    || is(w0, "RIGHT")
-                    || is(w0, "FULL")
-                    || is(w0, "CROSS"))
-                    && is(w1, "JOIN")
-                {
-                    return true;
-                }
-                if let Some(w2) = words.next()
-                    && (is(w0, "LEFT") || is(w0, "RIGHT") || is(w0, "FULL"))
-                    && is(w1, "OUTER")
-                    && is(w2, "JOIN")
-                {
-                    return true;
-                }
-            }
-            if is(w0, "SELECT") || is(w0, "WITH") || is(w0, "VALUES") {
-                return false;
-            }
+        let mut word = || words.next().unwrap_or_default();
+        let is = |word: &str, of: &[&str]| of.iter().any(|w| word.eq_ignore_ascii_case(w));
+        let (w0, w1) = (word(), word());
+        if is(
+            w0,
+            &[
+                "WHERE",
+                "SET",
+                "HAVING",
+                "QUALIFY",
+                "LIMIT",
+                "OFFSET",
+                "RETURNING",
+                "JOIN",
+            ],
+        ) || is(w0, &["ORDER", "GROUP"]) && is(w1, &["BY"])
+            || is(w0, &["INNER", "LEFT", "RIGHT", "FULL", "CROSS"]) && is(w1, &["JOIN"])
+            || is(w0, &["LEFT", "RIGHT", "FULL"]) && is(w1, &["OUTER"]) && is(word(), &["JOIN"])
+        {
+            return true;
         }
-        scan_sql_fragments(self.texts.iter().map(Cow::as_ref)).1
+        !is(w0, &["SELECT", "WITH", "VALUES"])
+            && scan_sql_fragments(self.texts.iter().map(Cow::as_ref)).1
     }
 }
 
@@ -254,28 +244,10 @@ fn scan_sql_fragments<'a>(texts: impl IntoIterator<Item = &'a str>) -> (bool, bo
 
 /// If `text` ends inside an unterminated `--` line comment (outside quotes and block comments),
 /// appends `\n` so the next spliced token is not swallowed.
-fn guard_trailing_line_comment(text: &str) -> Cow<'_, str> {
-    if scan_sql_fragments([text]).0 {
-        Cow::Owned(format!("{text}\n"))
-    } else {
-        Cow::Borrowed(text)
-    }
-}
-
-fn guard_trailing_line_comment_in_place(text: &mut Cow<'_, str>) {
-    if matches!(guard_trailing_line_comment(text), Cow::Owned(_)) {
+fn guard_trailing_line_comment(text: &mut Cow<'_, str>) {
+    if scan_sql_fragments([text.as_ref()]).0 {
         text.to_mut().push('\n');
     }
-}
-
-fn validate_fragment(frag: &Fragment<'_>) -> Res<()> {
-    if frag.texts.len() != frag.slots.len() + 1 {
-        return invalid("A fragment needs one text more than it has slots");
-    }
-    if frag.args.len() != frag.slots.len() {
-        return invalid("A fragment needs one value per slot");
-    }
-    Ok(())
 }
 
 /// Joins non-empty fragments with `sep`, prepending `prefix` when at least one remains, and
@@ -292,58 +264,39 @@ pub fn join_fragments<'a>(
         let Some(frag) = part.into_opt_fragment()? else {
             continue;
         };
-        validate_fragment(&frag)?;
+        frag.validate()?;
         if !frag.is_empty() {
             kept.push(frag);
         }
     }
-    match kept.len() {
-        0 => Ok(Fragment::empty()),
-        1 => {
-            let mut frag = kept.into_iter().next().unwrap_or_else(Fragment::empty);
-            if !prefix.is_empty() {
-                let first = frag.texts.first_mut();
-                if let Some(first) = first {
-                    let mut combined = String::with_capacity(prefix.len() + first.len());
-                    combined.push_str(prefix);
-                    combined.push_str(first);
-                    *first = Cow::Owned(combined);
-                }
+    if kept.is_empty() {
+        return Ok(Fragment::empty());
+    }
+    let wrap = wrap && kept.len() > 1;
+    let mut texts: Vec<Cow<'a, str>> = vec![Cow::Owned(prefix.to_owned())];
+    let mut slots: Vec<(Cow<'a, str>, Cow<'a, str>)> = Vec::new();
+    let mut args: Vec<Arg<'a>> = Vec::new();
+    for (i, mut frag) in kept.into_iter().enumerate() {
+        if let Some(cur) = texts.last_mut() {
+            if i > 0 {
+                cur.to_mut().push_str(sep);
             }
-            if let Some(last) = frag.texts.last_mut() {
-                guard_trailing_line_comment_in_place(last);
+            if wrap {
+                cur.to_mut().push('(');
             }
-            Ok(frag)
+            cur.to_mut().push_str(&frag.texts[0]);
         }
-        _ => {
-            let mut texts: Vec<Cow<'a, str>> = vec![Cow::Owned(prefix.to_owned())];
-            let mut slots: Vec<(Cow<'a, str>, Cow<'a, str>)> = Vec::new();
-            let mut args: Vec<Arg<'a>> = Vec::new();
-            for (i, mut frag) in kept.into_iter().enumerate() {
-                if let Some(cur) = texts.last_mut() {
-                    if i > 0 {
-                        cur.to_mut().push_str(sep);
-                    }
-                    if wrap {
-                        cur.to_mut().push('(');
-                    }
-                    cur.to_mut().push_str(&frag.texts[0]);
-                }
-                if frag.texts.len() > 1 {
-                    texts.extend(frag.texts.drain(1..));
-                }
-                slots.extend(frag.slots);
-                args.extend(frag.args);
-                if let Some(cur) = texts.last_mut() {
-                    guard_trailing_line_comment_in_place(cur);
-                    if wrap {
-                        cur.to_mut().push(')');
-                    }
-                }
+        texts.extend(frag.texts.drain(1..));
+        slots.extend(frag.slots);
+        args.extend(frag.args);
+        if let Some(cur) = texts.last_mut() {
+            guard_trailing_line_comment(cur);
+            if wrap {
+                cur.to_mut().push(')');
             }
-            Fragment::new(texts, slots, args)
         }
     }
+    Fragment::new(texts, slots, args)
 }
 
 /// Joins non-empty conditions with ` AND ` (parenthesized when 2+).
@@ -391,17 +344,17 @@ pub fn comma_all<'a>(
 
 /// Builds a quoted column ordering fragment (`{col:column} ASC`).
 pub fn asc<'a>(column: &'a str) -> Fragment<'a> {
-    Fragment {
-        texts: vec![Cow::Borrowed(""), Cow::Borrowed(" ASC")],
-        slots: vec![(Cow::Borrowed("col"), Cow::Borrowed("column"))],
-        args: vec![Arg::from(column)],
-    }
+    ordered(column, " ASC")
 }
 
 /// Builds a quoted column ordering fragment (`{col:column} DESC`).
 pub fn desc<'a>(column: &'a str) -> Fragment<'a> {
+    ordered(column, " DESC")
+}
+
+fn ordered<'a>(column: &'a str, direction: &'a str) -> Fragment<'a> {
     Fragment {
-        texts: vec![Cow::Borrowed(""), Cow::Borrowed(" DESC")],
+        texts: vec![Cow::Borrowed(""), Cow::Borrowed(direction)],
         slots: vec![(Cow::Borrowed("col"), Cow::Borrowed("column"))],
         args: vec![Arg::from(column)],
     }
@@ -604,6 +557,20 @@ enum Spec {
     Query,
 }
 
+impl Spec {
+    fn parse(spec: &str) -> Option<Self> {
+        Some(match spec {
+            "" => Self::Value,
+            "i" | "ident" => Self::Ident,
+            "l" | "literal" => Self::Literal,
+            "table" => Self::Table,
+            "column" => Self::Column,
+            "q" => Self::Query,
+            _ => return None,
+        })
+    }
+}
+
 #[derive(Debug)]
 struct Slot {
     name: String,
@@ -640,18 +607,10 @@ impl Template {
             slots: Vec::new(),
         };
         for (at, &(name, spec)) in slots.iter().enumerate() {
-            let spec = match spec {
-                "" => Spec::Value,
-                "i" | "ident" => Spec::Ident,
-                "l" | "literal" => Spec::Literal,
-                "table" => Spec::Table,
-                "column" => Spec::Column,
-                "q" => Spec::Query,
-                _ => {
-                    return invalid(format!(
-                        "Unknown format spec {spec:?} on {{{name}}}: use i, l, q, ident, table or column"
-                    ));
-                }
+            let Some(spec) = Spec::parse(spec) else {
+                return invalid(format!(
+                    "Unknown format spec {spec:?} on {{{name}}}: use i, l, q, ident, table or column"
+                ));
             };
             // The name is only there to make parse errors readable
             let readable: String = name
@@ -681,31 +640,7 @@ impl Template {
         args: &[Arg<'a>],
         dialect: &Dialect,
     ) -> Res<(Self, Vec<Arg<'a>>)> {
-        if texts.len() != slots.len() + 1 {
-            return invalid("A template needs one text more than it has slots");
-        }
-        if args.len() != slots.len() {
-            return invalid("A template needs one value per slot");
-        }
-        let mut flat_texts = vec![String::new()];
-        let mut flat_slots = Vec::new();
-        let mut flat_args = Vec::new();
-        flatten_clause_slots(
-            texts,
-            slots,
-            args,
-            0,
-            &mut flat_texts,
-            &mut flat_slots,
-            &mut flat_args,
-        )?;
-        let text_refs: Vec<&str> = flat_texts.iter().map(String::as_str).collect();
-        let slot_refs: Vec<(&str, &str)> = flat_slots
-            .iter()
-            .map(|(n, s)| (n.as_str(), s.as_str()))
-            .collect();
-        let template = Self::new(&text_refs, &slot_refs, dialect)?;
-        Ok((template, flat_args))
+        prepare(texts, slots, args, dialect)
     }
 
     /// The template with its placeholders.
@@ -813,12 +748,7 @@ impl Template {
         self.slots
             .iter()
             .zip(args)
-            .any(|(slot, arg)| match (slot.spec, arg) {
-                (Spec::Ident | Spec::Table | Spec::Column | Spec::Literal, _) => has_text(arg),
-                (Spec::Query, Arg::Expr(ast, id)) => is_text(ast, *id),
-                (Spec::Value | Spec::Query, Arg::Fragment(frag)) => fragment_has_inline_text(frag),
-                _ => false,
-            })
+            .any(|(slot, arg)| inline_text(slot.spec, arg))
     }
 
     fn fill_found(
@@ -831,17 +761,14 @@ impl Template {
     ) -> Res<NodeId> {
         let mut root = root;
         for &(id, at) in found {
-            let step = match bind.as_deref_mut() {
-                Some(state) => fill_slot(
-                    ast,
-                    id,
-                    &self.slots[at],
-                    &args[at],
-                    &self.dialect,
-                    Some(state),
-                )?,
-                None => fill_slot(ast, id, &self.slots[at], &args[at], &self.dialect, None)?,
-            };
+            let step = fill_slot(
+                ast,
+                id,
+                &self.slots[at],
+                &args[at],
+                &self.dialect,
+                bind.as_deref_mut(),
+            )?;
             if let Some((old, new)) = step
                 && old == root
             {
@@ -1048,16 +975,18 @@ fn has_text(arg: &Arg) -> bool {
     }
 }
 
-fn fragment_has_inline_text(frag: &Fragment) -> bool {
-    frag.slots
-        .iter()
-        .zip(&frag.args)
-        .any(|((_, spec), arg)| match (spec.as_ref(), arg) {
-            ("i" | "ident" | "table" | "column" | "l" | "literal", _) => has_text(arg),
-            ("q", Arg::Expr(ast, id)) => is_text(ast, *id),
-            ("" | "q", Arg::Fragment(inner)) => fragment_has_inline_text(inner),
-            _ => false,
-        })
+/// Whether [`Template::bind`] writes a str of `arg` into the SQL.
+fn inline_text(spec: Spec, arg: &Arg) -> bool {
+    match (spec, arg) {
+        (Spec::Ident | Spec::Table | Spec::Column | Spec::Literal, _) => has_text(arg),
+        (Spec::Query, Arg::Expr(ast, id)) => is_text(ast, *id),
+        (Spec::Value | Spec::Query, Arg::Fragment(frag)) => {
+            frag.slots.iter().zip(&frag.args).any(|((_, spec), arg)| {
+                Spec::parse(spec).is_some_and(|spec| inline_text(spec, arg))
+            })
+        }
+        _ => false,
+    }
 }
 
 /// `arg` with every str replaced by [`PROBE`], a dotted name keeping its number of parts.
@@ -1065,7 +994,10 @@ fn probe<'a>(arg: &Arg<'a>) -> Arg<'a> {
     match arg {
         Arg::Str(text) if text.is_empty() => Arg::Str(PROBE.into()),
         Arg::Str(text) => {
-            let parts: Vec<_> = text.split('.').map(|part| probed(part)).collect();
+            let parts: Vec<_> = text
+                .split('.')
+                .map(|part| if part.is_empty() { "" } else { PROBE })
+                .collect();
             Arg::Str(parts.join(".").into())
         }
         Arg::List(items) => Arg::List(items.iter().map(probe).collect()),
@@ -1091,15 +1023,7 @@ fn probe_for_bind<'a>(spec: Spec, arg: &Arg<'a>) -> Arg<'a> {
                 .iter()
                 .zip(&frag.args)
                 .map(|((_, spec), inner)| {
-                    let s = match spec.as_ref() {
-                        "i" | "ident" => Spec::Ident,
-                        "l" | "literal" => Spec::Literal,
-                        "table" => Spec::Table,
-                        "column" => Spec::Column,
-                        "q" => Spec::Query,
-                        _ => Spec::Value,
-                    };
-                    probe_for_bind(s, inner)
+                    probe_for_bind(Spec::parse(spec).unwrap_or(Spec::Value), inner)
                 })
                 .collect(),
         }),
@@ -1110,10 +1034,6 @@ fn probe_for_bind<'a>(spec: Spec, arg: &Arg<'a>) -> Arg<'a> {
         (Spec::Value, _) => Arg::Number("1".into()),
         _ => arg.clone(),
     }
-}
-
-fn probed(part: &str) -> &'static str {
-    if part.is_empty() { "" } else { PROBE }
 }
 
 fn quoted_only(dialect: &Dialect, sql: &str) -> bool {
@@ -1236,59 +1156,75 @@ fn fill_slot(
             fill_value(ast, column, arg, name, None)
         }
         Spec::Query => match arg {
-            Arg::Expr(source, node) => splice_tree(ast, source, *node, column, table, name, "q"),
+            Arg::Expr(source, node) => splice_tree(ast, source, *node, column, table, name, ":q"),
             Arg::Fragment(frag) => {
                 let (sub_ast, sub_root) = fill_fragment(frag, dialect, bind)?;
-                splice_tree(ast, &sub_ast, sub_root, column, table, name, "q")
+                splice_tree(ast, &sub_ast, sub_root, column, table, name, ":q")
             }
             _ => invalid(format!("{{{name}:q}} needs a SQL expression or a fragment")),
         },
-        Spec::Value => match (column, table, arg) {
-            (Some(column), _, Arg::Fragment(frag)) => {
+        Spec::Value => match arg {
+            Arg::Fragment(frag) if column.is_some() || table.is_some() => {
                 let (sub_ast, sub_root) = fill_fragment(frag, dialect, bind)?;
-                let new = ast.copy_from(&sub_ast, sub_root);
-                let new = parenthesized(ast, new, ast[column].parent);
-                Ok(swap(ast, column, new))
+                splice_tree(ast, &sub_ast, sub_root, column, table, name, "")
             }
-            (Some(column), _, _) => fill_value(ast, column, arg, name, bind),
-            (None, Some(table), Arg::Expr(source, node)) => {
-                let mut new = ast.copy_from(source, *node);
-                if ast[new].kind.is_subclass(Kind::Query) {
-                    new = ast.create(Kind::Subquery, [("this", new.into())]);
-                }
-                if !ast.is(new, Kind::Table) && !ast.is(new, Kind::Subquery) {
-                    return invalid(format!("{{{name}}} needs a Table or a query here"));
-                }
-                fill_table(ast, table, new, name)
+            Arg::Expr(source, node) if column.is_none() && table.is_some() => {
+                splice_tree(ast, source, *node, column, table, name, "")
             }
-            (None, Some(table), Arg::Fragment(frag)) => {
-                let (sub_ast, sub_root) = fill_fragment(frag, dialect, bind)?;
-                let mut new = ast.copy_from(&sub_ast, sub_root);
-                if ast[new].kind.is_subclass(Kind::Query) {
-                    new = ast.create(Kind::Subquery, [("this", new.into())]);
+            _ => match (column, arg) {
+                (Some(column), _) => fill_value(ast, column, arg, name, bind),
+                // An Identifier node may go wherever a name does
+                (None, Arg::Expr(source, node)) if source.is(*node, Kind::Identifier) => {
+                    let new = ast.copy_from(source, *node);
+                    Ok(swap(ast, id, new))
                 }
-                if !ast.is(new, Kind::Table) && !ast.is(new, Kind::Subquery) {
-                    return invalid(format!("{{{name}}} needs a Table or a query here"));
-                }
-                fill_table(ast, table, new, name)
-            }
-            // An Identifier node may go wherever a name does
-            (None, _, Arg::Expr(source, node)) if source.is(*node, Kind::Identifier) => {
-                let new = ast.copy_from(source, *node);
-                Ok(swap(ast, id, new))
-            }
-            _ => invalid(format!(
-                "{{{name}}} is a name here, not a value: use :ident (:i), :table or :column"
-            )),
+                _ => invalid(format!(
+                    "{{{name}}} is a name here, not a value: use :ident (:i), :table or :column"
+                )),
+            },
         },
     }
 }
 
 const MAX_PREPARE_DEPTH: usize = 64;
 
-fn flatten_clause_slots<'a>(
-    texts: &[&str],
-    slots: &[(&str, &str)],
+/// [`Template::prepare`] for any kind of string.
+fn prepare<'a, S: AsRef<str>>(
+    texts: &[impl AsRef<str>],
+    slots: &[(S, S)],
+    args: &[Arg<'a>],
+    dialect: &Dialect,
+) -> Res<(Template, Vec<Arg<'a>>)> {
+    if texts.len() != slots.len() + 1 {
+        return invalid("A template needs one text more than it has slots");
+    }
+    if args.len() != slots.len() {
+        return invalid("A template needs one value per slot");
+    }
+    let mut flat_texts = vec![String::new()];
+    let mut flat_slots = Vec::new();
+    let mut flat_args = Vec::new();
+    flatten_clause_slots(
+        texts,
+        slots,
+        args,
+        0,
+        &mut flat_texts,
+        &mut flat_slots,
+        &mut flat_args,
+    )?;
+    let text_refs: Vec<&str> = flat_texts.iter().map(String::as_str).collect();
+    let slot_refs: Vec<(&str, &str)> = flat_slots
+        .iter()
+        .map(|(n, s)| (n.as_str(), s.as_str()))
+        .collect();
+    let template = Template::new(&text_refs, &slot_refs, dialect)?;
+    Ok((template, flat_args))
+}
+
+fn flatten_clause_slots<'a, S: AsRef<str>>(
+    texts: &[impl AsRef<str>],
+    slots: &[(S, S)],
     args: &[Arg<'a>],
     depth: usize,
     out_texts: &mut Vec<String>,
@@ -1298,24 +1234,19 @@ fn flatten_clause_slots<'a>(
     if depth > MAX_PREPARE_DEPTH {
         return invalid("Fragments are nested too deeply");
     }
-    for (i, (&(name, spec), arg)) in slots.iter().zip(args).enumerate() {
+    for (i, ((name, spec), arg)) in slots.iter().zip(args).enumerate() {
+        let (name, spec) = (name.as_ref(), spec.as_ref());
         if let Some(cur) = out_texts.last_mut() {
-            cur.push_str(texts[i]);
+            cur.push_str(texts[i].as_ref());
         }
         if matches!(spec, "" | "q")
             && let Arg::Fragment(frag) = arg
             && frag.is_clause()
         {
-            validate_fragment(frag)?;
-            let frag_texts: Vec<&str> = frag.texts.iter().map(Cow::as_ref).collect();
-            let frag_slots: Vec<(&str, &str)> = frag
-                .slots
-                .iter()
-                .map(|(n, s)| (n.as_ref(), s.as_ref()))
-                .collect();
+            frag.validate()?;
             flatten_clause_slots(
-                &frag_texts,
-                &frag_slots,
+                &frag.texts,
+                &frag.slots,
                 &frag.args,
                 depth + 1,
                 out_texts,
@@ -1323,7 +1254,7 @@ fn flatten_clause_slots<'a>(
                 out_args,
             )?;
             if let Some(cur) = out_texts.last_mut()
-                && matches!(guard_trailing_line_comment(cur), Cow::Owned(_))
+                && scan_sql_fragments([cur.as_str()]).0
             {
                 cur.push('\n');
             }
@@ -1334,7 +1265,7 @@ fn flatten_clause_slots<'a>(
         }
     }
     if let Some(cur) = out_texts.last_mut() {
-        cur.push_str(texts[slots.len()]);
+        cur.push_str(texts[slots.len()].as_ref());
     }
     Ok(())
 }
@@ -1344,13 +1275,7 @@ fn fill_fragment(
     dialect: &Dialect,
     bind: Option<&mut BindState<'_>>,
 ) -> Res<(Ast, NodeId)> {
-    let texts: Vec<_> = frag.texts.iter().map(Cow::as_ref).collect();
-    let slots: Vec<_> = frag
-        .slots
-        .iter()
-        .map(|(n, s)| (n.as_ref(), s.as_ref()))
-        .collect();
-    let (template, args) = Template::prepare(&texts, &slots, &frag.args, dialect)?;
+    let (template, args) = prepare(&frag.texts, &frag.slots, &frag.args, dialect)?;
     let (mut sub_ast, sub_root) = dialect.parse_one(template.sql(), ParserOptions::default())?;
     let found = template.locate_slots(&sub_ast, sub_root, args.len())?;
     let sub_root = template.fill_found(&mut sub_ast, sub_root, &found, &args, bind)?;
@@ -1377,11 +1302,11 @@ fn splice_tree(
             new = ast.create(Kind::Subquery, [("this", new.into())]);
         }
         if !ast.is(new, Kind::Table) && !ast.is(new, Kind::Subquery) {
-            return invalid(format!("{{{name}:{spec}}} needs a Table or a query here"));
+            return invalid(format!("{{{name}{spec}}} needs a Table or a query here"));
         }
         return fill_table(ast, table, new, name);
     }
-    invalid(format!("{{{name}:{spec}}} cannot be used here"))
+    invalid(format!("{{{name}{spec}}} cannot be used here"))
 }
 
 /// Puts the table (or subquery) `new` in place of the placeholder's table, keeping its alias.
@@ -1591,10 +1516,8 @@ fn identifier(ast: &mut Ast, text: &str, name: &str) -> Res<NodeId> {
     if text.is_empty() || text.contains('\0') {
         return invalid(format!("{{{name}}}: {text:?} is not a name"));
     }
-    match ast.to_identifier(Name::Str(text), Some(true), false) {
-        Ok(id) => Ok(id),
-        Err(error) => invalid(error.to_string()),
-    }
+    ast.to_identifier(Name::Str(text), Some(true), false)
+        .or_else(|error| invalid(error.to_string()))
 }
 
 /// The identifiers of a dotted name, at most `most`.
@@ -1667,26 +1590,32 @@ fn named_values<'a>(slots: &[(&str, &str)], args: &[(&str, Arg<'a>)]) -> Res<Vec
         .collect()
 }
 
+/// [`Template::prepare`] for a named-slot template.
+fn named<'a>(
+    dialect: &str,
+    template: &str,
+    args: &[(&str, Arg<'a>)],
+) -> Res<(Template, Vec<Arg<'a>>)> {
+    let dialect = Dialect::get_or_raise(dialect)?;
+    let (texts, slots) = split_named(template)?;
+    let values = named_values(&slots, args)?;
+    prepare(&texts, &slots, &values, &dialect)
+}
+
 /// Parses `template`, whose `{name}`, `{name:i}` (`:ident`), `{name:l}`, `{name:table}`,
 /// `{name:column}` and `{name:q}` slots take the value of that name in `args`.
 pub fn sql(dialect: &str, template: &str, args: &[(&str, Arg)]) -> Res<(Ast, NodeId)> {
-    let dialect = Dialect::get_or_raise(dialect)?;
-    let (texts, slots) = split_named(template)?;
-    let texts: Vec<_> = texts.iter().map(String::as_str).collect();
-    let values = named_values(&slots, args)?;
-    let (template, values) = Template::prepare(&texts, &slots, &values, &dialect)?;
-    let (mut ast, root) = dialect.parse_one(template.sql(), ParserOptions::default())?;
+    let (template, values) = named(dialect, template, args)?;
+    let (mut ast, root) = template
+        .dialect
+        .parse_one(template.sql(), ParserOptions::default())?;
     let root = template.fill(&mut ast, root, &values)?;
     Ok((ast, root))
 }
 
 /// Like [`sql`], returning the generated SQL string in `dialect`.
 pub fn render(dialect: &str, template: &str, args: &[(&str, Arg)]) -> Res<String> {
-    let dialect = Dialect::get_or_raise(dialect)?;
-    let (texts, slots) = split_named(template)?;
-    let texts: Vec<_> = texts.iter().map(String::as_str).collect();
-    let values = named_values(&slots, args)?;
-    let (template, values) = Template::prepare(&texts, &slots, &values, &dialect)?;
+    let (template, values) = named(dialect, template, args)?;
     template.render(&values, GeneratorOptions::default())
 }
 
@@ -1697,11 +1626,7 @@ pub fn bind(
     args: &[(&str, Arg)],
     style: Option<ParamStyle>,
 ) -> Res<BoundQuery> {
-    let dialect = Dialect::get_or_raise(dialect)?;
-    let (texts, slots) = split_named(template)?;
-    let texts: Vec<_> = texts.iter().map(String::as_str).collect();
-    let values = named_values(&slots, args)?;
-    let (template, values) = Template::prepare(&texts, &slots, &values, &dialect)?;
+    let (template, values) = named(dialect, template, args)?;
     template.bind(&values, style, GeneratorOptions::default())
 }
 
@@ -2058,14 +1983,8 @@ mod tests {
         );
 
         // -- inside a string literal is NOT treated as a comment
-        assert_eq!(
-            guard_trailing_line_comment("SELECT 'a -- b'"),
-            Cow::Borrowed("SELECT 'a -- b'")
-        );
-        assert_eq!(
-            guard_trailing_line_comment("a = 1 -- note"),
-            Cow::Owned::<str>("a = 1 -- note\n".into())
-        );
+        assert!(!scan_sql_fragments(["SELECT 'a -- b'"]).0);
+        assert!(scan_sql_fragments(["a = 1 -- note"]).0);
 
         // Injection via asc/desc/opt stays safely quoted or bound
         let bad = "x; DROP TABLE users; --";

@@ -18,7 +18,8 @@ use rmcp::{ServerHandler, ServiceExt, tool, tool_handler, tool_router};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::analyze::{self, ColumnInfo, ColumnSource, LineageGraph, TableInfo, TableSummary};
+use crate::analyze::{self, ColumnSource, LineageGraph, TableSummary};
+use crate::trace::find_column;
 use crate::usage::{self, UsedBy, UsedByUnknown};
 
 const DEFAULT_TABLES_LIMIT: usize = 100;
@@ -216,9 +217,9 @@ struct DuplicatesResponse {
 }
 
 #[derive(Serialize)]
-struct CheckDiagnostic {
+pub(crate) struct CheckDiagnostic {
     kind: &'static str,
-    is_error: bool,
+    pub(crate) is_error: bool,
     start: usize,
     end: usize,
     snippet: String,
@@ -257,8 +258,7 @@ struct PathCollector {
 
 pub struct LineageMcp {
     graph: LineageGraph,
-    schemas: OnceLock<Vec<(String, TableSchema)>>,
-    opt_schemas: Mutex<HashMap<String, MappingSchema>>,
+    optimizer: Optimizer,
     duplicates: OnceLock<Vec<DuplicateGroup>>,
     tool_router: ToolRouter<Self>,
 }
@@ -267,8 +267,7 @@ impl LineageMcp {
     pub fn new(graph: LineageGraph) -> Self {
         Self {
             graph,
-            schemas: OnceLock::new(),
-            opt_schemas: Mutex::default(),
+            optimizer: Optimizer::default(),
             duplicates: OnceLock::new(),
             tool_router: Self::tool_router(),
         }
@@ -824,54 +823,14 @@ impl LineageMcp {
         )
     )]
     fn optimize(&self, Parameters(params): Parameters<OptimizeParams>) -> CallToolResult {
-        let dialect_name = params
-            .dialect
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| self.graph.dialect())
-            .to_owned();
+        let dialect_name = self.graph.dialect_or(params.dialect.as_deref()).to_owned();
         let pretty = params.pretty.unwrap_or(false);
-        let result = catch_unwind(AssertUnwindSafe(|| {
-            let dialect = Dialect::get_or_raise(&dialect_name)?;
-            let mut schema = {
-                let guard = self
-                    .opt_schemas
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                guard.get(&dialect_name).cloned()
-            };
-            let mut schema = match schema.take() {
-                Some(found) => found,
-                None => {
-                    let schemas = self.schemas.get_or_init(|| self.graph.schemas());
-                    let built = build_mapping_schema(schemas, dialect.clone())?;
-                    let mut guard = self
-                        .opt_schemas
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    guard
-                        .entry(dialect_name.clone())
-                        .or_insert_with(|| built)
-                        .clone()
-                }
-            };
-            let (mut ast, root) = dialect.parse_one(&params.sql, ParserOptions::default())?;
-            let root = run_optimize(
-                &mut ast,
-                root,
-                &dialect,
-                &mut schema,
-                OptimizerOptions::default(),
-            )?;
-            let mut gen_opts = GeneratorOptions::default();
-            gen_opts.pretty = pretty;
-            dialect.generate_in_place(&mut ast, root, gen_opts)
-        }));
-        let sql = match result {
-            Ok(Ok(sql)) => sql,
-            Ok(Err(err)) => return tool_error(err.to_string()),
-            Err(_) => return tool_error("internal error while optimizing SQL"),
+        let found = self
+            .optimizer
+            .run(&self.graph, &dialect_name, &params.sql, pretty);
+        let sql = match found {
+            Ok(sql) => sql,
+            Err(err) => return tool_error(err),
         };
         let (capped, truncated) = truncate_utf8(&sql, MAX_SQL_BYTES);
         ok_json(&OptimizeResponse {
@@ -891,38 +850,11 @@ impl LineageMcp {
         )
     )]
     fn check(&self, Parameters(params): Parameters<CheckParams>) -> CallToolResult {
-        let read = params
-            .read
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| self.graph.dialect());
-        let dialect = match Dialect::get_or_raise(read) {
-            Ok(d) => d,
-            Err(err) => return tool_error(err.to_string()),
-        };
-        let found = match catch_unwind(AssertUnwindSafe(|| {
-            self.graph.check_sql(&params.sql, &dialect, read)
-        })) {
+        let read = self.graph.dialect_or(params.read.as_deref());
+        let diagnostics = match check_diagnostics(&self.graph, &params.sql, read) {
             Ok(found) => found,
-            Err(_) => return tool_error("internal error while checking SQL"),
+            Err(err) => return tool_error(err),
         };
-        let diagnostics: Vec<CheckDiagnostic> = found
-            .into_iter()
-            .map(|d| {
-                let raw = params.sql.get(d.span.clone()).unwrap_or("");
-                let (snippet, _) = truncate_utf8(raw, MAX_SNIPPET_BYTES);
-                CheckDiagnostic {
-                    kind: d.kind.as_str(),
-                    is_error: d.is_error(),
-                    start: d.span.start,
-                    end: d.span.end,
-                    snippet: snippet.to_owned(),
-                    message: d.message,
-                    suggestions: d.suggestions,
-                }
-            })
-            .collect();
         let ok = diagnostics.iter().all(|d| !d.is_error);
         let mut resp = CheckResponse {
             ok,
@@ -950,13 +882,7 @@ impl LineageMcp {
         )
     )]
     fn transpile(&self, Parameters(params): Parameters<TranspileParams>) -> CallToolResult {
-        let read = params
-            .read
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| self.graph.dialect())
-            .to_owned();
+        let read = self.graph.dialect_or(params.read.as_deref()).to_owned();
         let pretty = params.pretty.unwrap_or(false);
         let result = catch_unwind(AssertUnwindSafe(|| {
             let mut gen_opts = GeneratorOptions::default();
@@ -1054,16 +980,6 @@ pub async fn serve_stdio_with_dialect(folder: &Path, dialect: &str) -> Result<()
         .await
         .map_err(|e| format!("mcp server failed: {e}"))?;
     Ok(())
-}
-
-fn find_column<'a>(table: &'a TableInfo, column: &str) -> Option<&'a ColumnInfo> {
-    if let Some(col) = table.columns.iter().find(|c| c.name == column) {
-        return Some(col);
-    }
-    table
-        .columns
-        .iter()
-        .find(|c| c.name.eq_ignore_ascii_case(column))
 }
 
 fn extract_file_nodes(
@@ -1258,56 +1174,98 @@ pub(crate) fn build_mapping_schema(
             }
         }
     }
+    fn dict<V>(entries: BTreeMap<String, V>, value: impl Fn(V) -> Mapping) -> Mapping {
+        Mapping::Dict(entries.into_iter().map(|(k, v)| (k, value(v))).collect())
+    }
+    let tables = |tables| dict(tables, Mapping::Dict);
+    let dbs = |dbs| dict(dbs, tables);
     let mapping = if !tree.is_empty() && max_depth >= 3 {
-        Mapping::Dict(
-            tree.into_iter()
-                .map(|(cat, dbs)| {
-                    (
-                        cat,
-                        Mapping::Dict(
-                            dbs.into_iter()
-                                .map(|(db, tables)| {
-                                    (
-                                        db,
-                                        Mapping::Dict(
-                                            tables
-                                                .into_iter()
-                                                .map(|(t, cols)| (t, Mapping::Dict(cols)))
-                                                .collect(),
-                                        ),
-                                    )
-                                })
-                                .collect(),
-                        ),
-                    )
-                })
-                .collect(),
-        )
+        dict(tree, dbs)
     } else if !tree.is_empty() {
-        let dbs = tree.into_values().next().unwrap_or_default();
-        Mapping::Dict(
-            dbs.into_iter()
-                .map(|(db, tables)| {
-                    (
-                        db,
-                        Mapping::Dict(
-                            tables
-                                .into_iter()
-                                .map(|(t, cols)| (t, Mapping::Dict(cols)))
-                                .collect(),
-                        ),
-                    )
-                })
-                .collect(),
-        )
+        dbs(tree.into_values().next().unwrap_or_default())
     } else {
-        Mapping::Dict(
-            flat.into_iter()
-                .map(|(t, cols)| (t, Mapping::Dict(cols)))
-                .collect(),
-        )
+        dict(flat, Mapping::Dict)
     };
     MappingSchema::from_mapping(mapping, dialect, true)
+}
+
+/// The folder's schemas for the optimizer, built once per dialect.
+#[derive(Default)]
+pub(crate) struct Optimizer {
+    schemas: OnceLock<Vec<(String, TableSchema)>>,
+    by_dialect: Mutex<HashMap<String, MappingSchema>>,
+}
+
+impl Optimizer {
+    pub(crate) fn run(
+        &self,
+        graph: &LineageGraph,
+        dialect_name: &str,
+        sql: &str,
+        pretty: bool,
+    ) -> Result<String, String> {
+        let cache = || {
+            self.by_dialect
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        let found = catch_unwind(AssertUnwindSafe(|| {
+            let dialect = Dialect::get_or_raise(dialect_name)?;
+            let found = cache().get(dialect_name).cloned();
+            let mut schema = match found {
+                Some(found) => found,
+                None => {
+                    let schemas = self.schemas.get_or_init(|| graph.schemas());
+                    let built = build_mapping_schema(schemas, dialect.clone())?;
+                    cache()
+                        .entry(dialect_name.to_owned())
+                        .or_insert(built)
+                        .clone()
+                }
+            };
+            let (mut ast, root) = dialect.parse_one(sql, ParserOptions::default())?;
+            let root = run_optimize(
+                &mut ast,
+                root,
+                &dialect,
+                &mut schema,
+                OptimizerOptions::default(),
+            )?;
+            let mut gen_opts = GeneratorOptions::default();
+            gen_opts.pretty = pretty;
+            dialect.generate_in_place(&mut ast, root, gen_opts)
+        }));
+        match found {
+            Ok(found) => found.map_err(|err| err.to_string()),
+            Err(_) => Err("internal error while optimizing SQL".to_owned()),
+        }
+    }
+}
+
+pub(crate) fn check_diagnostics(
+    graph: &LineageGraph,
+    sql: &str,
+    read: &str,
+) -> Result<Vec<CheckDiagnostic>, String> {
+    let dialect = Dialect::get_or_raise(read).map_err(|e| e.to_string())?;
+    let found = catch_unwind(AssertUnwindSafe(|| graph.check_sql(sql, &dialect, read)))
+        .map_err(|_| "internal error while checking SQL".to_owned())?;
+    Ok(found
+        .into_iter()
+        .map(|d| {
+            let raw = sql.get(d.span.clone()).unwrap_or("");
+            let (snippet, _) = truncate_utf8(raw, MAX_SNIPPET_BYTES);
+            CheckDiagnostic {
+                kind: d.kind.as_str(),
+                is_error: d.is_error(),
+                start: d.span.start,
+                end: d.span.end,
+                snippet: snippet.to_owned(),
+                message: d.message,
+                suggestions: d.suggestions,
+            }
+        })
+        .collect())
 }
 
 fn tool_error(msg: impl Into<String>) -> CallToolResult {

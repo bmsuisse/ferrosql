@@ -212,16 +212,8 @@ fn collect_meta_map<'a, V: 'a, M>(
 ) where
     &'a M: IntoIterator<Item = (&'a String, &'a V)>,
 {
-    let mut has_entries = false;
-    let mut all_maps = true;
-    for (_, v) in map {
-        has_entries = true;
-        if as_map(v).is_none() {
-            all_maps = false;
-            break;
-        }
-    }
-    if prefix.is_empty() || (has_entries && all_maps) {
+    let mut values = map.into_iter().peekable();
+    if prefix.is_empty() || (values.peek().is_some() && values.all(|(_, v)| as_map(v).is_some())) {
         for (k, v) in map {
             if prefix.is_empty() && k == MANAGED_KEY {
                 continue;
