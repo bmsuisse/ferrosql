@@ -79,7 +79,7 @@ pub struct Resolver {
     source_nodes: Option<HashMap<String, NodeId>>,
     unambiguous_columns: Option<HashMap<String, String>>,
     all_columns: Option<HashSet<String>>,
-    columns_cache: HashMap<(String, bool), Arc<[String]>>,
+    columns_cache: HashMap<(String, bool), Arc<Vec<String>>>,
     column_type_cache: HashMap<(Source, String), Option<NodeId>>,
     outer_resolvers: Option<Vec<Resolver>>,
     select_aliases: Option<HashSet<String>>,
@@ -334,7 +334,11 @@ impl Resolver {
         name: &str,
         only_visible: bool,
     ) -> Res<Vec<String>> {
-        Ok(self.shared_source_columns(c, name, only_visible)?.to_vec())
+        Ok(Vec::clone(&*self.shared_source_columns(
+            c,
+            name,
+            only_visible,
+        )?))
     }
 
     /// [`Self::get_source_columns`] without copying a cached list.
@@ -343,7 +347,7 @@ impl Resolver {
         c: &mut Context<'_>,
         name: &str,
         only_visible: bool,
-    ) -> Res<Arc<[String]>> {
+    ) -> Res<Arc<Vec<String>>> {
         let key = (name.to_owned(), only_visible);
         if let Some(found) = self.columns_cache.get(&key) {
             return Ok(found.clone());
@@ -399,7 +403,7 @@ impl Resolver {
             }
         }
 
-        let columns: Arc<[String]> = columns.into();
+        let columns = Arc::new(columns);
         self.columns_cache.insert(key, columns.clone());
         Ok(columns)
     }
