@@ -2101,7 +2101,9 @@ impl Generator {
                 | Kind::Between
                 | Kind::In
                 | Kind::Is
-                | Kind::Count => return true,
+                | Kind::Count
+                // rounds the fraction itself
+                | Kind::Rint => return true,
                 Kind::Case if self.ast.child(above, "this") == Some(node) => return true,
                 Kind::Paren
                 | Kind::Alias
@@ -2322,6 +2324,13 @@ impl Generator {
                 }
                 _ => part("this"),
             },
+            // DuckDB's keeps the type
+            Kind::Anonymous if self.ast.name(id).eq_ignore_ascii_case("ROUND_EVEN") => {
+                match self.ast.expressions(id).first().and_then(Value::as_node) {
+                    Some(value) => self.number(value, spark),
+                    None => Number::Unknown,
+                }
+            }
             Kind::Extract | Kind::Anonymous => match self.date_field(id) {
                 Some((field, _)) if field == "epoch" => Number::Double,
                 Some((field, _)) if !SECONDS.contains(&field.as_str()) => Number::Whole,

@@ -575,3 +575,20 @@ def test_epoch_of_parsed_seconds_is_whole():
 )
 def test_negative_index_of_a_list_behind_a_name_counts_from_the_end(sql):
     assert "TRY_ELEMENT_AT(" in spark(sql)
+
+
+@pytest.mark.parametrize(
+    "sql,value",
+    [
+        ("CAST(rint(extract(second from ts)) AS INT)", 60),
+        ("CAST(rint(nullif(date_part('second', ts), 0)) AS BIGINT)", 60),
+        ("sum(CAST(rint(extract(second from ts)) AS DOUBLE))", 60),
+    ],
+)
+def test_rint_rounds_the_fraction_of_seconds(sql, value):
+    assert duckdb.sql(duck(f"SELECT {sql} FROM {SECONDS}")).fetchall() == [(value,)]
+
+
+def test_integer_cast_beside_round_even_of_a_double_rounds_half_to_even():
+    written = spark("SELECT CAST(greatest(round_even(CAST(a AS DOUBLE), 0), 0.5) AS INT) FROM t")
+    assert "CAST(RINT(GREATEST(" in written
