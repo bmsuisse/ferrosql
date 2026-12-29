@@ -554,6 +554,9 @@ def test_text_as_an_operand_is_written():
     assert exp.Add(this=exp.Add(this=a.copy(), expression="b"), expression="c").sql() == "a + b + c"
     assert exp.Union(this="b", expression=exp.column("a")).sql() == "b UNION a"
     assert exp.Except(this=exp.column("a"), expression="b").sql() == "a EXCEPT b"
+    for dialect in ("", "duckdb", "mysql"):
+        assert "NULL" not in exp.IntDiv(this="b", expression=a.copy()).sql(dialect)
+    assert exp.SafeDivide(this="b", expression=a.copy()).sql() == "CASE WHEN a <> 0 THEN b / a ELSE NULL END"
     assert exp.select("x").limit(1).sql() == "SELECT x LIMIT 1"
     assert exp.Limit(expression="5").sql() == "LIMIT 5"
     assert exp.Offset(expression="5").sql() == "OFFSET 5"

@@ -2339,6 +2339,7 @@ impl Generator {
     // py: generator.py::Generator.intdiv_sql
     pub fn intdiv_sql(&mut self, id: NodeId) -> Sql {
         self.reach("intdiv_sql");
+        self.text_operands(id, &["this", "expression"])?;
         let Some(operator) = self.flags.int_div_operator else {
             // `None / x` and `x / None` both put a NULL where the operand is missing
             let this = self.child_or_null(id, "this");
@@ -2347,6 +2348,7 @@ impl Generator {
         };
         let mut node = Some(id);
         while let Some(int_div) = node.filter(|&node| self.ast.is(node, Kind::IntDiv)) {
+            self.text_operands(int_div, &["this", "expression"])?;
             let this = self.ast.child(int_div, "this");
             if let Some(this) = this
                 && !self
@@ -2818,6 +2820,7 @@ impl Generator {
 
     // py: generator.py::Generator.safedivide_sql
     pub fn safedivide_sql(&mut self, id: NodeId) -> Sql {
+        self.text_operands(id, &["this", "expression"])?;
         // `None / d` is `NULL / d`
         let n = self.child_or_null(id, "this");
         let n = self.wrapped_binary(n);
