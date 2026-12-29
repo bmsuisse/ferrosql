@@ -3,12 +3,15 @@
 # ///
 """Time ferrosql against compiled and pure sqlglot over sqlglot's 22 tpc-h queries.
 
+    uv run tools/bench.py ../sqlglot --speedup       times faster, by operation, with the 99 tpc-ds
+                                                     queries too: the table of the README
     uv run tools/bench.py ../sqlglot                 per-statement latency, throughput, memory
     uv run tools/bench.py ../sqlglot --instructions  CPU instructions per pass (needs valgrind)
     uv run tools/bench.py ../sqlglot --throughput    multi-core: threads, batches, awaitables,
                                                      and the result cache cold and warm
 
-`--pgo` measures ferrosql as a profile-guided wheel (`maturin build --release --pgo`).
+`--pgo` measures ferrosql as a profile-guided wheel (`maturin build --release --pgo`),
+`--published 0.6.2` the wheel of that version from PyPI.
 
 Each engine runs in a process and a venv of its own. Results go to stdout and, as JSON and
 markdown, to target/bench/. `$VALGRIND` names the valgrind to use.
@@ -25,6 +28,7 @@ import pathlib
 import platform
 import re
 import resource
+import runpy
 import shutil
 import statistics
 import subprocess
@@ -111,6 +115,61 @@ def cases(name, checkout):
         "optimize duckdb": (optimized("duckdb"), duck),
         "optimize databricks": (optimized("databricks"), dbx),
     }
+
+
+def operations(name, checkout):
+    """`{operation: calls}`, one query of tpc-h or tpc-ds and one dialect each."""
+    m = importlib.import_module(name)
+    optimize = importlib.import_module(name + ".optimizer").optimize
+    lineage = importlib.import_module(name + ".lineage").lineage
+    schemas = runpy.run_path(checkout / "tests/helpers.py")
+    calls = {op: [] for op in ("tokenize", "parse", "generate", "transpile", "optimize", "lineage")}
+    for suite, schema in (("tpc-h", "TPCH_SCHEMA"), ("tpc-ds", "TPCDS_SCHEMA")):
+        text = (checkout / f"tests/fixtures/optimizer/{suite}/{suite}.sql").read_text()
+        text = re.sub(r"(?m)^(--|#).*\n?", "", text)
+        # each query is followed by its optimized form
+        for duck in [s.strip() for s in text.split(";") if s.strip()][::2]:
+            tree = m.parse_one(duck, read="duckdb")
+            dbx = tree.sql("databricks")
+            columns = [name for name in tree.named_selects if name != "*"][:1]
+            args = {"schema": schemas[schema], "dialect": "duckdb"}
+            calls["tokenize"].append(lambda s=duck: m.tokenize(s, read="duckdb"))
+            calls["optimize"].append(lambda t=tree, a=args: optimize(t, **a))
+            calls["lineage"] += [lambda c=c, s=duck, a=args: lineage(c, s, **a) for c in columns]
+            for sql, read, write in ((duck, "duckdb", "databricks"), (dbx, "databricks", "duckdb")):
+                calls["parse"].append(lambda s=sql, r=read: m.parse_one(s, read=r))
+                calls["generate"].append(lambda t=tree, w=write: t.sql(w))
+                calls["transpile"].append(
+                    lambda s=sql, r=read, w=write: m.transpile(s, read=r, write=w)
+                )
+    return calls
+
+
+def best(calls, passes):
+    """Nanoseconds of the fastest of `passes` runs of each call."""
+    found = [float("inf")] * len(calls)
+    for _ in range(passes):
+        for i, call in enumerate(calls):
+            start = time.perf_counter_ns()
+            call()
+            found[i] = min(found[i], time.perf_counter_ns() - start)
+    return found
+
+
+def speedup(engines):
+    """The geometric mean over all calls of how many times faster ferrosql is."""
+    lines = ["| Operation | vs `sqlglot[c]` | vs `sqlglot` |", "|---|--:|--:|"]
+    for op in engines["ferrosql"][0]:
+        ns = {
+            name: [min(call) for call in zip(*(r[op] for r in runs))]
+            for name, runs in engines.items()
+        }
+        times = [
+            statistics.geometric_mean(a / b for a, b in zip(ns[name], ns["ferrosql"], strict=True))
+            for name in ("compiled", "pure")
+        ]
+        lines.append(f"| {op.capitalize()} | {times[0]:.0f}x | {times[1]:.0f}x |")
+    return "\n".join(lines)
 
 
 def one_pass(run, statements):
@@ -279,6 +338,16 @@ def tiny():
 def child(args):
     """Runs in the engine's venv and prints one JSON object."""
     name = "ferrosql" if args.child == "ferrosql" else "sqlglot"
+    if args.child == "compiled":
+        importlib.import_module("sqlglot.parser")
+        assert sys.modules["sqlglot.parser"].__file__.endswith(".so"), "sqlglot is not compiled"
+    if args.speedup:
+        found = {
+            # the short ones need more runs to meet a quiet moment
+            op: best(calls, 5 if op in ("optimize", "lineage") else 25)
+            for op, calls in operations(name, args.checkout).items()
+        }
+        return print(json.dumps(found))
     found = cases(name, args.checkout)
     if args.passes is not None:  # under valgrind: one warm-up pass, then `passes`
         for _ in range(1 + args.passes):
@@ -294,8 +363,6 @@ def child(args):
             for task, (run, statements) in found.items()
         }
     version = importlib.metadata.version(name)
-    if args.child == "compiled":
-        assert sys.modules["sqlglot.parser"].__file__.endswith(".so"), "sqlglot is not compiled"
     peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
     print(json.dumps({"version": version, "peak MB": peak, "tasks": tasks}))
 
@@ -311,7 +378,8 @@ def engine_python(name, pgo=False):
             install = [python, "-m", "pip", "install", "-q", "--force-reinstall", "--no-deps"]
             subprocess.run([*install, *wheels.glob("*.whl")], env=env, check=True)
         return python
-    venv = ROOT / "target" / f"bench-{name}-{sys.version_info.major}.{sys.version_info.minor}"
+    package = re.sub(r"[^\w.]+", "-", ENGINES[name])
+    venv = ROOT / "target" / f"bench-{package}-{sys.version_info.major}.{sys.version_info.minor}"
     python = venv / "bin" / "python"
     if not python.exists():
         subprocess.run([sys.executable, "-m", "venv", venv], check=True)
@@ -398,10 +466,12 @@ def main():
     parser.add_argument("checkout", type=pathlib.Path, help="a sqlglot checkout, for its fixtures")
     parser.add_argument("--engines", default=",".join(ENGINES))
     parser.add_argument("--pgo", action="store_true", help="build ferrosql with PGO")
+    parser.add_argument("--published", metavar="VERSION", help="measure this ferrosql from PyPI")
     parser.add_argument("--iterations", type=int, default=100, help="latency samples per statement")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--instructions", action="store_true")
     mode.add_argument("--throughput", action="store_true")
+    mode.add_argument("--speedup", action="store_true")
     parser.add_argument("--child", help=argparse.SUPPRESS)
     parser.add_argument("--case", help=argparse.SUPPRESS)
     parser.add_argument("--passes", type=int, help=argparse.SUPPRESS)
@@ -410,8 +480,21 @@ def main():
     if args.child:
         return child(args)
 
+    if args.published:
+        ENGINES["ferrosql"] = f"ferrosql=={args.published}"
+    if args.speedup:
+        engines = {name: [] for name in ENGINES}
+        pythons = {name: engine_python(name, args.pgo) for name in ENGINES}
+        for _ in range(3):
+            for name, python in pythons.items():
+                command = [python, __file__, args.checkout, "--child", name, "--speedup"]
+                run = subprocess.run(command, check=True, stdout=subprocess.PIPE, text=True)
+                engines[name].append(json.loads(run.stdout))
+        return print(speedup(engines))
+
     report = {"machine": machine(args.checkout), "engines": {}}
-    report["machine"]["ferrosql build"] = "release, PGO" if args.pgo else "release"
+    built = "release, PGO" if args.pgo else "release"
+    report["machine"]["ferrosql build"] = "PyPI" if args.published else built
     for name in args.engines.split(","):
         command = [engine_python(name, args.pgo), __file__, args.checkout, "--child", name]
         if args.instructions:
