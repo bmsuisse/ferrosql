@@ -7,6 +7,14 @@
     "ferrosql": "SELECT CAST(CAST('2025-04-29 18.47.18' AS TIMESTAMP) AS DATE)",
     "tree": "Select(\n  expressions=[\n    Cast(\n      this=Cast(\n        this=Literal(this='2025-04-29 18.47.18', is_string=True),\n        to=DataType(this=DType.TIMESTAMPTZ, nested=False),\n        _type=DataType(this=DType.TIMESTAMPTZ, nested=False)),\n      to=DataType(this=DType.DATE, nested=False),\n      _type=DataType(this=DType.DATE, nested=False))])"
   },
+  {
+    "why": "A second OFFSET takes its rows off the first LIMIT, so nothing is left, as DuckDB shows for the nested queries; sqlglot returns rows 5 and 6.",
+    "id": "tests.dialects.test_pipe_syntax.TestPipeSyntax.test_limit:62b28c4bb6a1",
+    "file": "tests/dialects/test_pipe_syntax.py",
+    "sqlglot": "WITH __tmp1 AS (SELECT x1, x2 FROM x) SELECT * FROM __tmp1 LIMIT 2 OFFSET 4",
+    "ferrosql": "WITH __tmp1 AS (SELECT x1, x2 FROM x) SELECT * FROM __tmp1 LIMIT 0 OFFSET 4",
+    "tree": "Select(\n  expressions=[\n    Star()],\n  from_=From(\n    this=Table(\n      this=Identifier(this=__tmp1, quoted=False))),\n  with_=With(\n    expressions=[\n      CTE(\n        this=Select(\n          expressions=[\n            Column(\n              this=Identifier(this=x1, quoted=False)),\n            Column(\n              this=Identifier(this=x2, quoted=False))],\n          from_=From(\n            this=Table(\n              this=Identifier(this=x, quoted=False)))),\n        alias=TableAlias(\n          this=Identifier(this=__tmp1, quoted=False)))]),\n  limit=Limit(\n    expression=Literal(this=0, is_string=False)),\n  offset=Offset(\n    expression=Literal(this=4, is_string=False)))"
+  },
   {"why": "`%` takes the sign of the dividend, as in DuckDB; sqlglot's takes the divisor's (Python).", "id": "extra.edge:020356942311", "expect": {"columns": ["x"], "rows": [[1], [-1], [null], [0], [0]]}},
   {"why": "NULLIF runs, as in DuckDB; sqlglot raises a NameError.", "id": "extra.edge:0c5b9cf3c8bd", "expect": {"columns": ["x"], "rows": [[null], [-7], [null], [3], [0]]}},
   {"why": "NULLIF runs, as in DuckDB; sqlglot raises a NameError.", "id": "extra.edge:17c7692b1407", "expect": {"columns": ["x"], "rows": [[null]]}},

@@ -2641,6 +2641,53 @@ impl Parser {
         Ok(cut)
     }
 
+    /// Every operator reads the result of the one before it, but a clause added to a SELECT runs
+    /// at its place in SQL's order. This moves `query` into a CTE first where that would show:
+    /// it holds one of `clauses`, or it computes its projections (`columns`: more than picks
+    /// columns, else more than `*`). sqlglot merges the clauses all the same.
+    fn pipe_cut(&mut self, query: NodeId, clauses: &[&str], columns: bool) -> Res<NodeId> {
+        let held = clauses.iter().any(|key| self.ast.get(query, key).truthy());
+        match held || !self.passes_through(query, columns) {
+            true => self.pipe_cte_keeping_name(query),
+            false => Ok(query),
+        }
+    }
+
+    fn limited(&self, query: NodeId) -> bool {
+        ["limit", "offset"]
+            .iter()
+            .any(|key| self.ast.child(query, key).is_some())
+    }
+
+    fn passes_through(&self, query: NodeId, columns: bool) -> bool {
+        self.projections(query)
+            .into_iter()
+            .all(|id| self.ast.is(id, Kind::Star) || columns && self.ast.is(id, Kind::Column))
+    }
+
+    /// Whether the new projections would read other rows, or sort by other values, if they
+    /// joined the LIMIT or ORDER BY of `query`.
+    fn disturbs_order(&self, query: NodeId, projections: &[NodeId]) -> bool {
+        const PER_ROWS: &[Kind] = &[Kind::Window, Kind::AggFunc, Kind::Explode, Kind::Unnest];
+        if self.limited(query)
+            && (projections.iter()).any(|&id| self.ast.find(id, PER_ROWS, true).is_some())
+        {
+            return true;
+        }
+        let Some(order) = self.ast.child(query, "order") else {
+            return false;
+        };
+        let sorted: Vec<&str> = (self.ast.find_all(order, &[Kind::Column], true))
+            .map(|id| self.ast.name(id))
+            .collect();
+        projections.iter().any(|&id| {
+            self.ast.is(id, Kind::Alias)
+                && sorted
+                    .iter()
+                    .any(|name| name.eq_ignore_ascii_case(self.ast.alias_or_name(id)))
+        })
+    }
+
     // py: parser.py::Parser._parse_pipe_syntax_select
     fn parse_pipe_syntax_select(&mut self, query: NodeId) -> Res<NodeId> {
         let select = self.parse_select(SelectArgs {
@@ -2650,19 +2697,35 @@ impl Parser {
         let Some(select) = select else {
             return Ok(query);
         };
-        let projections = self.projections(select);
-        let distinct = self.ast.get(select, "distinct").clone();
-        // DISTINCT reads the rows LIMIT left, so these go into a CTE first
-        let limited = ["limit", "offset"]
+        // sqlglot drops these without a word
+        let misplaced = ["from_", "joins", "where", "order", "limit", "offset"];
+        if misplaced
             .iter()
-            .any(|key| self.ast.child(query, key).is_some());
-        let query = match distinct.truthy() && limited {
+            .any(|key| self.ast.get(select, key).truthy())
+        {
+            self.raise_error("Unsupported clause in a pipe syntax SELECT.")?;
+        }
+        let projections = self.projections(select);
+        let distinct = self.ast.get(select, "distinct").truthy();
+        let mut held = vec!["group", "having", "qualify", "distinct"];
+        // DISTINCT reads the rows LIMIT left, and a GROUP BY or DISTINCT loses the order
+        if distinct || self.ast.get(select, "group").truthy() {
+            held.extend(["limit", "offset", "order"]);
+        }
+        let stars = projections.iter().any(|&id| self.ast.is(id, Kind::Star));
+        let query = match self.disturbs_order(query, &projections) {
             true => self.pipe_cte_keeping_name(query)?,
-            false => query,
+            // Plain columns may be replaced by a list which names what it wants
+            false => self.pipe_cut(query, &held, !stars || self.passes_through(query, false))?,
         };
         let query = self.ast.query_select(query, &projections, false, true)?;
-        if distinct.truthy() && self.ast.is(query, Kind::Select) {
-            self.ast.set(query, "distinct", distinct);
+        if self.ast.is(query, Kind::Select) {
+            for key in ["distinct", "group", "having", "qualify", "windows"] {
+                let clause = self.ast.get(select, key).clone();
+                if clause.truthy() {
+                    self.ast.set(query, key, clause);
+                }
+            }
         }
         self.pipe_cte_of_all(query)
     }
@@ -2699,6 +2762,21 @@ impl Parser {
     fn parse_pipe_syntax_limit(&mut self, query: NodeId) -> Res<NodeId> {
         let limit = self.parse_limit(None, false, false)?;
         let offset = self.parse_offset(None)?;
+        let skipped = match offset {
+            Some(offset) => self.count_of(offset)?,
+            None => "0".to_owned(),
+        };
+        // The new OFFSET takes rows off an earlier LIMIT, which sqlglot keeps whole
+        if !at_least("0", &skipped)?
+            && let Some(current) = self.ast.child(query, "limit")
+            && self.ast.is(current, Kind::Limit)
+            && !self.ast.is_limit_all(current)
+        {
+            let left = count_sum(&self.count_of(current)?, &skipped, true)?;
+            let left = if at_least("0", &left)? { "0" } else { &left };
+            let left = self.ast.number(left);
+            self.ast.set(current, "expression", left);
+        }
         if let Some(limit) = limit
             && self.ast.is(limit, Kind::Limit)
         {
@@ -2713,12 +2791,12 @@ impl Parser {
                 self.ast.limit(query, limit, false);
             }
         }
-        if let Some(offset) = offset {
+        if offset.is_some() {
             let current = match self.ast.child(query, "offset") {
                 Some(current) => self.count_of(current)?,
                 None => "0".to_owned(),
             };
-            let total = count_sum(&current, &self.count_of(offset)?, false)?;
+            let total = count_sum(&current, &skipped, false)?;
             let total = self.ast.number(&total);
             self.ast.offset(query, total, false);
         }
@@ -2726,13 +2804,14 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_pipe_syntax_aggregate_fields
-    fn parse_pipe_syntax_aggregate_fields(&mut self) -> Res {
+    fn parse_pipe_syntax_aggregate_fields(&mut self, ordered: bool) -> Res {
         let this = self.parse_disjunction()?;
         if self.peek_text_seq(&["GROUP", "AND"]) {
             return Ok(this);
         }
         let this = self.parse_alias(this, false)?;
-        if matches!(self.curr_type(), TokenType::ASC | TokenType::DESC) {
+        // GROUP AND ORDER BY sorts by every key, with or without ASC
+        if ordered || matches!(self.curr_type(), TokenType::ASC | TokenType::DESC) {
             return self.parse_ordered_with(this);
         }
         Ok(this)
@@ -2743,8 +2822,10 @@ impl Parser {
         &mut self,
         query: NodeId,
         group_by_exists: bool,
+        ordered: bool,
     ) -> Res<NodeId> {
-        let elements = self.parse_csv(Self::parse_pipe_syntax_aggregate_fields)?;
+        let elements =
+            self.parse_csv(|parser| parser.parse_pipe_syntax_aggregate_fields(ordered))?;
         let (mut fields, mut orders) = (Vec::new(), Vec::new());
         for element in elements {
             let mut this = element;
@@ -2774,17 +2855,36 @@ impl Parser {
         if orders.is_empty() {
             return Ok(query);
         }
+        // The keys sort before the aggregates, which sqlglot forgets here
+        if let Some(order) = self.ast.child(query, "order") {
+            orders.extend(self.projections(order));
+        }
         Ok(self.ast.order_by(query, &orders, false, false)?)
     }
 
     // py: parser.py::Parser._parse_pipe_syntax_aggregate
     fn parse_pipe_syntax_aggregate(&mut self, query: NodeId) -> Res<NodeId> {
         self.match_text_seq(&["AGGREGATE"]);
-        let mut query = self.parse_pipe_syntax_group_order_by(query, false)?;
-        if self.match_(TokenType::GROUP_BY)
-            || (self.match_text_seq(&["GROUP", "AND"]) && self.match_(TokenType::ORDER_BY))
-        {
-            query = self.parse_pipe_syntax_group_order_by(query, true)?;
+        let held = [
+            "group", "having", "qualify", "distinct", "order", "limit", "offset",
+        ];
+        let query = self.pipe_cut(query, &held, true)?;
+        let mut query = self.parse_pipe_syntax_group_order_by(query, false, false)?;
+        if self.match_(TokenType::GROUP_BY) {
+            if self.curr_type() == TokenType::ALL
+                && matches!(
+                    self.next_type,
+                    TokenType::SENTINEL | TokenType::PIPE_GT | TokenType::R_PAREN
+                )
+            {
+                self.advance();
+                let all = make!(self.ast, Kind::Group, all = true);
+                self.ast.set(query, "group", all);
+            } else {
+                query = self.parse_pipe_syntax_group_order_by(query, true, false)?;
+            }
+        } else if self.match_text_seq(&["GROUP", "AND"]) && self.match_(TokenType::ORDER_BY) {
+            query = self.parse_pipe_syntax_group_order_by(query, true, true)?;
         }
         self.pipe_cte_of_all(query)
     }
@@ -2849,7 +2949,13 @@ impl Parser {
     fn unwrapped_subquery(&mut self, node: Option<NodeId>) -> Res<NodeId> {
         let node = node.ok_or_else(|| SqlglotError::Value("missing query".to_owned()))?;
         let subquery = self.ast.assert_is(node, Kind::Subquery)?;
-        Ok(self.ast.unnest(subquery))
+        let inner = self.ast.unnest(subquery);
+        // Without parentheses these would bind to the whole set operation
+        let bound = ["order", "limit", "offset"]
+            .iter()
+            .any(|key| self.ast.child(inner, key).is_some())
+            || self.ast.is(inner, Kind::SetOperation);
+        Ok(if bound { subquery } else { inner })
     }
 
     // py: parser.py::Parser._parse_pipe_syntax_join
@@ -2858,6 +2964,14 @@ impl Parser {
             return Ok(None);
         };
         if self.ast.is(query, Kind::Select) {
+            let mut held = vec![
+                "group", "having", "qualify", "distinct", "order", "limit", "offset", "sample",
+            ];
+            let side = self.ast.text(join, "side");
+            if side.eq_ignore_ascii_case("RIGHT") || side.eq_ignore_ascii_case("FULL") {
+                held.push("where");
+            }
+            let query = self.pipe_cut(query, &held, false)?;
             let options = JoinOptions::default();
             return Ok(Some(self.ast.join(query, join, options, true, false)?));
         }
@@ -2869,9 +2983,20 @@ impl Parser {
         let Some(pivots) = self.parse_pivots()? else {
             return Ok(query);
         };
-        if let Some(from) = self.ast.child(query, "from_")
-            && let Some(table) = self.ast.child(from, "this")
-        {
+        // The pivot belongs to the table, so it would run before these. Not "joins": sqlglot's
+        // tests expect the pivot of the first table there.
+        let held = [
+            "where", "group", "having", "qualify", "distinct", "order", "limit", "offset", "sample",
+        ];
+        let mut query = self.pipe_cut(query, &held, false)?;
+        let source = |ast: &Ast, query| {
+            ast.child(query, "from_")
+                .and_then(|from| ast.child(from, "this"))
+        };
+        if source(&self.ast, query).is_some_and(|table| self.ast.get(table, "pivots").truthy()) {
+            query = self.pipe_cte_keeping_name(query)?;
+        }
+        if let Some(table) = source(&self.ast, query) {
             self.ast.set(table, "pivots", pivots);
         }
         self.pipe_cte_of_all(query)
@@ -2882,6 +3007,11 @@ impl Parser {
         self.match_text_seq(&["EXTEND"]);
         let mut projections = vec![make!(self.ast, Kind::Star)];
         projections.extend(self.parse_expressions()?);
+        let held = ["group", "having", "qualify", "distinct"];
+        let query = match self.disturbs_order(query, &projections) {
+            true => self.pipe_cte_keeping_name(query)?,
+            false => self.pipe_cut(query, &held, false)?,
+        };
         self.ast.query_select(query, &projections, false, false)?;
         self.pipe_cte_of_all(query)
     }
@@ -2889,15 +3019,31 @@ impl Parser {
     // py: parser.py::Parser._parse_pipe_syntax_tablesample
     fn parse_pipe_syntax_tablesample(&mut self, query: NodeId) -> Res<NodeId> {
         let sample = self.parse_table_sample(false)?;
-        let last_cte = self
-            .ast
-            .child(query, "with_")
-            .and_then(|with| self.ast.expressions(with).last().and_then(Value::as_node));
-        match last_cte.and_then(|cte| self.ast.child(cte, "this")) {
-            Some(this) => self.ast.set(this, "sample", sample),
-            None => self.ast.set(query, "sample", sample),
-        }
+        let query = match self.limited(query) {
+            true => self.pipe_cte_keeping_name(query)?,
+            false => query,
+        };
+        // Into the last CTE only where `query` just reads it, and it keeps the rows of its input
+        let inner = self.last_cte_read(query).filter(|&this| {
+            let reshaped = ["group", "distinct", "limit", "offset", "joins"];
+            !reshaped.iter().any(|key| self.ast.get(this, key).truthy())
+                && !(self.projections(this).iter())
+                    .any(|&id| self.ast.find(id, &[Kind::AggFunc], true).is_some())
+        });
+        self.ast.set(inner.unwrap_or(query), "sample", sample);
         Ok(query)
+    }
+
+    /// The query of the last CTE, when `query` is `SELECT * FROM` it and nothing more.
+    fn last_cte_read(&self, query: NodeId) -> Option<NodeId> {
+        let with = self.ast.child(query, "with_")?;
+        let cte = self.ast.expressions(with).last()?.as_node()?;
+        let source = self.ast.child(self.ast.child(query, "from_")?, "this")?;
+        let clauses = ["where", "joins", "order", "group", "distinct"];
+        let reads = self.ast.name(source) == self.ast.alias_or_name(cte)
+            && self.passes_through(query, false)
+            && !clauses.iter().any(|key| self.ast.get(query, key).truthy());
+        self.ast.child(cte, "this").filter(|_| reads)
     }
 
     // py: parser.py::Parser.PIPE_SYNTAX_TRANSFORM_PARSERS
@@ -2923,12 +3069,30 @@ impl Parser {
             }
             "DISTINCT" => {
                 self.advance();
+                // DISTINCT reads the projections, however they are computed
+                let query = match self.limited(query) {
+                    true => self.pipe_cte_keeping_name(query)?,
+                    false => query,
+                };
                 self.ast.distinct(query, &[], true, false)
             }
             "EXTEND" => self.parse_pipe_syntax_extend(query)?,
             "LIMIT" => self.parse_pipe_syntax_limit(query)?,
             "ORDER BY" => {
                 let order: Vec<NodeId> = self.parse_order(None, false, true)?.into_iter().collect();
+                // An expression over a computed projection would read the input's column
+                let named = order.iter().all(|&order| {
+                    self.projections(order).iter().all(|&key| {
+                        self.ast
+                            .child(key, "this")
+                            .is_some_and(|this| self.ast.is(this, Kind::Column))
+                    })
+                });
+                let query = match self.limited(query) || !named && !self.passes_through(query, true)
+                {
+                    true => self.pipe_cte_keeping_name(query)?,
+                    false => query,
+                };
                 self.ast.order_by(query, &order, false, false)?
             }
             "PIVOT" | "UNPIVOT" => self.parse_pipe_syntax_pivot(query)?,
@@ -2939,6 +3103,8 @@ impl Parser {
                 // py: `Query.where` unwraps the `Where` and drops one that has no condition
                 let condition = condition.filter(|id| self.ast.child(*id, "this").is_some());
                 let condition: Vec<NodeId> = condition.into_iter().collect();
+                let held = ["group", "having", "qualify", "limit", "offset"];
+                let query = self.pipe_cut(query, &held, true)?;
                 self.ast.where_(query, &condition, true, false)?
             }
             _ => return Ok(None),

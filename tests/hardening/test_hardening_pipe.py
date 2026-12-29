@@ -1,0 +1,163 @@
+"""Pipe syntax: every operator reads the result of the one before it. DuckDB decides."""
+
+import random
+
+import duckdb
+import pytest
+
+import ferrosql
+from ferrosql.errors import ParseError
+
+
+@pytest.fixture(scope="module")
+def con():
+    con = duckdb.connect()
+    con.execute("CREATE TABLE t (a INT, b INT, c INT)")
+    con.execute("INSERT INTO t VALUES (1,10,3),(2,20,1),(1,30,4),(3,40,1),(2,50,5),(3,10,9),(4,20,2),(1,10,3)")
+    con.execute("CREATE TABLE u (k INT, w INT)")
+    con.execute("INSERT INTO u VALUES (1,100),(1,101),(3,300),(5,500)")
+    return con
+
+
+def translate(sql: str) -> str:
+    return ferrosql.transpile(sql, read="bigquery", write="duckdb")[0]
+
+
+@pytest.mark.parametrize(
+    ("pipe", "plain"),
+    [
+        ("FROM t |> LIMIT 2 |> WHERE a > 1", "SELECT * FROM (SELECT * FROM t LIMIT 2) AS s WHERE a > 1"),
+        ("FROM t |> ORDER BY b DESC |> LIMIT 2 |> ORDER BY b",
+         "SELECT * FROM (SELECT * FROM t ORDER BY b DESC LIMIT 2) AS s ORDER BY b"),
+        ("FROM t |> LIMIT 3 |> AGGREGATE SUM(c) AS s", "SELECT SUM(c) FROM (SELECT * FROM t LIMIT 3) AS s"),
+        ("FROM t |> LIMIT 2 OFFSET 2 |> LIMIT 4 OFFSET 2", "SELECT * FROM t LIMIT 0"),
+        ("FROM t |> LIMIT 5 |> LIMIT 4 OFFSET 2", "SELECT * FROM t LIMIT 3 OFFSET 2"),
+        ("FROM t |> SELECT a, SUM(b) AS total GROUP BY a |> ORDER BY a",
+         "SELECT a, SUM(b) FROM t GROUP BY a ORDER BY a"),
+        ("FROM t |> AGGREGATE COUNT(*) GROUP AND ORDER BY a", "SELECT a, COUNT(*) FROM t GROUP BY a ORDER BY a"),
+        ("FROM t |> AGGREGATE COUNT(*) GROUP BY ALL", "SELECT COUNT(*) FROM t"),
+        ("FROM t |> ORDER BY a |> AGGREGATE SUM(c) AS s", "SELECT SUM(c) FROM t"),
+        ("FROM t |> WHERE a > 1 |> UNPIVOT(v FOR n IN (b, c)) |> ORDER BY a, n, v",
+         "SELECT * FROM (SELECT * FROM t WHERE a > 1) AS s UNPIVOT(v FOR n IN (b, c)) ORDER BY a, n, v"),
+        ("FROM t |> WHERE c > 1 |> SELECT a, b |> PIVOT(SUM(b) FOR a IN (1, 2))",
+         "SELECT * FROM (SELECT a, b FROM t WHERE c > 1) AS s PIVOT(SUM(b) FOR a IN (1, 2))"),
+        ("SELECT a + 1 AS a FROM t |> WHERE a > 2 |> ORDER BY a",
+         "SELECT * FROM (SELECT a + 1 AS a FROM t) AS s WHERE a > 2 ORDER BY a"),
+        ("FROM t |> WHERE a > 1 |> RIGHT JOIN u ON a = k |> ORDER BY k, w, a, b",
+         "SELECT * FROM (SELECT * FROM t WHERE a > 1) AS s RIGHT JOIN u ON a = k ORDER BY k, w, a, b"),
+        ("FROM t |> SELECT c |> UNION ALL (SELECT w FROM u ORDER BY w DESC LIMIT 1) |> ORDER BY c",
+         "SELECT c FROM t UNION ALL (SELECT w FROM u ORDER BY w DESC LIMIT 1) ORDER BY c"),
+    ],
+)
+def test_operators_apply_in_turn(con, pipe: str, plain: str) -> None:
+    assert con.execute(translate(pipe)).fetchall() == con.execute(plain).fetchall()
+
+
+def test_table_name_survives_the_cut(con) -> None:
+    sql = translate("FROM t |> LIMIT 3 |> WHERE t.a > 1")
+    assert con.execute(sql).fetchall() == [(2, 20, 1)]
+
+
+def test_tablesample_after_limit_samples_the_limited_rows() -> None:
+    sql = translate("FROM t |> LIMIT 2 |> TABLESAMPLE SYSTEM (50 PERCENT)")
+    assert sql.index("LIMIT 2") < sql.index("SAMPLE")
+
+
+def test_misplaced_clause_is_not_dropped() -> None:
+    with pytest.raises(ParseError):
+        translate("FROM t |> SELECT a WHERE a > 1")
+
+
+def step(r, cols, ordered, n, join):
+    """(pipe text, reference SQL with {p} for the previous query, columns, ordered)"""
+    x, y = r.choice(cols), r.choice(cols)
+    new = f"n{n}"
+    ops = ["where", "select", "extend", "agg", "order", "distinct", "as", "shadow", "window", "selgroup", "union"]
+    if ordered:
+        ops += ["limit"] * 4
+    if "a" in cols and join:
+        ops += ["join"] * 2
+    op = r.choice(ops)
+    f = "FROM ({p}) AS s"
+    if op == "where":
+        cond = f"{x} > {r.randint(0, 3)}" + (f" OR {y} < 2" if r.random() < .3 else "")
+        return f"WHERE {cond}", f"SELECT * {f} WHERE {cond}", cols, ordered
+    if op == "select":
+        keep = r.sample(cols, r.randint(1, len(cols)))
+        items = [c if r.random() < .6 else f"{c} + 1 AS {new}_{c}" for c in keep]
+        d = "DISTINCT " if r.random() < .2 else ""
+        out = [i.split(" AS ")[-1] for i in items]
+        return f"SELECT {d}{', '.join(items)}", f"SELECT {d}{', '.join(items)} {f}", out, ordered and not d
+    if op == "shadow":
+        rest = [c for c in cols if c != x]
+        items = ", ".join([f"-{x} AS {x}"] + rest)
+        return f"SELECT {items}", f"SELECT {items} {f}", [x] + rest, ordered
+    if op == "extend":
+        e = f"{x} + {y} AS {new}"
+        return f"EXTEND {e}", f"SELECT *, {e} {f}", cols + [new], ordered
+    if op == "window":
+        e = f"SUM({x}) OVER () AS {new}"
+        kind = r.choice(["EXTEND", "SELECT"])
+        if kind == "EXTEND":
+            return f"EXTEND {e}", f"SELECT *, {e} {f}", cols + [new], False
+        return f"SELECT {y}, {e}", f"SELECT {y}, {e} {f}", [y, new], False
+    if op == "agg":
+        agg, s = f"SUM({x})", new
+        kind = r.choice(["plain", "group", "groupand", "all", "aggdesc"])
+        if kind == "plain":
+            return f"AGGREGATE {agg} AS {s}, COUNT(*) AS c{n}", f"SELECT {agg} AS {s}, COUNT(*) AS c{n} {f}", [s, f"c{n}"], False
+        if kind == "all":
+            return f"AGGREGATE {agg} AS {s} GROUP BY ALL", f"SELECT {agg} AS {s} {f}", [s], False
+        if kind == "group":
+            return f"AGGREGATE {agg} AS {s} GROUP BY {y}", f"SELECT {y}, {agg} AS {s} {f} GROUP BY {y}", [y, s], False
+        if kind == "groupand":
+            d = r.choice(["", " DESC", " ASC"])
+            return (f"AGGREGATE {agg} AS {s} GROUP AND ORDER BY {y}{d}",
+                    f"SELECT {y}, {agg} AS {s} {f} GROUP BY {y} ORDER BY {y}{d or ' ASC'} NULLS {'LAST' if d == ' DESC' else 'FIRST'}", [y, s], True)
+        return (f"AGGREGATE {agg} AS {s} DESC GROUP BY {y} ASC",
+                f"SELECT {y}, {agg} AS {s} {f} GROUP BY {y} ORDER BY {y} ASC NULLS FIRST, {s} DESC NULLS LAST", [y, s], True)
+    if op == "selgroup":
+        items = f"{y}, SUM({x}) AS {new} GROUP BY {y}"
+        return f"SELECT {items}", f"SELECT {y}, SUM({x}) AS {new} {f} GROUP BY {y}", [y, new], False
+    if op == "order":
+        keys = r.sample(cols, len(cols))
+        keys = [k + r.choice(["", " DESC"]) for k in keys]
+        text = ", ".join(keys)
+        nulls = ", ".join(k + (" NULLS LAST" if k.endswith("DESC") else " NULLS FIRST") for k in keys)
+        return f"ORDER BY {text}", f"SELECT * {f} ORDER BY {nulls}", cols, True
+    if op == "limit":
+        text = f"LIMIT {r.randint(0, 5)}" + (f" OFFSET {r.randint(1, 3)}" if r.random() < .4 else "")
+        return text, f"SELECT * {f} {text}", cols, ordered
+    if op == "distinct":
+        return "DISTINCT", f"SELECT DISTINCT * {f}", cols, False
+    if op == "as":
+        return f"AS z{n}", "{p}", cols, ordered
+    if op == "union":
+        arm = f"SELECT {', '.join(str(r.randint(0, 9)) for _ in cols)}"
+        if r.random() < .5:
+            arm = f"SELECT {', '.join(str(r.randint(0, 9)) for _ in cols)} FROM u ORDER BY 1 LIMIT {r.randint(1, 3)}"
+        return f"UNION ALL ({arm})", f"SELECT * {f} UNION ALL ({arm})", cols, False
+    side = r.choice(["", "LEFT ", "RIGHT ", "FULL "])
+    j = f"{side}JOIN u ON a = k"
+    return j, f"SELECT * {f} {j}", cols + ["k", "w"], False
+
+def test_random_chains(con) -> None:
+    for seed in range(1500):
+        r = random.Random(seed)
+        pipe, plain, cols, ordered, join = ["FROM t"], "SELECT * FROM t", ["a", "b", "c"], False, True
+        if r.random() < 0.25:
+            pipe, plain = ["SELECT a + 1 AS a, b, c FROM t"], "SELECT a + 1 AS a, b, c FROM t"
+        for n in range(r.randint(1, 5)):
+            text, template, cols, ordered = step(r, cols, ordered, n, join)
+            join = join and "JOIN" not in text
+            pipe.append(text)
+            plain = template.replace("{p}", plain)
+        try:
+            want = con.execute(plain).fetchall()
+        except duckdb.Error:
+            continue
+        query = " |> ".join(pipe)
+        got = con.execute(translate(query)).fetchall()
+        if not ordered:
+            want, got = sorted(want, key=repr), sorted(got, key=repr)
+        assert got == want, query

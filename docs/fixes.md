@@ -57,6 +57,7 @@ Databricks:
 Where a sqlglot test pins output that an engine shows to be wrong (`tests/conformance/deviations.json`):
 
 - A typed literal keeps its own type under `::`: `TIMESTAMP '..'::DATE` is a `DATE`, checked against DuckDB.
+- Pipe syntax: `LIMIT 2 OFFSET 2 |> LIMIT 4 OFFSET 2` returns nothing (`LIMIT 0 OFFSET 4`), checked against DuckDB.
 
 Input that sqlglot turns into something else without an error (no sqlglot issue filed;
 `tests/python/test_silent_changes.py`). No `FIXES` entry either:
@@ -294,3 +295,11 @@ Other dialects:
   MySQL `%` format in `FROM_UNIXTIME(x, format)` is applied. <https://dev.mysql.com/doc/refman/8.4/en/date-and-time-functions.html>
 - PostgreSQL 17 `random(min, max)` keeps both bounds; DuckDB rejects it instead of reading a seed.
   <https://www.postgresql.org/docs/current/functions-math.html>
+
+Pipe syntax operators apply in turn, checked against DuckDB with random chains
+(`tests/hardening/test_hardening_pipe.py`). sqlglot adds each clause to the same `SELECT` where SQL runs
+it at another place, so ferrosql starts a CTE there: after `LIMIT`, after a computed `SELECT`, before an
+aggregate of ordered or distinct rows, before `UNPIVOT` of filtered rows. Also kept: `GROUP BY` of a pipe
+`SELECT`, `GROUP BY ALL`, the order of `GROUP AND ORDER BY`, and the parentheses of a set operand with its
+own `ORDER BY` or `LIMIT`. Kept as in sqlglot, whose tests expect it: `PIVOT` after a `JOIN` pivots the
+first table only.
