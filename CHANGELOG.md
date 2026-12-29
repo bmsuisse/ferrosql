@@ -29,8 +29,7 @@
   - An answer is `complete` only if no file can hide a consumer. String and procedural function bodies, and calls
     such as `identifier('..')`, are listed in `used_by_unknown` with the reason.
 - **Docs:** install from PyPI and crates.io, and no old version numbers in the lineage pages.
-- **Performance:** parse 7.5 %, tokenize 9.4 % and transpile 6 % less time than 0.6.0. The library file is 190 KB
-  smaller.
+- **Performance:** tokenize, parse and transpile take 2 to 3 % less time than in 0.6.0.
 
 ## 0.6.0
 
