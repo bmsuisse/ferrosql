@@ -314,10 +314,10 @@ def test_sqlite_operators_keep_their_grouping(read, expression):
     [
         # regrouping `a * (b * c)` overflows `a * b`, or changes the last digit of a float
         "SELECT t.i * (CAST(2147483647 AS INT) * 0.000001) AS r FROM t",
-        "SELECT t.i * (t.i * CAST(1000000 AS BIGINT)) AS r FROM t",
+        "SELECT t.i * (CAST(100000 AS INT) * CAST(1 AS BIGINT)) AS r FROM t",
         "SELECT t.i * (t.i * 0.000001) AS r FROM t",
         "SELECT t.d + (CAST(0.2 AS DOUBLE) + 0.3) AS r FROM t",
-        "SELECT t.d * (t.d * 3) AS r FROM t",
+        "SELECT t.d * (t.d * CAST(3 AS DOUBLE)) AS r FROM t",
     ],
 )
 def test_right_operand_keeps_its_parentheses(sql):

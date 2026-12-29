@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+
 import duckdb
 import pytest
 
@@ -225,7 +227,11 @@ def test_what_cannot_be_written_is_reported(sql: str, read: str, write: str) -> 
         ferrosql.transpile(sql, read=read, write=write, unsupported_level=ferrosql.ErrorLevel.RAISE)
 
 
-def test_assumed_list_warns_once_and_not_when_ignored(caplog):
+def test_assumed_list_warns_once_and_not_when_ignored(caplog, monkeypatch):
+    # the parity tests of the same process turn logging off
+    monkeypatch.setattr(logging.root.manager, "disable", 0)
+    monkeypatch.setattr(logging.getLogger("sqlglot"), "disabled", False)
+    caplog.set_level(logging.WARNING, logger="sqlglot")
     sql = "SELECT x[1], x[2], x[3] FROM t"
 
     def warnings(**options):

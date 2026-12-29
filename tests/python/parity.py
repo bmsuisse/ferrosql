@@ -86,11 +86,19 @@ WRONG_RESULTS = (
     ("6.0 / 2", "duckdb"),
 )
 
+# test_hardening_wrong_results.py: ORDER BY and LIMIT stay outside the DISTINCT ON emulation
+EMULATED = (
+    "SELECT DISTINCT ON (a) a, b FROM t ORDER BY a, b",
+    "SELECT DISTINCT ON (1) a, b FROM t ORDER BY 2",
+    "SELECT TOP 5 DISTINCT ON (a) a FROM t",
+)
+
 
 def fixed(case):
     """Whether a case, `(read, ..., sql)` or `(sql, ...)`, is one a fix changes."""
     return isinstance(case, tuple) and (
-        case[0] in WRONG_RESULTS
+        any(part in EMULATED for part in case)
+        or case[0] in WRONG_RESULTS
         or case[:2] in WRONG_RESULTS
         or any(case[0] == read and any(part in case[-1] for part in parts) for read, parts in FIXED.values())
     )

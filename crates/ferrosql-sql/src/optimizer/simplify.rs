@@ -82,6 +82,24 @@ const UNSIGNED_INTEGER_TYPES: [DType; 7] = [
 ];
 
 // py: expressions/datatypes.py::DataType.NUMERIC_TYPES
+const REAL_TYPES: [DType; 15] = [
+    DType::BIT,
+    DType::DOUBLE,
+    DType::FLOAT,
+    DType::BIGDECIMAL,
+    DType::DECIMAL,
+    DType::DECIMAL32,
+    DType::DECIMAL64,
+    DType::DECIMAL128,
+    DType::DECIMAL256,
+    DType::DECFLOAT,
+    DType::MONEY,
+    DType::SMALLMONEY,
+    DType::UDECIMAL,
+    DType::UDOUBLE,
+    DType::BIGNUM,
+];
+
 const EXACT_DECIMAL_TYPES: [DType; 10] = [
     DType::BIGDECIMAL,
     DType::DECIMAL,
@@ -320,13 +338,13 @@ fn simplify_parens(ast: &mut Ast, expression: NodeId, dialect: &Dialect) -> Rule
         // Regrouping a + (b + c) can change the result of month-end arithmetic
         || (ast.is(this, Kind::Add)
             && ast.is(parent, Kind::Add)
-            && (left_of_parent || regroups_exactly(ast, parent, this)))
+            && (left_of_parent || (is_numeric(ast, this) && !regroups_inexactly(ast, parent, this))))
         // a left operand never regroups when unwrapped; a right operand does unless pure Mul
         || (ast.is(this, Kind::Mul)
             && ast.is(parent, Kind::Mul)
             && (left_of_parent
                 || (is_pure_mul_chain(ast, node_arg(ast, this, "this")?)
-                    && regroups_exactly(ast, parent, this))))
+                    && !regroups_inexactly(ast, parent, this))))
         || (ast.is(this, Kind::Mul) && ast.is_any(parent, &[Kind::Add, Kind::Sub]))
     {
         return Ok(this);
@@ -342,16 +360,20 @@ fn positional(number: &str) -> Option<String> {
     Some(format!("0.{zeros}{digits}"))
 }
 
-/// `a * (b * c)` is `a * b * c` only where all three have one integer type: another type rounds
-/// differently, or overflows in `a * b`.
-fn regroups_exactly(ast: &Ast, parent: NodeId, this: NodeId) -> bool {
+/// `a * (b * c)` is not `a * b * c` where floats round by grouping, or where `a * b` has a narrower
+/// type than `c` and may overflow. Unknown types regroup as in sqlglot.
+fn regroups_inexactly(ast: &Ast, parent: NodeId, this: NodeId) -> bool {
     let operands = [(parent, "this"), (this, "this"), (this, "expression")];
     let [a, b, c] = operands.map(|(node, key)| {
         let typed = ast.child(node, key).and_then(|child| ast.type_of(child));
-        typed.and_then(|typed| ast.this(typed).as_dtype())
+        let dtype = typed.and_then(|typed| ast.this(typed).as_dtype())?;
+        let numeric = SIGNED_INTEGER_TYPES.contains(&dtype)
+            || UNSIGNED_INTEGER_TYPES.contains(&dtype)
+            || REAL_TYPES.contains(&dtype);
+        numeric.then_some(dtype)
     });
-    let integer = |t| SIGNED_INTEGER_TYPES.contains(&t) || UNSIGNED_INTEGER_TYPES.contains(&t);
-    a.is_some_and(integer) && a == b && b == c
+    let float = |t| matches!(t, Some(DType::FLOAT | DType::DOUBLE));
+    [a, b, c].into_iter().any(float) || c.is_some() && a.or(b).is_some() && a != c && b != c
 }
 
 /// DuckDB and Postgres read `~a * b` as `~(a * b)`, so under arithmetic `~` stays wrapped.
@@ -379,6 +401,12 @@ fn is_exact(ast: &Ast, id: NodeId) -> bool {
     // hide the division in a CTE: so no decimal is trusted in a statement that divides.
     let root = std::iter::successors(Some(id), |&node| ast[node].parent).last();
     ast.is_type(id, &EXACT_DECIMAL_TYPES) && !divides(root.unwrap_or(id))
+}
+
+fn is_numeric(ast: &Ast, id: NodeId) -> bool {
+    ast.is_type(id, &SIGNED_INTEGER_TYPES)
+        || ast.is_type(id, &UNSIGNED_INTEGER_TYPES)
+        || ast.is_type(id, &REAL_TYPES)
 }
 
 // py: optimizer/simplify.py::propagate_constants
@@ -1959,12 +1987,15 @@ impl<'a> Simplifier<'a> {
                 return Ok(eval_boolean(ast, expression, &num_a, &num_b));
             };
             let folded = ast.literal_number(&result.to_string());
-            // Engines read `1E-7` as a float, the operands as decimals
-            let digits = match ast.is(folded, Kind::Neg) {
-                true => ast.child(folded, "this").unwrap_or(folded),
-                false => folded,
+            // Engines read `1E-7` as a float; operands without an exponent are decimals
+            let digits = |id| match ast.child(id, "this") {
+                Some(literal) if ast.is(id, Kind::Neg) => literal,
+                _ => id,
             };
-            if let Some(plain) = positional(ast.name(digits)) {
+            let exact = !ast.name(digits(a)).contains(['e', 'E'])
+                && !ast.name(digits(b)).contains(['e', 'E']);
+            let digits = digits(folded);
+            if let Some(plain) = positional(ast.name(digits)).filter(|_| exact) {
                 ast.set(digits, "this", plain);
             }
             return Ok(Some(folded));

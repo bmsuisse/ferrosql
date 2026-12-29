@@ -213,7 +213,10 @@ pub(crate) fn parenthesize(ast: &mut crate::ast::Ast, root: NodeId) {
             let inner = precedence(ast[operand].kind);
             // An equal one on the right regroups, except in a chain of `||`. Not among comparisons:
             // `a = b LIKE c` is read from SQLite text as PostgreSQL groups it, which is written back
-            let right = !matches!(kind, Kind::Concat | Kind::ConcatWs) && left != Some(operand);
+            // A tree which nests `a * (b * c)` without parentheses is written flat, as by sqlglot
+            let chain = ast[operand].kind == kind && matches!(kind, Kind::Add | Kind::Mul);
+            let right =
+                !chain && !matches!(kind, Kind::Concat | Kind::ConcatWs) && left != Some(operand);
             if inner < own || (inner == own && right && !matches!(own, 3 | 8)) {
                 // `paren` would move the operand before it can be replaced
                 let wrapped = ast.push(Kind::Paren);

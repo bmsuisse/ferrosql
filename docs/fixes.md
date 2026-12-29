@@ -137,8 +137,9 @@ them unless said otherwise. No `FIXES` entry:
   no decimal is trusted in a statement that divides.
 - Constants of a chain are not regrouped over a float (`d + 0.1 + 0.2`), or over an unknown type when one is not
   an integer.
-- `a * (b * c)` and `a + (b + c)` keep their parentheses unless all three have one integer type: `a * b` can
-  overflow or round differently. sqlglot drops them for every product and every numeric sum.
+- `a * (b * c)` and `a + (b + c)` keep their parentheses where an operand is a float, which rounds by grouping,
+  or `c` has a wider type than `a` and `b`, so that `a * b` can overflow. sqlglot drops them for every product and
+  every numeric sum. Where no type is known they are dropped as there.
 - `canonicalize` keeps the cast of a number literal: sqlglot types `0.3` as `DOUBLE` and drops
   `CAST(0.3 AS DOUBLE)`, engines read a decimal; `ti + CAST(3 AS INT)` widens a `TINYINT` where `ti + 3` overflows.
 - DuckDB reads `~a + b` as `~(a + b)`: the optimizer keeps the parentheses of `(~a) + b`. The parser still reads a

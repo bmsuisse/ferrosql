@@ -140,7 +140,13 @@ fn keys_cast_apart(
     if ast.side(join) != "LEFT" {
         return Ok(false);
     }
-    annotate_types(ast, expression, schema, false)?;
+    // Typed on a copy: the types are no part of this rule's result
+    let position = ast.walk(expression, true).position(|node| node == join);
+    let copy = ast.copy(expression);
+    let Some(join) = position.and_then(|position| ast.walk(copy, true).nth(position)) else {
+        return Ok(false);
+    };
+    annotate_types(ast, copy, schema, false)?;
     let (source_keys, join_keys, _) = join_condition(ast, join)?;
     let family = |key: NodeId| {
         let types = [TEXT_TYPES, NUMERIC_TYPES, TEMPORAL_TYPES];
