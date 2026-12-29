@@ -81,7 +81,11 @@ impl Ast {
         let kind = self[id].kind;
         let args = args.into_iter();
         let own = &mut self[id].args;
-        own.0.reserve_exact(args.size_hint().0);
+        if own.0.capacity() == 0 {
+            own.0 = Vec::with_capacity(args.size_hint().0);
+        } else {
+            own.0.reserve_exact(args.size_hint().0);
+        }
         let mut has_child = false;
         for (key, value) in args {
             has_child |= matches!(value, Value::Node(_) | Value::List(_));
