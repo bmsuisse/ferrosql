@@ -1,10 +1,12 @@
 """What a package written against sqlglot passes in: it must be taken as sqlglot takes it."""
 
 import enum
+import gc
 import json
 import pickle
 import subprocess
 import sys
+import weakref
 from pathlib import Path
 
 import pytest
@@ -422,3 +424,15 @@ import sqlglot
 assert sqlglot.__version__ == "{release.removeprefix("v")}"
 assert ferrosql.__version__ != sqlglot.__version__
 """)
+
+
+def test_a_node_used_again_does_not_keep_the_later_trees():
+    column = exp.column("a")
+    first = select(column)
+    second = select(column)
+    assert first.selects[0] is column
+    assert second.selects[0] is not column and second.sql() == first.sql()
+    gone = weakref.ref(second)
+    del second
+    gc.collect()
+    assert gone() is None

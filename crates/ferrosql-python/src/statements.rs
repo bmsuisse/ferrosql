@@ -10,8 +10,8 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PySet, PyString, PyTuple};
 
 use super::{
-    Built, Ident, Object, Options, build, convert_value, expr_error, handle, link, parse, resolve,
-    to_column, to_table,
+    Built, Ident, Object, Options, build, convert_value, expr_error, handle, is_placed, link,
+    parse, resolve, to_column, to_table,
 };
 use super::{Node, wrap};
 
@@ -826,10 +826,13 @@ pub(super) fn method<'py>(
         Err(_) => options.take(key),
     };
     // Every positional argument, parsed; `None` and empty strings are dropped
-    let parsed = |into: Option<Kind>, prefix: &str, copy: bool| {
+    let parsed = |into: Option<Kind>, prefix: &str, keeps: bool| {
         args.iter()
             .filter(|arg| !arg.is_none() && !arg.extract::<&str>().is_ok_and(str::is_empty))
-            .map(|arg| parse(&arg, into, prefix, options.dialect.as_ref(), copy))
+            .map(|arg| {
+                let copy = copy && (!keeps || is_placed(&arg)?);
+                parse(&arg, into, prefix, options.dialect.as_ref(), copy)
+            })
             .collect::<PyResult<Vec<_>>>()
     };
     let with = |found: Vec<Bound<'py, Node>>, fun: &Rewrite| {
@@ -857,22 +860,22 @@ pub(super) fn method<'py>(
             })
         }
         "on" => {
-            let found = parsed(Some(Kind::Condition), "", copy)?;
+            let found = parsed(Some(Kind::Condition), "", false)?;
             with(found, &|ast, id, rest| ast.on(id, rest, append, copy))
         }
         "using" => {
-            let found = parsed(Some(Kind::Identifier), "", false)?;
+            let found = parsed(Some(Kind::Identifier), "", true)?;
             with(
                 found,
                 &|ast, id, rest| Ok(ast.using(id, rest, append, copy)),
             )
         }
         "set_" => {
-            let found = parsed(None, "", false)?;
+            let found = parsed(None, "", true)?;
             with(found, &|ast, id, rest| Ok(ast.set_(id, rest, append, copy)))
         }
         "hint" => {
-            let found = parsed(None, "", copy)?;
+            let found = parsed(None, "", false)?;
             with(found, &|ast, id, rest| Ok(ast.hint(id, rest, copy)))
         }
         "lock" => {

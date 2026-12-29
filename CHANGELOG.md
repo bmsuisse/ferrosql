@@ -14,7 +14,8 @@
     `ensure_collection`, `subclasses` and `AutoName`, the type aliases of `expressions` and what
     `lineage` re-exports.
   - Builders keep the node passed to them, as sqlglot does: `from_`, `select`, `join`, `order_by`, `limit`,
-    `returning` and the like copy only the query they are called on. A later change of the argument shows.
+    `returning` and the like copy only the query they are called on. A later change of the argument shows. An
+    argument which is in a tree already is still copied.
   - `ferrosql.install_as_sqlglot()` makes `import sqlglot` give ferrosql, for packages which import it themselves.
   - Assigning into `selects` of a `UNION`, `INTERSECT`, `EXCEPT`, subquery or `CREATE .. AS` changes the tree.
 

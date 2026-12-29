@@ -151,6 +151,8 @@ in trees.
 - A node keeps no Python object for text or a number: a subclass of `str` or `int` (`str` enums too) reads back as
   `str` or `int`, a subclass of `list` as a list, and a tuple subclass, set, `dict.values()` or generator as a
   tuple, which also renders more than once. A tuple is dumped and pickled as a list.
+- A builder keeps a node passed to it only while that node is in no tree yet; one which is in a tree is copied, where
+  sqlglot moves it. Trees which share a node stay alive together, so a node used for every query would keep them all.
 - Unported code raises `NotPorted` (`NotImplementedError` in Python), overridden dialect methods
   included (see above).
 - Warnings are kept in `ferrosql_core::log` until taken. The `info` record of an applied array

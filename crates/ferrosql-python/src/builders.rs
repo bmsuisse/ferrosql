@@ -7,7 +7,7 @@ use pyo3::exceptions::{PyNotImplementedError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyBytes, PyDict, PyFloat, PyList, PyString, PyTuple, PyType};
 
-use super::{Nesting, Node, Space, expr_error, handle, input, link, related, wrap};
+use super::{Nesting, Node, Space, expr_error, handle, input, link, read, related, wrap};
 use crate::api::{emit_logs, parse_one, resolve};
 use crate::errors::{ParseError, TokenError, to_py};
 use ferrosql_core::optimizer::schema::data_type_from_str;
@@ -51,6 +51,8 @@ struct Options<'py> {
     dialect: Option<Object<'py>>,
     copy: bool,
     append: bool,
+    /// The arguments are taken as [`Self::take_in`] takes them.
+    keeps: bool,
     rest: Bound<'py, PyDict>,
 }
 
@@ -64,6 +66,7 @@ impl<'py> Options<'py> {
             dialect: None,
             copy,
             append: true,
+            keeps: false,
             rest,
         };
         options.dialect = options.take("dialect")?;
@@ -90,13 +93,17 @@ impl<'py> Options<'py> {
     }
 
     fn parse(&self, value: &Object<'py>, into: Option<Kind>, prefix: &str) -> Built<'py> {
-        parse(value, into, prefix, self.dialect.as_ref(), self.copy)
+        match self.keeps {
+            true => self.take_in(value, into, prefix),
+            false => parse(value, into, prefix, self.dialect.as_ref(), self.copy),
+        }
     }
 
     /// As [`Self::parse`], but a node stays the caller's: sqlglot's builders copy the node they
     /// are called on, and of their arguments only those that they combine or check.
     fn take_in(&self, value: &Object<'py>, into: Option<Kind>, prefix: &str) -> Built<'py> {
-        parse(value, into, prefix, self.dialect.as_ref(), false)
+        let copy = self.copy && is_placed(value)?;
+        parse(value, into, prefix, self.dialect.as_ref(), copy)
     }
 
     /// The positional arguments, parsed; `None` is left out.
@@ -111,6 +118,14 @@ impl<'py> Options<'py> {
             .map(|value| self.parse(&value, into, prefix))
             .collect()
     }
+}
+
+/// Whether the value is a node in a tree already. Such a one is copied where sqlglot moves it:
+/// one which is used again and again would keep every tree it was given to alive.
+fn is_placed(value: &Object<'_>) -> PyResult<bool> {
+    let node = value.cast::<Node>().ok();
+    let placed = node.map(|node| read(node, |ast, id| ast[id].parent.is_some()));
+    Ok(placed.transpose()?.unwrap_or(false))
 }
 
 // py: expressions/core.py::maybe_parse
@@ -1194,7 +1209,7 @@ fn _query_method<'py>(
         return Ok(node.clone());
     }
     // The parsed arguments are copies already, where `copy` asks for them
-    options.copy &= is_condition || name == "distinct";
+    options.keeps = !(is_condition || name == "distinct");
     let distinct = options.flag("distinct")?.unwrap_or(true);
     let found = options.parse_all(&args, into, prefix)?;
     let mut nodes = vec![node];
