@@ -492,6 +492,10 @@ pub struct Ast {
     revision: u64,
     /// See [`Ast::set_limit`]; 0 is none.
     limit: usize,
+    /// The [`rare`] bits of the kinds the nodes may have; see [`Ast::may_hold`].
+    rare_kinds: u8,
+    /// The node last borrowed to be edited, whose `kind` may have been written since.
+    touched: usize,
     /// While > 0, mutations to nodes with `idx < frozen_before` record an undo entry so
     /// `generate(copy=True)` can mutate in place and roll back cleanly.
     frozen_before: usize,
@@ -504,6 +508,8 @@ impl Clone for Ast {
             nodes: self.nodes.clone(),
             revision: self.revision,
             limit: self.limit,
+            rare_kinds: self.rare_kinds,
+            touched: self.touched,
             frozen_before: 0,
             undo: Vec::new(),
         }
@@ -546,6 +552,26 @@ impl Ast {
         self.undo.push((id, snapshot));
     }
 
+    /// False only if no node is of `kind`, a [`rare`] one, so that a search for it can be left out.
+    pub(crate) fn may_hold(&self, kind: Kind) -> bool {
+        self.rare_kinds_now() & rare(kind) != 0
+    }
+
+    fn rare_kinds_now(&self) -> u8 {
+        let touched = self.nodes.get(self.touched);
+        self.rare_kinds | touched.map_or(0, |node| rare(node.kind))
+    }
+
+    /// [`IndexMut`] for the hot writes which leave `kind` as it is, so [`Ast::may_hold`] has
+    /// nothing to look into again.
+    fn node_mut(&mut self, id: NodeId) -> &mut Node {
+        self.revision += 1;
+        if id.idx() < self.frozen_before {
+            self.save_undo(id);
+        }
+        &mut self.nodes[id.idx()]
+    }
+
     #[doc(hidden)]
     pub fn holds(&self, id: NodeId) -> bool {
         id.idx() < self.nodes.len()
@@ -575,11 +601,19 @@ impl Index<NodeId> for Ast {
 
 impl IndexMut<NodeId> for Ast {
     fn index_mut(&mut self, id: NodeId) -> &mut Node {
-        self.revision += 1;
-        if id.idx() < self.frozen_before {
-            self.save_undo(id);
-        }
-        &mut self.nodes[id.idx()]
+        // `kind` is public: what the last borrow wrote is in place by now
+        self.rare_kinds = self.rare_kinds_now();
+        self.touched = id.idx();
+        self.node_mut(id)
+    }
+}
+
+/// The kinds whose absence [`Ast::may_hold`] knows, one bit each. Nothing subclasses them.
+const fn rare(kind: Kind) -> u8 {
+    match kind {
+        Kind::With => 1,
+        Kind::Any => 2,
+        _ => 0,
     }
 }
 

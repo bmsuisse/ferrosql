@@ -48,6 +48,7 @@ impl Ast {
     /// A detached node with no args.
     pub fn push(&mut self, kind: Kind) -> NodeId {
         let id = NodeId::from_idx(self.nodes.len());
+        self.rare_kinds |= super::rare(kind);
         self.nodes.push(Node {
             kind,
             args: Args::default(),
@@ -80,7 +81,7 @@ impl Ast {
     pub fn init<K: Into<Key>>(&mut self, id: NodeId, args: impl IntoIterator<Item = (K, Value)>) {
         let kind = self[id].kind;
         let args = args.into_iter();
-        let own = &mut self[id].args;
+        let own = &mut self.node_mut(id).args;
         if own.0.capacity() == 0 {
             own.0 = Vec::with_capacity(args.size_hint().0);
         } else {
@@ -100,13 +101,13 @@ impl Ast {
             self.init_date_trunc(id);
         }
         if !kind.info().is_primitive && has_child {
-            let args = std::mem::take(&mut self[id].args);
+            let args = std::mem::take(&mut self.node_mut(id).args);
             for (key, value) in &args.0 {
                 if matches!(value, Value::Node(_) | Value::List(_)) {
                     self.set_parent(id, key, value, None);
                 }
             }
-            self[id].args = args;
+            self.node_mut(id).args = args;
         }
         if kind.is_subclass(Kind::TimeUnit) {
             self.init_time_unit(id);
@@ -123,7 +124,7 @@ impl Ast {
             let name = self.name(unit);
             let name = unabbreviate(name).unwrap_or(name).to_uppercase();
             let var = make!(self, Kind::Var, this = name);
-            self[id].args.insert("unit".into(), var);
+            self.node_mut(id).args.insert("unit".into(), var);
             self.set_parent(id, &"unit".into(), &var.into(), None);
         } else if kind == Kind::Week {
             let name = self.child(unit, "this").map_or("", |this| self.name(this));
@@ -137,7 +138,7 @@ impl Ast {
     fn init_date_trunc(&mut self, id: NodeId) {
         let args = &self[id].args;
         let keep = args.contains_key("unabbreviate") && !args.get("unabbreviate").truthy();
-        self[id].args.remove("unabbreviate");
+        self.node_mut(id).args.remove("unabbreviate");
         let Some(unit) = self.child(id, "unit") else {
             return;
         };
@@ -148,7 +149,7 @@ impl Ast {
                 name = full.to_owned();
             }
             let literal = make!(self, Kind::Literal, this = name, is_string = true);
-            self[id].args.insert("unit".into(), literal);
+            self.node_mut(id).args.insert("unit".into(), literal);
         }
     }
 
@@ -475,17 +476,17 @@ impl Ast {
             if self.over_limit() {
                 break;
             }
-            self[copy].comments = self[node].comments.clone();
-            self[copy].empty_comments = self[node].empty_comments;
-            self[copy].empty_meta = self[node].empty_meta;
-            self[copy].dtype = self[node]
+            self.node_mut(copy).comments = self[node].comments.clone();
+            self.node_mut(copy).empty_comments = self[node].empty_comments;
+            self.node_mut(copy).empty_meta = self[node].empty_meta;
+            self.node_mut(copy).dtype = self[node]
                 .dtype
                 .map(|dtype| self.copy_later(dtype, &mut stack));
             let mut meta = self[node].meta.clone();
             for (_, value) in &mut meta.0 {
                 value.each_node_mut(&mut |id| *id = self.copy_later(*id, &mut stack));
             }
-            self[copy].meta = meta;
+            self.node_mut(copy).meta = meta;
             // The args are built in place: what `set` and `append` per child would leave
             let mut args = self[node].args.clone();
             // Those would also drop the hash, unless there is nothing to set or append
@@ -512,9 +513,9 @@ impl Ast {
                     _ => {}
                 }
             }
-            self[copy].args = args;
+            self.node_mut(copy).args = args;
             if !changed {
-                self[copy].hash = self[node].hash.clone();
+                self.node_mut(copy).hash = self[node].hash.clone();
             }
         }
         root
@@ -522,7 +523,7 @@ impl Ast {
 
     fn copy_later(&mut self, id: NodeId, stack: &mut Vec<(NodeId, NodeId)>) -> NodeId {
         let copy = self.push(self[id].kind);
-        self[copy].subclass = self[id].subclass;
+        self.node_mut(copy).subclass = self[id].subclass;
         stack.push((id, copy));
         copy
     }
@@ -545,7 +546,7 @@ impl Ast {
                         _ => value.into(),
                     },
                 };
-                self[id].meta.insert(Cow::Owned(key), value);
+                self.node_mut(id).meta.insert(Cow::Owned(key), value);
             }
         }
         let position = if prepend { 0 } else { self[id].comments.len() };
@@ -556,7 +557,7 @@ impl Ast {
 
     // py: expressions/core.py::Expression.pop_comments
     pub fn pop_comments(&mut self, id: NodeId) -> Vec<String> {
-        std::mem::take(&mut self[id].comments)
+        std::mem::take(&mut self.node_mut(id).comments)
     }
 
     pub fn cached_hash(&self, id: NodeId) -> Option<u64> {
@@ -581,12 +582,14 @@ impl Ast {
         let len = match self.get(id, &key) {
             Value::List(values) => values.len(),
             _ => {
-                self[id].args.insert(key.clone(), Value::List(Vec::new()));
+                self.node_mut(id)
+                    .args
+                    .insert(key.clone(), Value::List(Vec::new()));
                 0
             }
         };
         self.set_parent(id, &key, &value, Some(len));
-        if let Some(Value::List(values)) = self[id].args.get_mut(&key) {
+        if let Some(Value::List(values)) = self.node_mut(id).args.get_mut(&key) {
             values.push(value);
         }
     }
@@ -598,11 +601,11 @@ impl Ast {
         let value = value.into();
         self.invalidate_hash(id);
         if value.is_none() {
-            self[id].args.remove(&key);
+            self.node_mut(id).args.remove(&key);
             return;
         }
         self.set_parent(id, &key, &value, None);
-        self[id].args.insert(key, value);
+        self.node_mut(id).args.insert(key, value);
     }
 
     // py: expressions/core.py::Expression.set
@@ -617,7 +620,7 @@ impl Ast {
     ) {
         let key = key.into();
         self.invalidate_hash(id);
-        let Some(Value::List(values)) = self[id].args.get_mut(&key) else {
+        let Some(Value::List(values)) = self.node_mut(id).args.get_mut(&key) else {
             return;
         };
         let Some(at) = py_index(values.len(), index) else {
@@ -632,7 +635,8 @@ impl Ast {
                 let start = py_start(values.len(), index);
                 let moved: Vec<_> = values[start..].iter().filter_map(Value::as_node).collect();
                 for node in moved {
-                    self[node].index = self[node].index.and_then(|index| index.checked_sub(1));
+                    self.node_mut(node).index =
+                        self[node].index.and_then(|index| index.checked_sub(1));
                 }
                 return;
             }
@@ -649,7 +653,7 @@ impl Ast {
         }
         let values = Value::List(std::mem::take(values));
         self.set_parent(id, &key, &values, None);
-        self[id].args.insert(key, values);
+        self.node_mut(id).args.insert(key, values);
     }
 
     // py: expressions/core.py::Expression._set_parent
@@ -662,7 +666,7 @@ impl Ast {
     ) {
         let mut link = |child: &Value, index| {
             if let Value::Node(child) = child {
-                let child = &mut self[*child];
+                let child = &mut self.node_mut(*child);
                 child.parent = Some(id);
                 child.arg_key = Some(key.clone());
                 child.index = index;
@@ -704,7 +708,7 @@ impl Ast {
             }
         }
         if !is_self {
-            let node = &mut self[id];
+            let node = &mut self.node_mut(id);
             node.parent = None;
             node.arg_key = None;
             node.index = None;
@@ -873,7 +877,7 @@ impl Ast {
     pub fn update_positions<T: Into<Value>>(&mut self, id: NodeId, positions: [T; 4]) {
         let entries = POSITION_META_KEYS.into_iter().zip(positions);
         let entries = entries.map(|(key, position)| (Cow::Borrowed(key), position.into()));
-        self[id].meta.extend(entries);
+        self.node_mut(id).meta.extend(entries);
     }
 
     /// Copies the positions of another expression.
@@ -894,7 +898,7 @@ impl Ast {
         for key in POSITION_META_KEYS {
             if self[other].meta.contains_key(key) {
                 let position = self[other].meta.get(key).clone();
-                self[id].meta.insert(Cow::Borrowed(key), position);
+                self.node_mut(id).meta.insert(Cow::Borrowed(key), position);
             }
         }
     }
@@ -1143,5 +1147,31 @@ mod tests {
         let x = var(&mut ast, "x");
         ast.set_at(parent, "expressions", x, -4, true);
         assert_eq!(names(&ast, parent), ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn no_way_in_hides_a_with_or_any() {
+        let mut ast = Ast::new();
+        let node = var(&mut ast, "a");
+        assert!(!ast.may_hold(Kind::With) && !ast.may_hold(Kind::Any));
+        // `kind` is public: written through `&mut Node`, then seen at once and after other borrows
+        ast[node].kind = Kind::With;
+        assert!(ast.may_hold(Kind::With));
+        ast[node].kind = Kind::Var;
+        assert!(ast.may_hold(Kind::With) || !ast.may_hold(Kind::Any));
+        let other = var(&mut ast, "b");
+        ast[node].kind = Kind::Any;
+        let _ = &mut ast[other];
+        assert!(ast.may_hold(Kind::Any) && ast.clone().may_hold(Kind::Any));
+
+        let mut moved = Ast::new();
+        let written = var(&mut moved, "c");
+        moved[written].kind = Kind::With;
+        let mut host = Ast::new();
+        let _ = host.absorb(moved);
+        assert!(host.may_hold(Kind::With));
+        let mut host = Ast::new();
+        let _ = host.absorb(ast);
+        assert!(host.may_hold(Kind::Any));
     }
 }
