@@ -340,3 +340,82 @@ def test_a_comment_next_to_a_set_operator_stays(dialect):
                         if once.count("/* c */") != 1 or twice != once:
                             failed.append((sql, pretty, once, twice))
     assert not failed, f"{len(failed)} of them, first: {failed[:3]}"
+
+
+ROUTINE = "CREATE FUNCTION f(a INT) RETURNS INT {}RETURN a"
+
+
+@pytest.mark.parametrize(
+    "clauses, written",
+    [
+        ("READS SQL DATA ", ""),
+        ("MODIFIES SQL DATA ", ""),
+        ("CONTAINS SQL ", ""),
+        ("NO SQL ", ""),
+        ("SQL SECURITY DEFINER ", "SECURITY DEFINER "),
+        ("SQL SECURITY INVOKER ", "SECURITY INVOKER "),
+        ("LANGUAGE SQL CONTAINS SQL ", "LANGUAGE SQL "),
+        ("DETERMINISTIC ", "IMMUTABLE "),
+        ("NOT DETERMINISTIC ", "VOLATILE "),
+        ("READS SQL DATA DETERMINISTIC ", "STABLE "),
+    ],
+)
+def test_routine_characteristics_for_postgres(clauses, written):
+    assert _to(ROUTINE.format(clauses), "postgres") == ROUTINE.format(written)
+
+
+def test_a_deterministic_function_which_reads_a_table_is_stable():
+    sql = "CREATE FUNCTION f() RETURNS INT DETERMINISTIC RETURN (SELECT MAX(x) FROM t)"
+    assert " STABLE " in _to(sql, "postgres")
+    # PostgreSQL's own word stays
+    sql = "CREATE FUNCTION f() RETURNS INT IMMUTABLE RETURN (SELECT MAX(x) FROM t)"
+    assert ferrosql.transpile(sql, read="postgres", write="postgres") == [sql]
+
+
+@pytest.mark.parametrize(
+    "sql, expected",
+    [
+        ("SELECT f(a).b FROM t", "SELECT (F(a)).b FROM t"),
+        ("SELECT s.f(a).b FROM t", "SELECT (s.f(a)).b FROM t"),
+        ("SELECT f(a)[0].b FROM t", "SELECT (F(a))[0].b FROM t"),
+        ("SELECT CAST(a AS ARRAY<INT>)[0] FROM t", "SELECT (CAST(a AS INT[]))[1] FROM t"),
+        ("SELECT SPLIT(a, ',')[0] FROM t", "SELECT (REGEXP_SPLIT_TO_ARRAY(a, ','))[1] FROM t"),
+        ("SELECT a.b.c, xs[0].y, (a + 1)[0] FROM t", "SELECT a.b.c, xs[1].y, (a + 1)[0] FROM t"),
+    ],
+)
+def test_a_field_or_index_of_an_expression_is_parenthesized_for_postgres(sql, expected):
+    assert _to(sql, "postgres") == expected
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT MAP('a', 1) FROM t",
+        "SELECT MAP('a', 1)[b] FROM t",
+        "SELECT MAP_KEYS(m) FROM t",
+        "SELECT MAP_VALUES(m) FROM t",
+        "SELECT STR_TO_MAP(a) FROM t",
+        "SELECT MAP_CONTAINS_KEY(m, 1) FROM t",
+        "CREATE FUNCTION f(a INT) RETURNS INT LANGUAGE PYTHON AS $$return a$$",
+    ],
+)
+def test_what_postgres_lacks_is_unsupported(sql):
+    with pytest.raises(UnsupportedError):
+        _to(sql, "postgres")
+
+
+@pytest.mark.parametrize(
+    "sql, read, write, kept",
+    [
+        ("SELECT MAP_FROM_ENTRIES(xs) AS x FROM t", "databricks", "postgres", "MAP_FROM_ENTRIES(xs)"),
+        ("SELECT MAP_FROM_ENTRIES(xs) AS x FROM t", "databricks", "redshift", "MAP_FROM_ENTRIES(xs)"),
+        ("SELECT FILTER('a', 1) AS x FROM t", "athena", "bigquery", "FILTER('a', 1)"),
+        ("SELECT b'ab' AS x FROM t", "bigquery", "trino", "BYTE_STRING('ab')"),
+        ("SELECT a!b AS x FROM t", "snowflake", "postgres", "a!b"),
+    ],
+)
+def test_an_unsupported_expression_leaves_no_gap(sql, read, write, kept):
+    out = ferrosql.transpile(sql, read=read, write=write)[0]
+    assert kept in out and "SELECT AS" not in " ".join(out.split()), out
+    with pytest.raises(UnsupportedError):
+        ferrosql.transpile(sql, read=read, write=write, unsupported_level=ferrosql.ErrorLevel.RAISE)

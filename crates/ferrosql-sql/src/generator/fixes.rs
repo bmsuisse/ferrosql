@@ -169,6 +169,41 @@ impl Generator {
                 return self.several_aliases_sql(id);
             }
             Kind::Group if postgres => return self.group_by_all_sql(id),
+            // PostgreSQL takes a field or an index of a name or of parentheses only
+            Kind::Dot | Kind::Bracket if postgres => {
+                if let Some(base) = self.ast.child(id, "this")
+                    && !self.takes_field(base)
+                {
+                    let paren = self.ast.paren(base, false);
+                    self.ast.set(id, "this", paren);
+                }
+            }
+            Kind::SqlSecurityProperty if postgres => return self.security_sql(id),
+            Kind::RegexpSplit if postgres => {
+                if self.flag(id, "limit") {
+                    self.unsupported("A split with a limit is not supported")?;
+                } else {
+                    let args = ["this", "expression"].map(|key| self.ast.get(id, key).clone());
+                    return self.func("REGEXP_SPLIT_TO_ARRAY", &args).map(Some);
+                }
+            }
+            Kind::Map
+            | Kind::VarMap
+            | Kind::StarMap
+            | Kind::ToMap
+            | Kind::StrToMap
+            | Kind::MapCat
+            | Kind::MapContainsKey
+            | Kind::MapDelete
+            | Kind::MapInsert
+            | Kind::MapKeys
+            | Kind::MapPick
+            | Kind::MapSize
+            | Kind::MapValues
+                if postgres =>
+            {
+                self.unsupported("STRUCT and MAP types are not supported")?;
+            }
             Kind::Table => return self.generator_source_sql(id),
             Kind::Create => self.fix_function(id)?,
             Kind::DefaultColumnConstraint
@@ -414,14 +449,15 @@ impl Generator {
 
     /// A `RETURN` query needs parentheses; PostgreSQL has no temporary or `RETURN` table functions.
     fn fix_function(&mut self, create: NodeId) -> Result<(), SqlglotError> {
-        if !self
-            .ast
-            .text(create, "kind")
-            .eq_ignore_ascii_case("FUNCTION")
-        {
+        let postgres = self.dialect.data.name == "postgres";
+        let kind = self.ast.text(create, "kind");
+        let function = kind.eq_ignore_ascii_case("FUNCTION");
+        if postgres && (function || kind.eq_ignore_ascii_case("PROCEDURE")) {
+            self.fix_characteristics(create)?;
+        }
+        if !function {
             return Ok(());
         }
-        let postgres = self.dialect.data.name == "postgres";
         let properties = self.ast.child(create, "properties");
         let property = |kind| properties.and_then(|all| self.ast.find(all, &[kind], true));
         let temporary = property(Kind::TemporaryProperty).is_some();
@@ -463,6 +499,93 @@ impl Generator {
             self.ast.set(body, "this", query);
         }
         Ok(())
+    }
+
+    fn takes_field(&self, base: NodeId) -> bool {
+        match self.ast[base].kind {
+            // a field of a field, not a call after a schema name
+            Kind::Dot => self
+                .ast
+                .child(base, "expression")
+                .is_none_or(|field| !self.ast.is(field, Kind::Func)),
+            kind => matches!(
+                kind,
+                Kind::Column
+                    | Kind::Bracket
+                    | Kind::Paren
+                    | Kind::Subquery
+                    | Kind::Identifier
+                    | Kind::Var
+                    | Kind::Parameter
+                    | Kind::Placeholder
+                    | Kind::StructExtract
+            ),
+        }
+    }
+
+    /// PostgreSQL's clause is `SECURITY DEFINER|INVOKER`, of a function or procedure only.
+    fn security_sql(&mut self, id: NodeId) -> Result<Option<String>, SqlglotError> {
+        let create = self.ast[id].parent.and_then(|all| self.ast[all].parent);
+        let routine = create.is_some_and(|create| {
+            let kind = self.ast.text(create, "kind");
+            kind.eq_ignore_ascii_case("FUNCTION") || kind.eq_ignore_ascii_case("PROCEDURE")
+        });
+        if !routine {
+            self.unsupported("SQL SECURITY is not supported")?;
+            return Ok(None);
+        }
+        Ok(Some(format!("SECURITY {}", self.sql_key(id, "this")?)))
+    }
+
+    /// What PostgreSQL has no clause for (`docs/fixes.md`).
+    fn fix_characteristics(&mut self, create: NodeId) -> Result<(), SqlglotError> {
+        let Some(properties) = self.ast.child(create, "properties") else {
+            return Ok(());
+        };
+        let body = self.ast.child(create, "expression");
+        let reads = body.is_some_and(|body| self.ast.find(body, &[Kind::Table], true).is_some());
+        for property in self.nodes(properties, "expressions") {
+            match self.ast[property].kind {
+                // only describes the body
+                Kind::SqlReadWriteProperty => {
+                    let data = self.ast.name(property).starts_with("READS");
+                    self.ast.pop(property);
+                    if data {
+                        self.stable_if_immutable(properties);
+                    }
+                }
+                // Spark's `DETERMINISTIC` may read tables, PostgreSQL's `IMMUTABLE` may not
+                Kind::StabilityProperty if reads => self.stable_if_immutable(properties),
+                Kind::LanguageProperty => {
+                    let language = self.ast.child(property, "this");
+                    let language = language.map_or("", |name| self.ast.name(name));
+                    if ["python", "scala", "java", "r"]
+                        .iter()
+                        .any(|other| language.eq_ignore_ascii_case(other))
+                    {
+                        let message = format!("LANGUAGE {language} is not supported");
+                        self.unsupported(&message)?;
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn stable_if_immutable(&mut self, properties: NodeId) {
+        let immutable = self
+            .nodes(properties, "expressions")
+            .into_iter()
+            .find(|&property| {
+                self.ast.is(property, Kind::StabilityProperty)
+                    && self.ast[property].meta.get(FROM_SPARK).truthy()
+                    && self.ast.name(property) == "IMMUTABLE"
+            });
+        if let Some(property) = immutable {
+            let stable = self.ast.string("STABLE");
+            self.ast.set(property, "this", stable);
+        }
     }
 
     /// Whether `name` is a reserved word of PostgreSQL used as a name, which is quoted: a column,

@@ -2924,10 +2924,12 @@ impl Generator {
     // py: generator.py::Generator.functionspecification_sql
     // py: generator.py::Generator.modelattribute_sql
     pub fn unsupported_empty_sql(&mut self, id: NodeId) -> Sql {
-        self.unsupported(match self.ast.is(id, Kind::ModelAttribute) {
-            true => "The model!attribute syntax is not supported",
-            false => "Unsupported Inline UDFs syntax",
-        })?;
+        if self.ast.is(id, Kind::ModelAttribute) {
+            self.unsupported("The model!attribute syntax is not supported")?;
+            let this = self.sql_key(id, "this")?;
+            return Ok(format!("{this}!{}", self.sql_key(id, "expression")?));
+        }
+        self.unsupported("Unsupported Inline UDFs syntax")?;
         Ok(String::new())
     }
 
