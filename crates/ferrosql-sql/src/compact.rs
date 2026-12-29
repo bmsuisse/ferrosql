@@ -1417,6 +1417,15 @@ impl Parser<'_> {
             [T::Comma; 2]
         };
         while count < 3 && self.eat(separators[count - 1]) {
+            // DuckDB and Databricks start `substring(s, 0, n)` elsewhere
+            let token = self.token();
+            if name == "SUBSTRING"
+                && count == 1
+                && token.kind == T::Number
+                && self.source[token.start as usize] == b'0'
+            {
+                return None;
+            }
             let next = self.expression(least)?;
             let kind = self.nodes[next as usize].kind;
             bare &=

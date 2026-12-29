@@ -310,3 +310,5 @@ reads differently. No `FIXES` entry.
 - The index of a lambda, `(x, i) -> ..` in `filter` and `transform`, starts at 0 in Spark and Databricks and at 1 in
   DuckDB: `i` is read as `(i - 1)` or `(i + 1)`. In a subscript that is not shifted either (`a[i]`), it stays.
   <https://docs.databricks.com/aws/en/sql/language-manual/functions/transform>
+- DuckDB `left(s, -n)` and `right(s, -n)` drop `n` characters (Spark: empty), and `substring(s, 0, n)` takes `n - 1`,
+  as position 0 is before the string. Literal arguments only. <https://duckdb.org/docs/current/sql/functions/text>

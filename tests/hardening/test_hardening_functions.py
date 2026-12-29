@@ -137,3 +137,23 @@ def test_lambda_index_of_the_same_dialect_stays(dialect):
     sql = "SELECT TRANSFORM(a, (x, i) -> x + i)"
     assert "- 1" not in ferrosql.transpile(sql, read=dialect, write=dialect)[0]
     assert "+ 1" not in ferrosql.transpile(sql, read=dialect, write=dialect)[0]
+
+
+@pytest.mark.parametrize(
+    "sql,expected,value",
+    [
+        ("SELECT left('abc', -1)", "SELECT LEFT('abc', LENGTH('abc') - 1)", "ab"),
+        ("SELECT right('abc', -2)", "SELECT RIGHT('abc', LENGTH('abc') - 2)", "c"),
+        ("SELECT substring('hello', 0, 3)", "SELECT SUBSTRING('hello', 1, 2)", "he"),
+        ("SELECT substr('hello', 0, 0)", "SELECT SUBSTRING('hello', 1, 0)", ""),
+        ("SELECT substring('hello' FROM 0 FOR 3)", "SELECT SUBSTRING('hello', 1, 2)", "he"),
+        ("SELECT substring('hello', 0)", "SELECT SUBSTRING('hello', 0)", "hello"),
+    ],
+)
+def test_duckdb_string_bounds(sql, expected, value):
+    assert spark(sql) == expected
+    assert duckdb.sql(sql).fetchall() == [(value,)]
+
+
+def test_substring_from_zero_in_spark_stays():
+    assert spark("SELECT substring('hello', 0, 3)", "databricks") == "SELECT SUBSTRING('hello', 0, 3)"

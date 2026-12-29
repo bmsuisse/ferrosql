@@ -5,6 +5,7 @@ use crate::ast::{
 use crate::dialects::GeneratorClass;
 
 use super::{Generator, Sql};
+use crate::dialects::helpers::int_value;
 use crate::expressions::Convert;
 use crate::dialects::PropertiesLocation;
 use crate::errors::SqlglotError;
@@ -819,6 +820,9 @@ impl Generator {
         if indexed && self.ast[id].meta.get(FROM_DUCKDB).truthy() {
             self.rebase_lambda_index(id, Kind::Add);
         }
+        if self.ast[id].meta.get(FROM_DUCKDB).truthy() {
+            self.duckdb_string_bounds(id)?;
+        }
         if !self.ast[id].meta.get(FROM_SPARK).truthy() {
             return Ok(None);
         }
@@ -1193,6 +1197,56 @@ impl Generator {
             }
             _ => Ok(None),
         }
+    }
+
+    /// DuckDB's `left(s, -n)` drops the last `n`, and its `substring(s, 0, n)` counts a position
+    /// before the string. Spark gives an empty string and starts at the first character.
+    // ponytail: literal arguments only; a negative column value still gives Spark's answer
+    fn duckdb_string_bounds(&mut self, id: NodeId) -> Result<(), super::SqlglotError> {
+        match self.ast[id].kind {
+            Kind::Left | Kind::Right => {
+                let (Some(this), Some(count)) = (
+                    self.ast.child(id, "this"),
+                    self.ast.child(id, "expression"),
+                ) else {
+                    return Ok(());
+                };
+                let Some(dropped @ ..0) = int_value(&self.ast, count) else {
+                    return Ok(());
+                };
+                if self.volatile(this)? {
+                    return self.unsupported("A negative length needs the value twice");
+                }
+                let this = self.ast.copy(this);
+                let length = self.ast.create(Kind::Length, [("this", this.into())]);
+                let dropped = self.ast.number(&dropped.unsigned_abs().to_string());
+                let dropped = Convert::Node(dropped);
+                let kept = self.ast.binop(length, Kind::Sub, &dropped, false);
+                self.ast.set(id, "expression", kept);
+            }
+            Kind::Substring => {
+                let (Some(start), Some(length)) =
+                    (self.ast.child(id, "start"), self.ast.child(id, "length"))
+                else {
+                    return Ok(());
+                };
+                if int_value(&self.ast, start) != Some(0) {
+                    return Ok(());
+                }
+                let length = match int_value(&self.ast, length) {
+                    Some(length) => self.ast.number(&length.saturating_sub(1).max(0).to_string()),
+                    None => {
+                        let one = Convert::Node(self.ast.number("1"));
+                        self.ast.binop(length, Kind::Sub, &one, false)
+                    }
+                };
+                let first = self.ast.number("1");
+                self.ast.set(id, "start", first);
+                self.ast.set(id, "length", length);
+            }
+            _ => {}
+        }
+        Ok(())
     }
 
     /// Spark counts the index of `(x, i) -> ..` from 0, DuckDB from 1.
