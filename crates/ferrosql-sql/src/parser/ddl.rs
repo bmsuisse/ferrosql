@@ -469,9 +469,9 @@ impl Parser {
                     self.extend_properties(&mut properties, Some(props));
                 }
             } else {
-                // T-SQL's `CREATE TABLE .. AS SELECT` needs its `AS`: a query without it is the
+                // T-SQL's `CREATE TABLE .. AS SELECT` needs its `AS`: a `SELECT` without it is the
                 // next statement
-                if !(self.script && create_type == TokenType::TABLE && !has_alias) {
+                if !(create_type == TokenType::TABLE && !has_alias && self.reserved()) {
                     expression = self.parse_ddl_select()?;
                 }
 

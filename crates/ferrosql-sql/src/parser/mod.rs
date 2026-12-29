@@ -1277,6 +1277,8 @@ impl Parser {
         !self.script
             || self.index <= 0
             || crate::parsers::tsql::follows(&self.tokens, self.index as usize)
+                // A `BEGIN` which ends the script after a statement opens nothing: `SELECT begin`
+                && (self.curr_type() != TokenType::BEGIN || self.has_next() || self.has_next_chunk())
     }
 
     /// The whole of a T-SQL script which cannot be read, as one `Command`.

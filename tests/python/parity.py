@@ -131,6 +131,55 @@ CHANGED_SCRIPTS = (
     "e.ArrayFilter(this=col(",
 )
 
+# test_hardening_tsql_blocks.py: no T-SQL. A statement's word ends the statement before it, and what cannot
+# be read is kept as written at IGNORE and WARN, where sqlglot drops or invents parts (docs/fixes.md)
+READER = {
+    'SET x',
+    'CREATE PROC',
+    'SELECT a:b::',
+    'SELECT {a: 1',
+    'SELECT a:b[x]',
+    'GRANT ON t TO a',
+    'CREATE PROCEDURE',
+    'CREATE SCHEMA (a)',
+    'FROM t |> SET a = 1',
+    'INSERT INTO t SET a',
+    'CREATE TABLE t (a s.',
+    'CREATE VIEW v SHOW x',
+    'GRANT SELECT ON t TO',
+    'CREATE TABLE t SHOW x',
+    'DROP SCHEMA ( /* c */',
+    'CREATE SCHEMA s CALL x',
+    'SET CHARACTER SET utf8',
+    'INSERT INTO t SET a + 1',
+    'INSERT OVERWRITE t SET 1',
+    'GRANT SELECT ON t TO ROLE',
+    'INSERT INTO t SET a = 1, b',
+    'ALTER TABLE t ALTER DISTKEY',
+    'EXPLAIN FORMAT=JSON SELECT 1',
+    'CREATE FUNCTION f() AS SHOW x',
+    'CREATE TABLE t (a INT) ENGINE=',
+    'WITH a AS (SELECT 1) SET x = 1',
+    'CREATE TABLE t (a INT) LOCK=NONE',
+    'CREATE TABLE t (a INT) SORTKEY 1',
+    'SELECT a:b, a:b.c[0]::INT, a:[0]',
+    'WITH a AS (SELECT 1) SHOW TABLES',
+    'CREATE PROCEDURE p AS SHOW TABLES',
+    'CREATE VIEW v AS EXPLAIN SELECT 1',
+    'CREATE TABLE t (a INT) CLUSTERED x',
+    'CREATE TABLE t (a INT) SHOW TABLES',
+    'SELECT IF(a, b, c), IF a THEN b END',
+    'CREATE PROCEDURE p WITH x AS SELECT 1',
+    'CREATE TABLE t (a INT REFERENCES u ON',
+    'CREATE TABLE t (a INT, UNIQUE (a) USING 1)',
+    'CREATE TABLE t (a INT, FOREIGN KEY (a) ON x)',
+    "CREATE FUNCTION f() RETURNS TABLE <a INT AS 'x'",
+    'FROM t |> WINDOW SUM(a) OVER () AS w |> CALL f()',
+    'ALTER TABLE t DROP COLUMN IF EXISTS a, IF EXISTS b',
+    'FROM t |> AS x |> EXTEND 1 AS y |> DROP y |> RENAME a AS b',
+    'CREATE TABLE t (a INT REFERENCES u NOT ENFORCED DEFERRABLE MATCH FULL ON a)',
+}
+
 
 def changed(case):
     if isinstance(case, str):
@@ -146,6 +195,7 @@ def fixed(case):
     """Whether a case, `(read, ..., sql)` or `(sql, ...)`, is one a fix changes."""
     return isinstance(case, tuple) and (
         case[0] in WRONG_RESULTS
+        or case[0] in ("tsql", "fabric") and case[-1] in READER
         or case[:2] in WRONG_RESULTS
         or any(case[0] == read and any(part in case[-1] for part in parts) for read, parts in FIXED.values())
     )

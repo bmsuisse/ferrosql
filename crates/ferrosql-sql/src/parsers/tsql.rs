@@ -543,8 +543,12 @@ pub(crate) fn starter(tokens: &[Token], i: usize) -> Option<&'static str> {
     let next = tokens.get(i + 1);
     let starts = match word {
         "GO" => i == 0 || tokens[i - 1].line < token.line,
+        // `DROP TABLE IF EXISTS t` is no `IF`: its `EXISTS` takes a query in parentheses
+        "IF" => !is(tokens, i + 1, "EXISTS") || is(tokens, i + 2, "("),
         // A cursor's, not `OFFSET`'s `FETCH FIRST 1 ROWS ONLY`
-        "FETCH" => !is(tokens, i + 3, "ROWS") && !is(tokens, i + 3, "ROW"),
+        "FETCH" => {
+            is(tokens, i + 2, "FROM") || !(is(tokens, i + 3, "ROWS") || is(tokens, i + 3, "ROW"))
+        }
         // Not reserved: `THROW` alone, or with its number
         "THROW" => next.is_none_or(|next| {
             matches!(next.token_type, TokenType::NUMBER | TokenType::SEMICOLON)
@@ -575,8 +579,7 @@ pub(crate) fn labels(tokens: &[Token], i: usize) -> bool {
 
 /// Whether a statement may follow another at `i` with no `;` between them.
 pub(crate) fn follows(tokens: &[Token], i: usize) -> bool {
-    // A `BEGIN` with nothing after the statement before it opens nothing: `SELECT begin`
-    starter(tokens, i).is_some_and(|word| word != "BEGIN" || i == 0 || i + 1 < tokens.len())
+    starter(tokens, i).is_some()
         || labels(tokens, i)
         || tokens.get(i).is_some_and(|token| {
             matches!(
@@ -698,7 +701,6 @@ pub(crate) fn modules(tokens: &[Token]) -> (Vec<Range<usize>>, Vec<usize>) {
             (head..done).any(|i| {
                 destructive(tokens, i).is_some()
                     || matches!(starter(tokens, i), Some("IF" | "WHILE"))
-                        && !(is(tokens, i + 1, "EXISTS") && !is(tokens, i + 2, "("))
             })
         });
         match read {

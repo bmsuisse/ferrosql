@@ -184,6 +184,7 @@ must not lose one.
   follows its condition without a `;`. One `;` may stand before `ELSE`
   (<https://learn.microsoft.com/en-us/sql/t-sql/language-elements/if-else-transact-sql>). sqlglot puts the statements
   which follow into the body.
+  An `EXEC` after the condition starts the body (sqlglot reads it as the condition's alias).
 - T-SQL: a trigger or an altered module is one `Command` up to its `GO`. With an `IF`, a `WHILE` or a destructive
   statement in it, the `Command` is its head (`CREATE TRIGGER .. AS`) and the body is read as the statements which
   follow, so none is hidden in text. These then look like statements of the batch: the head says whose they are.

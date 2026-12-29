@@ -772,6 +772,16 @@ def test_no_statement_of_a_word_which_starts_none(sql):
         trees(sql)
 
 
+def test_if_exists_without_parentheses_is_no_if():
+    sql = "ALTER TABLE t DROP IF EXISTS COLUMN a"
+    assert written(sql) == [sql]
+
+
+def test_a_cursor_may_be_named_rows():
+    sql = "SELECT 1\nFETCH NEXT FROM rows\nDELETE FROM t"
+    assert written(sql) == ["SELECT 1", "FETCH NEXT FROM rows", "DELETE FROM t"]
+
+
 def test_default_values_is_kept_elsewhere():
     assert ferrosql.transpile("INSERT INTO t DEFAULT VALUES", "tsql", "postgres") == ["INSERT INTO t DEFAULT VALUES"]
 
