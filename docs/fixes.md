@@ -161,7 +161,9 @@ them unless said otherwise. No `FIXES` entry:
   the join goes, as in sqlglot.
 - [#9129](https://github.com/tobymao/sqlglot/issues/9129): where `DISTINCT ON` or `QUALIFY` is emulated with a
   subquery, `ORDER BY`, `LIMIT`, `OFFSET` and the `DISTINCT` of a `QUALIFY` query apply outside it, and a
-  `DISTINCT ON` key naming an output column or a position reads that column inside the window. Without a limit the
+  `DISTINCT ON` key naming an output column or a position reads that column inside the window. A sort key which is
+  not an output column (an aggregate, a window, a column an alias hides) is computed inside as a helper column and
+  sorted by outside, and `DISTINCT ON` with `QUALIFY` filters before it picks the first rows. Without a limit the
   order is only repeated outside if every key is an output column; sqlglot's tests pin the other outputs.
 - [#9605](https://github.com/tobymao/sqlglot/issues/9605): `lineage` follows a column of `UNION BY NAME` by its
   name, and knows the columns only the right operand has. It still raises, as sqlglot's tests pin, for a column of

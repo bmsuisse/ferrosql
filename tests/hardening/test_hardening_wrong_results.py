@@ -349,3 +349,52 @@ def test_filtered_comma_source_before_a_right_join_stays_a_subquery():
     sql = "SELECT a.x, s.y, c.z FROM a, (SELECT b.y AS y FROM b WHERE b.y > 10) AS s RIGHT JOIN c ON s.y = c.z"
     out = optimized(sql)
     assert sorted(con.execute(out).fetchall(), key=repr) == sorted(con.execute(sql).fetchall(), key=repr), out
+
+
+SORTED_OUTSIDE = [
+    "SELECT j FROM t GROUP BY j QUALIFY row_number() OVER (ORDER BY j) <= 2 ORDER BY count(*) DESC, j",
+    "SELECT j FROM t GROUP BY j QUALIFY row_number() OVER (ORDER BY j) <= 2 ORDER BY count(*) DESC, j LIMIT 2",
+    "SELECT DISTINCT ON (j) j, i FROM t GROUP BY j, i ORDER BY j, count(*) DESC, i",
+    "SELECT DISTINCT ON (j) j, i FROM t GROUP BY j, i ORDER BY j, count(*) DESC, i LIMIT 2",
+    "SELECT id FROM t QUALIFY row_number() OVER (PARTITION BY j ORDER BY id) = 1 ORDER BY row_number() OVER (ORDER BY i)",
+    "SELECT id FROM t QUALIFY row_number() OVER (PARTITION BY j ORDER BY id) = 1 ORDER BY row_number() OVER (ORDER BY i) LIMIT 2",
+    "SELECT id, -i AS i FROM t QUALIFY row_number() OVER (PARTITION BY j ORDER BY id) = 1 ORDER BY i + 0",
+    "SELECT id, -i AS i FROM t QUALIFY row_number() OVER (PARTITION BY j ORDER BY id) = 1 ORDER BY i + 0 LIMIT 2",
+    "SELECT id, j AS i FROM t QUALIFY row_number() OVER (PARTITION BY j ORDER BY id) = 1 ORDER BY i + 0, id LIMIT 2",
+    "SELECT id AS k FROM t QUALIFY row_number() OVER (PARTITION BY j ORDER BY id) = 1 ORDER BY k + 0 DESC LIMIT 2",
+    "SELECT * FROM t JOIN u ON t.j = u.j QUALIFY row_number() OVER (PARTITION BY t.j ORDER BY t.id) = 1 ORDER BY u.id LIMIT 9",
+    "SELECT t.id FROM t JOIN u ON t.j = u.j QUALIFY row_number() OVER (PARTITION BY t.j ORDER BY t.id) = 1 ORDER BY u.id LIMIT 9",
+    "SELECT DISTINCT ON (j) id, j FROM t QUALIFY row_number() OVER (ORDER BY i) > 1 ORDER BY j, id",
+    "SELECT DISTINCT ON (abs(j)) id, i FROM t QUALIFY row_number() OVER (ORDER BY i) > 1 ORDER BY abs(j), id DESC LIMIT 2",
+    "SELECT DISTINCT ON (j) * FROM t QUALIFY row_number() OVER (ORDER BY i) > 1 ORDER BY j, id",
+]
+
+
+@pytest.mark.parametrize("write", ["postgres", "sqlite", "databricks", "mysql"])
+@pytest.mark.parametrize("sql", SORTED_OUTSIDE)
+def test_sort_keys_keep_their_meaning_outside_the_emulation(sql, write):
+    rows = (
+        "CREATE TABLE t (id INT, i INT, j INT)",
+        "INSERT INTO t VALUES (1, 7, 2), (2, -7, 2), (3, 3, 1), (4, 5, 3)",
+        "CREATE TABLE u (id INT, j INT)",
+        "INSERT INTO u VALUES (30, 1), (10, 3), (20, 2)",
+    )
+    duck = duckdb.connect()
+    lite = sqlite3.connect(":memory:")
+    for statement in rows:
+        duck.execute(statement)
+        lite.execute(statement)
+    want = duck.execute(sql).fetchall()
+    out = ferrosql.transpile(sql, "duckdb", write)[0]
+    con = lite if write == "sqlite" else duck
+    got = con.execute(out.replace("`", '"')).fetchall()
+    if "*" in sql:  # the helper columns show under `*`
+        got = [row[: len(want[0])] for row in got]
+    assert got == want, out
+
+
+def test_column_aliases_keep_the_sort_key_on_its_column() -> None:
+    sql = "SELECT q.c0 FROM (SELECT DISTINCT ON (i) -i AS i, j FROM g ORDER BY i) AS q(c0, c1)"
+    [out] = ferrosql.transpile(sql, read="duckdb", write="sqlite")
+
+    assert "ORDER BY c0" in out
