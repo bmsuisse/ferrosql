@@ -319,7 +319,8 @@ pub(crate) struct ParserTables {
 }
 
 fn parser_tables(class: ParserClass) -> &'static ParserTables {
-    static CACHE: [OnceLock<ParserTables>; 64] = [const { OnceLock::new() }; 64];
+    // Boxed here and below: tables held in the array would add 200 KB to the library file
+    static CACHE: [OnceLock<Box<ParserTables>>; 64] = [const { OnceLock::new() }; 64];
     CACHE[class as usize].get_or_init(|| {
         let flags = class.flags();
         let hooks = parser_hooks(class);
@@ -443,7 +444,7 @@ fn parser_tables(class: ParserClass) -> &'static ParserTables {
             ParserHooks::BASE.statement.parse_batch_statements,
         );
 
-        ParserTables {
+        Box::new(ParserTables {
             primary_parsers,
             string_parsers,
             numeric_parsers: TokenTable::from_diff(
@@ -487,7 +488,7 @@ fn parser_tables(class: ParserClass) -> &'static ParserTables {
             base_number_primary,
             base_string_primary,
             default_batch_statements,
-        }
+        })
     })
 }
 
@@ -582,13 +583,13 @@ pub struct Parser {
 
 /// The hook table of `class`, built once per class.
 fn parser_hooks(class: ParserClass) -> &'static ParserHooks {
-    static CACHE: [OnceLock<ParserHooks>; 64] = [const { OnceLock::new() }; 64];
+    static CACHE: [OnceLock<Box<ParserHooks>>; 64] = [const { OnceLock::new() }; 64];
     CACHE[class as usize].get_or_init(|| {
         let mut hooks = ParserHooks::BASE;
         for class in class.lineage() {
             (crate::parsers::port(*class).hooks)(&mut hooks);
         }
-        hooks
+        Box::new(hooks)
     })
 }
 
