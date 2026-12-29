@@ -1209,6 +1209,12 @@ impl Generator {
                 "CASE WHEN NOT {json} IS NULL THEN COALESCE({length}, 0) END"
             )));
         }
+        // DuckDB's second argument says what to do with bad bytes, Spark's is a charset.
+        if name == "DECODE" && args.len() == 2 && self.ast[id].meta.get(FROM_DUCKDB).truthy() {
+            self.unsupported("DECODE has no mode for bytes which are not UTF-8")?;
+            args[1] = "'utf-8'".into();
+            return self.func(&name, &args).map(Some);
+        }
         if name == "DATE_PART" {
             return self.weekday_part(id);
         }

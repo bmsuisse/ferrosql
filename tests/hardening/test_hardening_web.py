@@ -83,6 +83,10 @@ def test_duckdb_arguments_are_kept(statement):
     same(CALLS, statement)
 
 
+def test_the_mode_of_duckdb_decode_is_no_charset_for_spark():
+    assert sql("SELECT decode(b, 'replace') FROM t", "duckdb", "databricks") == "SELECT DECODE(b, 'utf-8') FROM t"
+
+
 def test_postgres_date_trunc_of_a_column_unit():
     assert sql("SELECT date_trunc(part, t) FROM c", "postgres") == "SELECT DATE_TRUNC(part, t) FROM c"
 
