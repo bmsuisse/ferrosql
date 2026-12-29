@@ -15,7 +15,7 @@ use ferrosql::split::statements;
 use crate::analyze::{self, Known, LineageGraph, last_part, query_root};
 use crate::meta::printable;
 use crate::shapes::{Shape, shapes};
-use crate::writes::{self, table_name};
+use crate::writes::{self, Effect, table_name};
 
 /// Larger files take seconds and gigabytes to parse.
 const MAX_FILE_BYTES: u64 = 10 << 20;
@@ -96,7 +96,7 @@ fn check_script(graph: &LineageGraph, sql: &str, dialect: &Dialect) -> Vec<(usiz
         // blocks, loops and procedures cannot be split
         return Vec::new();
     };
-    script.names &= !batched;
+    script.names &= !batched && !has_code_cell(&sql);
     let mut errors = Vec::new();
     for (offset, piece, proven) in &script.pieces {
         for finding in graph.check_sql_in(piece, dialect, &script.local) {
@@ -119,6 +119,31 @@ fn check_script(graph: &LineageGraph, sql: &str, dialect: &Dialect) -> Vec<(usiz
         }
     }
     errors
+}
+
+/// A notebook cell which is commented out and may run code: `-- MAGIC %python`, `%run`.
+fn has_code_cell(sql: &str) -> bool {
+    sql.lines().any(|line| {
+        let cell = line.trim_start().strip_prefix("-- MAGIC %");
+        cell.is_some_and(|cell| !cell.starts_with("md"))
+    })
+}
+
+/// Whether the tables are still those declared after the statement: a `CALL`, an `ATTACH` or
+/// whatever else is not understood may bring any.
+fn is_contained(ast: &Ast, stmt: NodeId, dialect: &Dialect) -> bool {
+    if ast.is(stmt, Kind::Alter) {
+        return true;
+    }
+    if ast.is(stmt, Kind::Create) {
+        return match ast.text(stmt, "kind").to_ascii_uppercase().as_str() {
+            "CATALOG" | "DATABASE" => false,
+            // Snowflake makes a new schema the current one
+            "SCHEMA" => dialect.data.name != "snowflake" && ast.child(stmt, "clone").is_none(),
+            _ => true,
+        };
+    }
+    matches!(writes::effect(ast, stmt), Effect::None | Effect::Writes(_))
 }
 
 /// T-SQL's batch separator, which may give a count.
@@ -176,8 +201,10 @@ impl Script {
                 return None;
             }
             let first = words.first().map(String::as_str);
-            let search_path = first == Some("SET") && words.iter().any(|w| w == "SEARCH_PATH");
-            // after `USE`, a name means a table somewhere else
+            let search_path = tokens
+                .iter()
+                .any(|t| t.text.eq_ignore_ascii_case("search_path"));
+            // after `USE` or a new search path, a name means a table somewhere else
             script.names &= first != Some("USE") && !search_path;
             let mut proven = false;
             match trees {
@@ -191,6 +218,7 @@ impl Script {
                     }
                     script.variables.extend(variables(&ast, &roots));
                     for &root in roots.iter().flatten() {
+                        script.names &= is_contained(&ast, root, dialect);
                         let query = query_root(&ast, root);
                         let tables: Vec<String> = ast
                             .walk(root, true)

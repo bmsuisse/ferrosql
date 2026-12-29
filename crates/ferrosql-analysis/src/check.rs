@@ -791,9 +791,12 @@ impl Checker<'_, '_, '_, '_> {
         let Some(first) = parts.first() else {
             return;
         };
-        // `t.$1` is a column by position, `$identity` one the engine knows
-        let positional =
-            |part: &String| part.starts_with('$') || part.chars().all(|c| c.is_ascii_digit());
+        // `t.$1` is a column by position, `$identity` and `metadata$row_id` ones the engine knows
+        let positional = |part: &String| {
+            part.starts_with('$')
+                || part.to_ascii_lowercase().starts_with("metadata$")
+                || part.chars().all(|c| c.is_ascii_digit())
+        };
         // `seq.NEXTVAL` names a sequence
         let sequence = parts.len() > 1
             && parts.last().is_some_and(|last| {

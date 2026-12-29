@@ -1747,10 +1747,14 @@ fn parse_one(file: &SqlFile, dialect: &Dialect, max_bytes: u64) -> ParsedFile {
                     base_name: None,
                     meta,
                     shapes: unparsed.collect(),
-                    writes: writes::words_if_writing(&sql)
-                        .into_iter()
-                        .map(|name| (name, false))
-                        .collect(),
+                    // only `check` caps the size, and it needs no writes
+                    writes: writes::words_if_writing(match sql.len() as u64 > max_bytes {
+                        true => "",
+                        false => &sql,
+                    })
+                    .into_iter()
+                    .map(|name| (name, false))
+                    .collect(),
                     created: Vec::new(),
                     functions: Functions::default(),
                     body: Err(error),

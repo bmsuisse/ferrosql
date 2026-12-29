@@ -26,7 +26,9 @@ Names are looked up in three kinds of statement only: a query, `INSERT` with a q
 least one table. No name at all is reported in
 
 - a file of which any statement cannot be read, since that statement could have defined it,
-- a script which changes what names mean, with `USE` or `SET search_path`,
+- a script which changes what names mean, with `USE` or a `search_path`,
+- a script with a statement which may bring any table: `CALL`, `EXEC`, `ATTACH`, `CREATE DATABASE`,
+  a notebook's `-- MAGIC %python` cell and whatever else is not understood,
 - a T-SQL or Fabric file with `GO`,
 - a script with blocks, loops or procedures.
 
@@ -54,7 +56,8 @@ A table which a file of that folder reads but none defines is taken to be a sour
 columns. So a misspelled table name in a file which is part of the folder is not reported. To catch
 it, give `--schema` a folder which holds the definitions and not the queries you check.
 
-A file over 10 MiB is neither checked nor read for definitions, and a notice says so.
+A file over 10 MiB is not checked, and a notice says so. In the schema folder only the names of its
+tables are read.
 
 ## Kinds
 
