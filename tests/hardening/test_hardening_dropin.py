@@ -199,3 +199,22 @@ def test_own_names_of_a_parser_or_generator_are_kept():
                 return self.my_helper() + super().column_sql(expression)
 
     assert parse_one("select double_it(a)", read=Own).sql(Own) == "SELECT xa + xa"
+
+
+@pytest.mark.parametrize(
+    "sql, method, expected",
+    [
+        ("select a from t", "from_", "SELECT a FROM u"),
+        ("select a from t", "limit", "SELECT a FROM t LIMIT 1"),
+        ("select a from t", "offset", "SELECT a FROM t OFFSET 1"),
+        ("select a union select b", "limit", "SELECT a UNION SELECT b LIMIT 1"),
+        ("select a union select b", "offset", "SELECT a UNION SELECT b OFFSET 1"),
+        ("update t set a = 1", "from_", "UPDATE t SET a = 1 FROM u"),
+        ("update t set a = 1", "returning", "UPDATE t SET a = 1 RETURNING a"),
+        ("delete from t", "returning", "DELETE FROM t RETURNING a"),
+        ("insert into t select 1", "returning", "INSERT INTO t SELECT 1 RETURNING a"),
+    ],
+)
+def test_builders_take_expression_by_name(sql, method, expected):
+    value = {"from_": "u", "returning": "a"}.get(method, 1)
+    assert getattr(parse_one(sql), method)(expression=value).sql() == expected

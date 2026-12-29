@@ -838,7 +838,7 @@ pub(super) fn method<'py>(
             })
         }
         "returning" => {
-            let value = argument(0, "returning", &mut options)?;
+            let value = argument(0, "expression", &mut options)?;
             let value = argument_of(value, name)?;
             let value = options.parse(&value, Some(Kind::Returning), "RETURNING")?;
             with(vec![value], &|ast, id, rest| {

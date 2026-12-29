@@ -1164,6 +1164,16 @@ fn _query_method<'py>(
         _ => return Err(PyNotImplementedError::new_err(format!("{name}()"))),
     };
     let is_condition = into == Some(Kind::Condition);
+    // The one argument of these, by sqlglot's name for it
+    let single = matches!(name, "from_" | "limit" | "offset");
+    let named = match single && args.is_empty() {
+        true => options.take("expression")?,
+        false => None,
+    };
+    let args = match named {
+        Some(found) => PyTuple::new(py, [found])?,
+        None => args.clone(),
+    };
     // Conditions drop empty strings too
     let args = match is_condition {
         true => {
@@ -1172,7 +1182,7 @@ fn _query_method<'py>(
                 .filter(|arg| !arg.is_none() && !arg.extract::<&str>().is_ok_and(str::is_empty));
             PyTuple::new(py, kept.collect::<Vec<_>>())?
         }
-        false => args.clone(),
+        false => args,
     };
     if args.is_empty() && is_condition {
         return Ok(node.clone());
