@@ -1,7 +1,6 @@
-use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
+use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Query, Request, State};
@@ -10,16 +9,13 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use ferrosql::dialects::Dialect;
 use ferrosql::generator::GeneratorOptions;
-use ferrosql::optimizer::schema::MappingSchema;
-use ferrosql::optimizer::{Options as OptimizerOptions, optimize as run_optimize};
 use ferrosql::parser::ParserOptions;
-use ferrosql::partial_lineage::TableSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::analyze::LineageGraph;
+use crate::mcp::{Optimizer, check_diagnostics};
 use crate::terminal;
 
 const MAX_SQL_BODY_BYTES: usize = 256 * 1024;
@@ -27,7 +23,6 @@ const MAX_REQUEST_BODY_BYTES: usize = MAX_SQL_BODY_BYTES + 16 * 1024;
 const MAX_NEIGHBORHOOD_DEPTH: usize = 16;
 const MAX_IMPACT_DEPTH: usize = 32;
 const MAX_SEARCH_LIMIT: usize = 100;
-const MAX_DIAG_SNIPPET_BYTES: usize = 200;
 const CSP_HEADER: &str = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self' ws: wss:; base-uri 'self'; frame-ancestors 'none'";
 
 struct GraphCache {
@@ -35,8 +30,7 @@ struct GraphCache {
     tables_json: OnceLock<Bytes>,
     graph_json: OnceLock<Bytes>,
     summary_json: OnceLock<Bytes>,
-    schemas: OnceLock<Vec<(String, TableSchema)>>,
-    opt_schemas: Mutex<BTreeMap<String, MappingSchema>>,
+    optimizer: Optimizer,
 }
 
 impl GraphCache {
@@ -46,8 +40,7 @@ impl GraphCache {
             tables_json: OnceLock::new(),
             graph_json: OnceLock::new(),
             summary_json: OnceLock::new(),
-            schemas: OnceLock::new(),
-            opt_schemas: Mutex::new(BTreeMap::new()),
+            optimizer: Optimizer::default(),
         }
     }
 }
@@ -162,18 +155,6 @@ fn default_pretty() -> bool {
 }
 
 #[derive(Serialize)]
-struct CheckDiagJson {
-    kind: &'static str,
-    is_error: bool,
-    start: usize,
-    end: usize,
-    snippet: String,
-    message: String,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    suggestions: Vec<String>,
-}
-
-#[derive(Serialize)]
 struct SqlResponse {
     file: String,
     sql: String,
@@ -208,6 +189,19 @@ pub fn router(state: Arc<AppState>) -> Router {
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BODY_BYTES))
         .layer(middleware::from_fn_with_state(rstate.clone(), host_guard))
         .with_state(rstate)
+}
+
+fn error(status: StatusCode, message: impl ToString) -> Response {
+    (status, Json(json!({ "error": message.to_string() }))).into_response()
+}
+
+fn internal_error(message: impl ToString) -> Response {
+    error(StatusCode::INTERNAL_SERVER_ERROR, message)
+}
+
+fn too_large(sql: &str) -> Option<Response> {
+    let message = "SQL body exceeds 256 KB limit";
+    (sql.len() > MAX_SQL_BODY_BYTES).then(|| error(StatusCode::PAYLOAD_TOO_LARGE, message))
 }
 
 async fn ws_route(
@@ -249,10 +243,8 @@ async fn host_guard(State(state): State<Arc<RouterState>>, req: Request, next: N
             .and_then(|v| v.to_str().ok())
             .or_else(|| terminal::extract_single_token(req.uri().query()));
         if !terminal::valid_token(provided, &app.token) {
-            let error = "missing or wrong session token; open the URL printed at startup";
-            return with_security_headers(
-                (StatusCode::FORBIDDEN, Json(json!({ "error": error }))).into_response(),
-            );
+            let message = "missing or wrong session token; open the URL printed at startup";
+            return with_security_headers(error(StatusCode::FORBIDDEN, message));
         }
     }
     with_security_headers(next.run(req).await)
@@ -314,41 +306,24 @@ async fn neighborhood(
     let down = q.down.min(MAX_NEIGHBORHOOD_DEPTH);
     match cache.graph.neighborhood(&q.id, up, down) {
         Some(n) => Json(n).into_response(),
-        None => (
-            StatusCode::NOT_FOUND,
-            Json(json!({ "error": "table not found" })),
-        )
-            .into_response(),
+        None => error(StatusCode::NOT_FOUND, "table not found"),
     }
 }
 
 async fn sql(State(state): State<Arc<RouterState>>, Query(q): Query<SqlQuery>) -> Response {
     let cache = state.current_cache();
     let Some((rel, abs)) = cache.graph.sql_file(&q.id) else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(json!({ "error": "sql file not found" })),
-        )
-            .into_response();
+        return error(StatusCode::NOT_FOUND, "sql file not found");
     };
     let rel = rel.to_owned();
     let abs = abs.to_path_buf();
     match tokio::fs::metadata(&abs).await {
         Ok(meta) if meta.len() > crate::trace::MAX_FILE_BYTES => {
-            return (
-                StatusCode::PAYLOAD_TOO_LARGE,
-                Json(json!({ "error": "SQL file exceeds 1 MiB limit" })),
-            )
-                .into_response();
+            let message = "SQL file exceeds 1 MiB limit";
+            return error(StatusCode::PAYLOAD_TOO_LARGE, message);
         }
         Ok(_) => {}
-        Err(err) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "error": err.to_string() })),
-            )
-                .into_response();
-        }
+        Err(err) => return internal_error(err),
     }
     match tokio::fs::read_to_string(abs).await {
         Ok(text) => Json(SqlResponse {
@@ -356,11 +331,7 @@ async fn sql(State(state): State<Arc<RouterState>>, Query(q): Query<SqlQuery>) -
             sql: text,
         })
         .into_response(),
-        Err(err) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": err.to_string() })),
-        )
-            .into_response(),
+        Err(err) => internal_error(err),
     }
 }
 
@@ -374,13 +345,9 @@ async fn trace(State(state): State<Arc<RouterState>>, Query(q): Query<TraceQuery
                 crate::trace::TraceError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
                 _ => StatusCode::NOT_FOUND,
             };
-            (status, Json(json!({ "error": err.to_string() }))).into_response()
+            error(status, err)
         }
-        Err(err) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": err.to_string() })),
-        )
-            .into_response(),
+        Err(err) => internal_error(err),
     }
 }
 
@@ -390,11 +357,7 @@ async fn search(State(state): State<Arc<RouterState>>, Query(q): Query<SearchQue
     let res = tokio::task::spawn_blocking(move || cache.graph.search(&q.q, limit)).await;
     match res {
         Ok(found) => Json(found).into_response(),
-        Err(err) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": err.to_string() })),
-        )
-            .into_response(),
+        Err(err) => internal_error(err),
     }
 }
 
@@ -407,16 +370,8 @@ async fn impact(State(state): State<Arc<RouterState>>, Query(q): Query<ImpactQue
     .await;
     match res {
         Ok(Some(found)) => Json(found).into_response(),
-        Ok(None) => (
-            StatusCode::NOT_FOUND,
-            Json(json!({ "error": "table or column not found" })),
-        )
-            .into_response(),
-        Err(err) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": err.to_string() })),
-        )
-            .into_response(),
+        Ok(None) => error(StatusCode::NOT_FOUND, "table or column not found"),
+        Err(err) => internal_error(err),
     }
 }
 
@@ -432,21 +387,11 @@ async fn transpile(
     State(state): State<Arc<RouterState>>,
     Json(body): Json<TranspileBody>,
 ) -> Response {
-    if body.sql.len() > MAX_SQL_BODY_BYTES {
-        return (
-            StatusCode::PAYLOAD_TOO_LARGE,
-            Json(json!({ "error": "SQL body exceeds 256 KB limit" })),
-        )
-            .into_response();
+    if let Some(refused) = too_large(&body.sql) {
+        return refused;
     }
     let cache = state.current_cache();
-    let read = body
-        .read
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| cache.graph.dialect())
-        .to_owned();
+    let read = cache.graph.dialect_or(body.read.as_deref()).to_owned();
     let write = body.write.trim().to_owned();
     let pretty = body.pretty;
     let sql = body.sql;
@@ -467,74 +412,28 @@ async fn transpile(
             "statements": statements,
         }))
         .into_response(),
-        Ok(Ok(Err(err))) => (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "error": err.to_string() })),
-        )
-            .into_response(),
-        _ => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": "internal error while transpiling SQL" })),
-        )
-            .into_response(),
+        Ok(Ok(Err(err))) => error(StatusCode::BAD_REQUEST, err),
+        _ => internal_error("internal error while transpiling SQL"),
     }
 }
 
 async fn check(State(state): State<Arc<RouterState>>, Json(body): Json<CheckBody>) -> Response {
-    if body.sql.len() > MAX_SQL_BODY_BYTES {
-        return (
-            StatusCode::PAYLOAD_TOO_LARGE,
-            Json(json!({ "error": "SQL body exceeds 256 KB limit" })),
-        )
-            .into_response();
+    if let Some(refused) = too_large(&body.sql) {
+        return refused;
     }
     let cache = state.current_cache();
-    let read = body
-        .read
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| cache.graph.dialect())
-        .to_owned();
+    let read = cache.graph.dialect_or(body.read.as_deref()).to_owned();
     let sql = body.sql;
-    let res = tokio::task::spawn_blocking(move || {
-        let dialect = Dialect::get_or_raise(&read).map_err(|e| e.to_string())?;
-        let found = catch_unwind(AssertUnwindSafe(|| {
-            cache.graph.check_sql(&sql, &dialect, &read)
-        }))
-        .map_err(|_| "internal error while checking SQL".to_owned())?;
-        let diagnostics: Vec<CheckDiagJson> = found
-            .into_iter()
-            .map(|d| {
-                let raw = sql.get(d.span.clone()).unwrap_or("");
-                let (snippet, _) = crate::mcp::truncate_utf8(raw, MAX_DIAG_SNIPPET_BYTES);
-                CheckDiagJson {
-                    kind: d.kind.as_str(),
-                    is_error: d.is_error(),
-                    start: d.span.start,
-                    end: d.span.end,
-                    snippet: snippet.to_owned(),
-                    message: d.message,
-                    suggestions: d.suggestions,
-                }
-            })
-            .collect();
-        let ok = diagnostics.iter().all(|d| !d.is_error);
-        Ok::<_, String>((ok, diagnostics))
-    })
-    .await;
+    let res =
+        tokio::task::spawn_blocking(move || check_diagnostics(&cache.graph, &sql, &read)).await;
     match res {
-        Ok(Ok((ok, diagnostics))) => Json(json!({
-            "ok": ok,
+        Ok(Ok(diagnostics)) => Json(json!({
+            "ok": diagnostics.iter().all(|d| !d.is_error),
             "diagnostics": diagnostics,
         }))
         .into_response(),
-        Ok(Err(err)) => (StatusCode::BAD_REQUEST, Json(json!({ "error": err }))).into_response(),
-        Err(err) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": err.to_string() })),
-        )
-            .into_response(),
+        Ok(Err(err)) => error(StatusCode::BAD_REQUEST, err),
+        Err(err) => internal_error(err),
     }
 }
 
@@ -542,66 +441,18 @@ async fn optimize(
     State(state): State<Arc<RouterState>>,
     Json(body): Json<OptimizeBody>,
 ) -> Response {
-    if body.sql.len() > MAX_SQL_BODY_BYTES {
-        return (
-            StatusCode::PAYLOAD_TOO_LARGE,
-            Json(json!({ "error": "SQL body exceeds 256 KB limit" })),
-        )
-            .into_response();
+    if let Some(refused) = too_large(&body.sql) {
+        return refused;
     }
     let cache = state.current_cache();
-    let dialect_name = body
-        .dialect
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| cache.graph.dialect())
-        .to_owned();
+    let dialect_name = cache.graph.dialect_or(body.dialect.as_deref()).to_owned();
     let pretty = body.pretty;
     let sql = body.sql;
     let dialect_out = dialect_name.clone();
     let res = tokio::task::spawn_blocking(move || {
-        let found = catch_unwind(AssertUnwindSafe(|| {
-            let dialect = Dialect::get_or_raise(&dialect_name)?;
-            let mut schema = {
-                let guard = cache
-                    .opt_schemas
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner);
-                guard.get(&dialect_name).cloned()
-            };
-            let mut schema = match schema.take() {
-                Some(existing) => existing,
-                None => {
-                    let schemas = cache.schemas.get_or_init(|| cache.graph.schemas());
-                    let built = crate::mcp::build_mapping_schema(schemas, dialect.clone())?;
-                    let mut guard = cache
-                        .opt_schemas
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner);
-                    guard
-                        .entry(dialect_name.clone())
-                        .or_insert_with(|| built)
-                        .clone()
-                }
-            };
-            let (mut ast, root) = dialect.parse_one(&sql, ParserOptions::default())?;
-            let root = run_optimize(
-                &mut ast,
-                root,
-                &dialect,
-                &mut schema,
-                OptimizerOptions::default(),
-            )?;
-            let mut gen_opts = GeneratorOptions::default();
-            gen_opts.pretty = pretty;
-            dialect.generate_in_place(&mut ast, root, gen_opts)
-        }));
-        match found {
-            Ok(Ok(out)) => Ok(out),
-            Ok(Err(err)) => Err(err.to_string()),
-            Err(_) => Err("internal error while optimizing SQL".to_owned()),
-        }
+        cache
+            .optimizer
+            .run(&cache.graph, &dialect_name, &sql, pretty)
     })
     .await;
     match res {
@@ -610,22 +461,14 @@ async fn optimize(
             "sql": sql,
         }))
         .into_response(),
-        Ok(Err(err)) => (StatusCode::BAD_REQUEST, Json(json!({ "error": err }))).into_response(),
-        Err(err) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": err.to_string() })),
-        )
-            .into_response(),
+        Ok(Err(err)) => error(StatusCode::BAD_REQUEST, err),
+        Err(err) => internal_error(err),
     }
 }
 
 async fn reload(State(state): State<Arc<RouterState>>) -> Response {
     let Ok(_guard) = state.reload_lock.try_lock() else {
-        return (
-            StatusCode::CONFLICT,
-            Json(json!({ "error": "reload already in progress" })),
-        )
-            .into_response();
+        return error(StatusCode::CONFLICT, "reload already in progress");
     };
     let folder = state.app.folder.clone();
     let dialect = state.current_cache().graph.dialect().to_owned();
@@ -647,16 +490,8 @@ async fn reload(State(state): State<Arc<RouterState>>) -> Response {
             }))
             .into_response()
         }
-        Ok(Err(err)) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": err })),
-        )
-            .into_response(),
-        Err(err) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": err.to_string() })),
-        )
-            .into_response(),
+        Ok(Err(err)) => internal_error(err),
+        Err(err) => internal_error(err),
     }
 }
 
@@ -667,7 +502,7 @@ const APP_CSS: &str = include_str!("../web/dist/app.css");
 async fn static_fallback(State(state): State<Arc<RouterState>>, uri: Uri) -> Response {
     let path = uri.path();
     if path == "/api" || path.starts_with("/api/") {
-        return (StatusCode::NOT_FOUND, Json(json!({ "error": "not found" }))).into_response();
+        return error(StatusCode::NOT_FOUND, "not found");
     }
     let Some(web_dir) = state.app.web_dir.as_deref() else {
         return serve_embedded(path);

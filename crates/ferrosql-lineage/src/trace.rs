@@ -480,38 +480,15 @@ pub(crate) fn lookup_graph_schema(
     db: Option<&str>,
     table: &str,
 ) -> Option<TableSchema> {
-    let get = |key: &str| {
+    analyze::by_name(catalog, db, table, |key| {
         let info = tables.get(key)?;
         info.file.as_ref()?;
         if info.error.is_some() {
             return None;
         }
-        let has_star = info.columns.iter().any(|c| analyze::is_star(&c.name));
-        let columns = info
-            .columns
-            .iter()
-            .filter(|c| !analyze::is_star(&c.name))
-            .map(|c| (c.name.clone(), None))
-            .collect();
-        Some(TableSchema {
-            columns,
-            complete: !has_star,
-        })
-    };
-    if let (Some(cat), Some(d)) = (catalog, db)
-        && let Some(s) = get(&format!("{cat}.{d}.{table}").to_lowercase())
-    {
-        return Some(s);
-    }
-    if let Some(d) = db
-        && let Some(s) = get(&format!("{d}.{table}").to_lowercase())
-    {
-        return Some(s);
-    }
-    if catalog.is_none() && db.is_none() {
-        return get(&table.to_lowercase());
-    }
-    None
+        let names = info.columns.iter().map(|c| c.name.as_str());
+        Some(analyze::table_schema(names, true))
+    })
 }
 
 fn analyze_file_trace(
