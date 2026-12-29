@@ -214,11 +214,20 @@ sqlglot does the same as before these fixes in every case (`tests/hardening/test
   they are syntax kept as a name (`GRANT .. TO CURRENT_USER`, `LIMIT ALL`)
   (<https://www.postgresql.org/docs/current/sql-keywords-appendix.html>).
 - PostgreSQL: a table named like a value (`FROM current_date`, `FROM user`) is quoted, unless PostgreSQL or Redshift
-  wrote it, where it is a call. An unqualified `user` column from Spark, Databricks or Hive is `"user"`, which
-  PostgreSQL rejects where no column has the name (Spark reads the current user there)
-  (<https://docs.databricks.com/aws/en/sql/language-manual/functions/user>). From PostgreSQL, Redshift and T-SQL, whose
-  `USER` is the current user (<https://learn.microsoft.com/en-us/sql/t-sql/functions/user-transact-sql>), it stays.
-  From other dialects it stays and is reported as unsupported.
+  wrote it, where it is a call. An unqualified column named like one (`user`, `localtime`, `session_user`, ..) goes by
+  what its source reads, and from PostgreSQL and Redshift stays as written:
+  - A name to the source, as `localtime` to T-SQL or `session_user` to Snowflake: quoted.
+  - A column first and otherwise the value, as `user` to Spark
+    (<https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-name-resolution>) and DuckDB: quoted where a
+    column can have the name (a table is in scope, outer queries included), else it stays. PostgreSQL rejects the
+    quoted form where no column has the name. A function parameter of the name wins in DuckDB, and is quoted, but not
+    in Spark, whose `f(user STRING) RETURN user` returns the current user (run on Spark 4.3).
+  - Only a value, being reserved: stays. MySQL (<https://dev.mysql.com/doc/refman/8.4/en/keywords.html>), Snowflake
+    (<https://docs.snowflake.com/en/sql-reference/reserved-keywords>), T-SQL
+    (<https://learn.microsoft.com/en-us/sql/t-sql/language-elements/reserved-keywords-transact-sql>), Trino
+    (<https://trino.io/docs/current/language/reserved.html>), Presto
+    (<https://prestodb.io/docs/current/language/reserved.html>), BigQuery and SQLite.
+  - From any other dialect it stays and is reported as unsupported.
 - PostgreSQL: unsupported are temporary functions, functions without `RETURNS` or `RETURN` table functions, `STRUCT` and
   `MAP` types, `LATERAL VIEW`, several aliases for one generator, `INLINE`, `POSEXPLODE` and `EXPLODE_OUTER`, `ORDER BY ALL`,
   `CREATE FUNCTION IF NOT EXISTS` and a parameter default which refers to a column (DuckDB too).

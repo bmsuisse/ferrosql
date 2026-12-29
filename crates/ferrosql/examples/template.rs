@@ -1,8 +1,9 @@
 //! SQL templating: values are literals (or bound parameters with `bind!`), names need a spec.
 
 use ferrosql::dialects::Dialect;
+use ferrosql::render;
 use ferrosql::template::{Param, TemplateError};
-use ferrosql::{bind, fragment, render, sql};
+use ferrosql::{bind, fragment, sql};
 
 // ANCHOR: main
 fn main() -> Result<(), TemplateError> {

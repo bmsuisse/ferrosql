@@ -232,7 +232,11 @@ impl Generator {
                     .find_ancestor(id, &[Kind::UserDefinedFunction])
                     .is_some() =>
             {
-                if self.ast.find(id, &[Kind::Column], true).is_some() {
+                let refers = self
+                    .ast
+                    .find_all(id, &[Kind::Column], true)
+                    .any(|column| !self.is_value_word(column));
+                if refers {
                     self.unsupported("A default which refers to a column is not supported")?;
                 }
                 if !postgres {
@@ -554,16 +558,28 @@ impl Generator {
         }
     }
 
-    pub(super) fn check_bare_user(&mut self, column: NodeId) -> Result<(), SqlglotError> {
+    pub(super) fn check_value_word(&mut self, column: NodeId) -> Result<(), SqlglotError> {
         let unclear = !self.flag(column, "table")
             && self
                 .ast
                 .child(column, "this")
                 .is_some_and(|name| *self.ast[name].meta.get(VALUE_WORD) == Value::Bool(false));
         if unclear {
-            self.unsupported("An unqualified user is the current user in PostgreSQL")?;
+            self.unsupported("An unqualified word which PostgreSQL reads as a value")?;
         }
         Ok(())
+    }
+
+    /// An unqualified word of `VALUE_WORDS` which is left to be read as the value.
+    fn is_value_word(&self, column: NodeId) -> bool {
+        !self.flag(column, "table")
+            && self.ast.child(column, "this").is_some_and(|name| {
+                !self.flag(name, "quoted")
+                    && *self.ast[name].meta.get(VALUE_WORD) != Value::Bool(true)
+                    && VALUE_WORDS
+                        .iter()
+                        .any(|word| self.ast.name(name).eq_ignore_ascii_case(word))
+            })
     }
 
     /// Whether a joined `MATCH_RECOGNIZE` needs parentheses: Databricks reads

@@ -4,37 +4,16 @@ Last updated: **2026-12-29** (follow `AGENTS.md` over everything here).
 
 ## Current status
 
-- **Branch / HEAD:** `main` at `13e35a8` (matches `origin/main`, clean working tree before this doc commit).
-- **Live published release:** **`v0.5.1`** (`e4b9d8e`) on PyPI, crates.io (all 9 crates), GitHub Releases, and docs (`https://bmsuisse.github.io/ferrosql/`).
-- **In-progress release (`v0.6.0`):** run [`52381722709`](https://github.com/bmsuisse/ferrosql/actions/runs/52381722709) (`13e35a8`, includes `release: 0.6.0` `1a7eb4f` and README cleanup `13e35a8`):
-  - **Green:** all 10 `test/*` jobs, `test / check`, `plan`, `sdist`, `wheels` (`linux-x86_64`, `linux-aarch64`, `windows-x64`, `macos-x86_64`), and all **5/5** Node `addons` (`linux-x64-gnu`, `linux-arm64-gnu`, `win32-x64-msvc`, `darwin-x64`, `darwin-arm64`).
-  - **Pending:** `wheels (macos-arm64, macos-15)` (queued on rerun after transient GitHub `macos-15` runner capacity shortages).
-  - **Docs:** run [`52381722833`](https://github.com/bmsuisse/ferrosql/actions/runs/52381722833) succeeded.
-- **GitHub issues:** **0 open** (`#1`–`#7` all fixed and closed).
+- **Released:** `v0.6.1` (`8031583`) on PyPI, crates.io (all 9 crates), GitHub Releases and docs. What changed: `CHANGELOG.md`.
+- **npm** is not published: it needs one manual `npm login` first. The release skips it and doesn't wait for it.
+- **GitHub issues:** 0 open.
 
-## How to finish publishing `0.6.0`
+## How to release
 
-1. Check run `52381722709` status and pending approvals:
-   ```bash
-   gh run view 52381722709 --json status,conclusion,jobs \
-     --jq '{status, conclusion, pending: [.jobs[] | select(.status != "completed") | {name, status}]}'
-   gh api repos/bmsuisse/ferrosql/actions/runs/52381722709/pending_deployments
-   ```
-2. If `wheels (macos-arm64, macos-15)` timed out acquiring a hosted runner again, rerun only failed jobs:
-   ```bash
-   gh run rerun 52381722709 --failed
-   ```
-3. Once `check` passes, approve waiting deployment environments (`pypi`, `crates-io`, `npm` if present):
-   ```bash
-   ENV_IDS=$(gh api repos/bmsuisse/ferrosql/actions/runs/52381722709/pending_deployments --jq '[.[].environment.id]')
-   gh api --method POST repos/bmsuisse/ferrosql/actions/runs/52381722709/pending_deployments \
-     --input - <<< "{\"environment_ids\":$ENV_IDS,\"state\":\"approved\",\"comment\":\"Approved 0.6.0 release\"}"
-   ```
-4. If `publish-crate` fails specifically on `ferrosql-macros`, register its OIDC trusted publisher once in the browser at `https://crates.io/crates/ferrosql-macros/settings` (`bmsuisse` / `ferrosql` / `workflow.yml` / `crates-io`) — crates.io rejects API creation of trusted publishers without a browser session cookie — then rerun failed jobs.
-5. Verify `0.6.0` is live:
-   - PyPI: `https://pypi.org/pypi/ferrosql/0.6.0/json` (`HTTP 200`)
-   - crates.io: `https://crates.io/api/v1/crates/ferrosql/0.6.0` (`HTTP 200`)
-   - GitHub Release: `gh release view v0.6.0 --json url,tagName`
+1. Bump the version everywhere, update `CHANGELOG.md`, and run everything in `.github/workflows/port.yml` locally before the push,
+   `alloc_snapshot` and `tests/test_examples.py` included: both have stopped a release.
+2. Push to `main`. The release workflow tests, builds and then waits for approval of the environments `pypi` and `crates-io`.
+3. Install the new version from PyPI and crates.io. PyPI's index lags a few minutes behind its JSON API.
 
 ## What changed since `0.5.0`
 
@@ -49,7 +28,7 @@ Last updated: **2026-12-29** (follow `AGENTS.md` over everything here).
   - `#5`: Spark/Databricks `TABLE t` as set-operation operand.
   - `12c1ef6`: Fixed single-statement fast path to drain `end_at_newline()` chunks (`PRINT 'a'\nDELETE FROM t`).
 
-### Added in `0.6.0` (on `main`, pending `52381722709` publish)
+### Added in `0.6.0`
 - **Composable SQL template `Fragment` combinators (`b2e9d77`):**
   - Inspired by `anomalyco/blood` (`pkg/sql`), implemented in `crates/ferrosql-core/src/template.rs` and exposed in Rust (`ferrosql::template` + `ferrosql-macros`), Python 3.14 (`ferrosql`), TypeScript/Node/Bun (`@bmsuisse/ferrosql`), and C/C# (`ferrosql_template_join`, `Bmsuisse.Ferrosql.Sql`).
   - Combinators: `where_all`/`whereAll`/`WhereAll`, `where_any`/`whereAny`/`WhereAny`, `and_all`, `or_all`, `set_all`, `order_by`, `comma_all`, `opt`, `asc`, `desc`, plus `empty`/`is_empty` helpers.
@@ -82,7 +61,5 @@ Last updated: **2026-12-29** (follow `AGENTS.md` over everything here).
 
 ## Next steps / backlog
 
-1. Finish `0.6.0` publish (`52381722709`) and verify PyPI, crates.io, and GitHub Release.
-2. Register `ferrosql-macros` OIDC trusted publisher at `https://crates.io/crates/ferrosql-macros/settings` so future releases need zero manual tokens.
-3. Optional follow-up: expose `StrictShadowing` on C# `PartialLineageOptions` in `dotnet/Bmsuisse.Ferrosql/Sql.cs` (C ABI already accepts `"strictShadowing": true`).
-4. Ongoing parity/coverage/restructure items live in [`docs/TODO.md`](TODO.md).
+1. Optional follow-up: expose `StrictShadowing` on C# `PartialLineageOptions` in `dotnet/Bmsuisse.Ferrosql/Sql.cs` (C ABI already accepts `"strictShadowing": true`).
+2. Ongoing parity/coverage/restructure items live in [`docs/TODO.md`](TODO.md).
