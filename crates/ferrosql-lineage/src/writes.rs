@@ -156,6 +156,29 @@ pub(crate) fn words(text: &str) -> Vec<String> {
     out
 }
 
+/// The tables a text which cannot be parsed may create or alter: the names after `TABLE`, `VIEW`
+/// and `RENAME TO`.
+pub(crate) fn names_after_table(text: &str) -> Vec<String> {
+    let found: Vec<String> = text
+        .split(|c: char| !(c.is_alphanumeric() || "_.`\"[]".contains(c)))
+        .map(|w| w.replace(['`', '"', '[', ']'], "").to_lowercase())
+        .filter(|w| !w.is_empty())
+        .collect();
+    let mut names = Vec::new();
+    for (i, word) in found.iter().enumerate() {
+        let renamed = word == "to" && i > 0 && found[i - 1] == "rename";
+        if renamed || word == "table" || word == "view" {
+            let mut after = found[i + 1..].iter();
+            names.extend(
+                after
+                    .find(|w| !["if", "not", "exists"].contains(&w.as_str()))
+                    .cloned(),
+            );
+        }
+    }
+    names
+}
+
 /// The words of a file which cannot be parsed, if it may write anything.
 pub(crate) fn words_if_writing(sql: &str) -> Vec<String> {
     let verbs = [

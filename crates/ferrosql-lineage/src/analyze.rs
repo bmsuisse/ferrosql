@@ -17,6 +17,7 @@ use serde::Serialize;
 
 use crate::mcp::truncate_utf8;
 use crate::meta::{self, MetaValue};
+use crate::shapes::{Shape, shapes};
 use crate::usage::{FileUsage, cte_of};
 use crate::writes::{self, Effect, same_table, table_name};
 
@@ -68,6 +69,8 @@ pub struct Neighborhood {
 pub(crate) type TraceCacheEntry = Arc<Result<Option<crate::trace::FileTrace>, String>>;
 pub(crate) type RevColumns = HashMap<(String, String), Vec<(String, String)>>;
 
+const NONE: [(&str, TableSchema); 0] = [];
+
 struct CheckIndex {
     names: Vec<String>,
     by_name: NamedTables,
@@ -117,6 +120,10 @@ pub struct LineageGraph {
     rev_columns: OnceLock<RevColumns>,
     summary_cache: OnceLock<crate::index::CodebaseSummary>,
     check_indices: Mutex<HashMap<String, Arc<CheckIndex>>>,
+    /// What the statements of all files say about the columns of each table they name.
+    shapes: BTreeMap<String, Shape>,
+    /// The tables whose defining statement does not prove their columns, for `check`.
+    open: HashSet<String>,
 }
 
 pub struct Summary {
@@ -211,6 +218,7 @@ struct ParsedFile {
     /// The tables any statement creates, temporary or not.
     created: Vec<String>,
     functions: Functions,
+    shapes: BTreeMap<String, Shape>,
     body: Result<Body, String>,
 }
 
@@ -397,16 +405,24 @@ impl LineageGraph {
     }
 
     pub fn check_sql(&self, sql: &str, dialect: &Dialect, dialect_key: &str) -> Vec<Diagnostic> {
-        self.check_sql_beside(sql, dialect, dialect_key, &[])
+        self.check_sql_in(
+            sql,
+            dialect,
+            dialect_key,
+            &NamedTables::new(NONE, dialect),
+            false,
+        )
     }
 
-    /// [`Self::check_sql`] where the tables `local` exist too, with unknown columns.
-    pub(crate) fn check_sql_beside(
+    /// [`Self::check_sql`] in a script: the tables `local` are those it makes or changes, and
+    /// after `used`, a `USE`, a name may mean another table.
+    pub(crate) fn check_sql_in(
         &self,
         sql: &str,
         dialect: &Dialect,
         dialect_key: &str,
-        local: &[String],
+        local: &NamedTables,
+        used: bool,
     ) -> Vec<Diagnostic> {
         let index = {
             let guard = self
@@ -418,7 +434,7 @@ impl LineageGraph {
         let index = match index {
             Some(found) => found,
             None => {
-                let schemas = self.schemas();
+                let schemas = self.check_schemas();
                 let names = schemas.iter().map(|(n, _)| n.clone()).collect();
                 let by_name = NamedTables::new(schemas, dialect);
                 let built = Arc::new(CheckIndex { names, by_name });
@@ -430,13 +446,64 @@ impl LineageGraph {
             }
         };
         run_check(sql, dialect, &index.names, |catalog, db, name| {
+            if let Some(mut schema) = local.get(catalog, db, name) {
+                // another file may have added columns to what the script declares
+                if schema.complete
+                    && let Some(other) = index.by_name.get(catalog, db, name)
+                {
+                    let added = other.columns.into_iter();
+                    let added: Vec<_> = added
+                        .filter(|(name, _)| !schema.columns.iter().any(|(c, _)| c == name))
+                        .collect();
+                    schema.columns.extend(added);
+                }
+                return Some(schema);
+            }
+            // after `USE CATALOG`, `db.table` is relative too
+            if used && catalog.is_none() {
+                return Some(TableSchema::default());
+            }
             index.by_name.get(catalog, db, name).or_else(|| {
+                // engines differ in which names ignore case, so this is no proof of a wrong name
                 let parts = [catalog, db, Some(name)];
                 let written = parts.into_iter().flatten().collect::<Vec<_>>().join(".");
-                let created = local.iter().any(|table| same_table(table, &written));
-                created.then(TableSchema::default)
+                let written = written.to_lowercase();
+                let known = index.names.iter().any(|table| same_table(table, &written));
+                known.then(TableSchema::default)
             })
         })
+    }
+
+    /// [`Self::schemas`] with only the columns which are certain: those a `CREATE` declares or
+    /// gets from a query, or a file of one query without one.
+    fn check_schemas(&self) -> Vec<(String, TableSchema)> {
+        let mut tables: BTreeMap<String, TableSchema> = BTreeMap::new();
+        let mut suffixed = Vec::new();
+        for (id, schema) in self.schemas() {
+            // `name (path)`: several files make a table of this name
+            if let Some((name, _)) = id.split_once(" (") {
+                suffixed.push(name.to_owned());
+                continue;
+            }
+            let file = self.tables.get(&id);
+            let proven = file.is_some_and(|t| t.file.is_some() && t.error.is_none())
+                && !self.open.contains(&id);
+            let found = proven.then_some(schema);
+            let schema = match self.shapes.get(&id) {
+                Some(shape) => shape.schema(found),
+                None => found.unwrap_or_default(),
+            };
+            tables.insert(id, schema);
+        }
+        for (name, shape) in &self.shapes {
+            if !tables.contains_key(name) {
+                tables.insert(name.clone(), shape.schema(None));
+            }
+        }
+        for name in suffixed {
+            tables.entry(name).or_default();
+        }
+        tables.into_iter().collect()
     }
 
     pub fn schemas(&self) -> Vec<(String, TableSchema)> {
@@ -601,6 +668,16 @@ pub fn analyze_with_dialect(
 
     let n = files.len();
     let hook_file_count = hooks.len();
+    let mut table_shapes: BTreeMap<String, Shape> = BTreeMap::new();
+    for file in parsed.iter().chain(&hook_parsed) {
+        for (name, shape) in &file.shapes {
+            table_shapes
+                .entry(name.clone())
+                .or_default()
+                .merge(shape.clone());
+        }
+    }
+    let mut open = HashSet::new();
     let mut hook_words = Vec::new();
     let mut hook_writes = Vec::new();
     for (i, (hook, parsed)) in hooks.iter().zip(hook_parsed).enumerate() {
@@ -689,6 +766,9 @@ pub fn analyze_with_dialect(
                 tables.insert(file.id.clone(), file.table(found, result.meta));
             }
             Ok(Body::Query(body)) => {
+                if !proves_columns(&body, &file.id) {
+                    open.insert(file.id.clone());
+                }
                 let mut mentioned = Vec::new();
                 for read in body.mentions {
                     let table = read.resolve(|id| file_ids.contains(id));
@@ -1133,6 +1213,8 @@ pub fn analyze_with_dialect(
             rev_columns: OnceLock::new(),
             summary_cache: OnceLock::new(),
             check_indices: Mutex::default(),
+            shapes: table_shapes,
+            open,
         },
         summary,
     ))
@@ -1616,6 +1698,7 @@ fn parse_one(file: &SqlFile, dialect: &Dialect) -> ParsedFile {
                     writes: Vec::new(),
                     created: Vec::new(),
                     functions: Functions::default(),
+                    shapes: BTreeMap::new(),
                     body: Err(e.to_string()),
                 };
             }
@@ -1624,9 +1707,13 @@ fn parse_one(file: &SqlFile, dialect: &Dialect) -> ParsedFile {
         let (ast, statements) = match dialect.parse(&sql, ParserOptions::default()) {
             Ok(parsed) => parsed,
             Err(e) => {
+                let unparsed = writes::names_after_table(&sql)
+                    .into_iter()
+                    .map(|name| (name, Shape::unknown()));
                 return ParsedFile {
                     base_name: None,
                     meta,
+                    shapes: unparsed.collect(),
                     writes: writes::words_if_writing(&sql)
                         .into_iter()
                         .map(|name| (name, false))
@@ -1671,6 +1758,11 @@ fn parse_one(file: &SqlFile, dialect: &Dialect) -> ParsedFile {
             let why = "it reads a table which a string names";
             functions.unseen = functions.unseen.or(Some(why));
         }
+        let mut table_shapes = shapes(&ast, &statements);
+        let mentions = mentioned_tables(&ast, &statements);
+        for read in mentions.iter().filter(|r| !r.cte) {
+            table_shapes.entry(read.resolve(|_| false)).or_default();
+        }
         let found = match found {
             Ok(found) => found,
             Err(err) => {
@@ -1681,19 +1773,20 @@ fn parse_one(file: &SqlFile, dialect: &Dialect) -> ParsedFile {
                     writes,
                     created,
                     functions,
+                    shapes: table_shapes,
                     body: pure.then_some(Body::Functions).ok_or(err),
                 };
             }
         };
         let Defining { stmt, reads, note } = found;
         let star_except = star_except(&ast, stmt);
-        let mentions = mentioned_tables(&ast, &statements);
         ParsedFile {
             base_name,
             meta,
             writes,
             created,
             functions,
+            shapes: table_shapes,
             body: Ok(Body::Query(ParsedBody {
                 ast,
                 stmt,
@@ -1711,9 +1804,45 @@ fn parse_one(file: &SqlFile, dialect: &Dialect) -> ParsedFile {
             writes: Vec::new(),
             created: Vec::new(),
             functions: Functions::default(),
+            shapes: BTreeMap::new(),
             body: Err(format!("panic: {}", panic_message(payload))),
         },
     }
+}
+
+/// Whether the columns the file's table got are certain: a query, not an `INSERT`, names them
+/// all, and the file leaves no doubt which table it is.
+fn proves_columns(body: &ParsedBody, id: &str) -> bool {
+    let ast = &body.ast;
+    let create = ast.is(body.stmt, Kind::Create);
+    let Some(mut query) = query_root(ast, body.stmt) else {
+        return false;
+    };
+    if body.note.is_some() || !(create || query == body.stmt) {
+        return false;
+    }
+    // `customers.sql` which reads `customers` reads another table than the one it makes
+    let last = id.rsplit('.').next().unwrap_or(id);
+    if !create && body.reads.iter().any(|r| !r.cte && r.table == last) {
+        return false;
+    }
+    while ast.is_any(query, &[Kind::SetOperation, Kind::Subquery]) {
+        let Some(inner) = ast.child(query, "this") else {
+            return false;
+        };
+        query = inner;
+    }
+    // the name of anything else, such as `count(*)` or `explode(m)`, differs between engines
+    let named = [
+        Kind::Column,
+        Kind::Dot,
+        Kind::Alias,
+        Kind::Aliases,
+        Kind::Star,
+    ];
+    nodes(ast, query, "expressions")
+        .into_iter()
+        .all(|projection| ast.is_any(projection, &named))
 }
 
 /// Every table a statement of the file creates.
