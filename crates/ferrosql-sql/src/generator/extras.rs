@@ -118,7 +118,13 @@ impl Generator {
             self.dialect.data.class_name
         );
         self.unsupported(&message)?;
-        Ok(String::new())
+        // a call which fails, rather than a gap in a list or a value of another type
+        if self.ast[id].parent.is_none() {
+            return Ok(String::new());
+        }
+        let text = self.sql_key(id, "this")?;
+        let text = self.ast.string(&text);
+        Ok(format!("BYTE_STRING({})", self.sql(text)?))
     }
 
     // py: generator.py::Generator.into_sql
