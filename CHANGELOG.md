@@ -15,6 +15,8 @@
     `lineage` re-exports and 31 short generator helpers of `dialects.dialect` (`if_sql`, `min_or_least`, ..).
   - A string as an operand (`EQ(this=a, expression="b")`, `AND`, `UNION`, `LIMIT` and the like) was left out of
     the SQL. It is now written, and a number there raises `ValueError`, as with sqlglot.
+  - A unit given as text (`DateAdd(unit="month")`, `DateDiff`, `TimestampTrunc` and the like) was ignored and
+    `DAY` written, or nothing. It is now written, as is the part of `Extract(this="month")`.
   - A custom dialect no longer slows the built in ones (`parse`, `.sql()` and `transpile` were 1.2 to 1.5 times
     slower once one was defined).
   - A cycle through a tuple now raises `RecursionError` instead of exhausting the memory.

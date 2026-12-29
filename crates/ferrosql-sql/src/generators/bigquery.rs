@@ -334,9 +334,7 @@ fn datediff_sql(g: &mut Generator, id: NodeId) -> Sql {
     let this = required(g, id, "this")?;
     let expression = required(g, id, "expression")?;
     let unit = g.ast.text(id, "unit").to_owned();
-    let week_start = g
-        .ast
-        .unit(id)
+    let week_start = crate::dialects::helpers::unit_node(&mut g.ast, id)
         .is_some_and(|node| g.ast.is(node, Kind::WeekStart));
     if !week_start && !DATE_DIFF_DATETIME_UNITS.contains(&unit.as_str()) {
         return date_diff_call(g, id, this, expression);
@@ -364,9 +362,7 @@ fn datediff_sql(g: &mut Generator, id: NodeId) -> Sql {
 // py: generators/bigquery.py::BigQueryGenerator.datetrunc_sql
 fn datetrunc_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.warn_unsupported_arg(id, "century_from_zero")?;
-    let unit = g
-        .ast
-        .unit(id)
+    let unit = crate::dialects::helpers::unit_node(&mut g.ast, id)
         .ok_or_else(|| not_ported("DATE_TRUNC without a unit"))?;
     let unit = week_start_unit(g, unit)?;
     let is_string = g.ast.is_string(unit);

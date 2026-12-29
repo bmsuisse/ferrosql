@@ -308,6 +308,7 @@ fn array_sort(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/snowflake.py::SnowflakeGenerator.TRANSFORMS
 fn extract(g: &mut Generator, id: NodeId) -> Sql {
+    g.text_operands(id, &["this"])?;
     let part = g.extract_date_part(id)?;
     let expression = g.ast.get(id, "expression").clone();
     g.func("DATE_PART", &[part.into(), expression])

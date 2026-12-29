@@ -565,6 +565,31 @@ def test_text_as_an_operand_is_written():
             node.sql()
 
 
+@pytest.mark.parametrize(
+    "node, dialect, expected",
+    [
+        (exp.DateAdd, "duckdb", "a + INTERVAL 1 month"),
+        (exp.DateAdd, "snowflake", "DATEADD(month, 1, a)"),
+        (exp.DateSub, "bigquery", "DATE_SUB(a, INTERVAL 1 month)"),
+        (exp.DateDiff, "bigquery", "DATE_DIFF(a, 1, month)"),
+        (exp.TimestampDiff, "bigquery", "TIMESTAMP_DIFF(a, 1, month)"),
+        (exp.TimestampTrunc, "bigquery", "TIMESTAMP_TRUNC(a, month)"),
+    ],
+)
+def test_a_unit_given_as_text_is_written(node, dialect, expected):
+    kwargs = {"this": exp.column("a"), "unit": "month"}
+    if node is not exp.TimestampTrunc:
+        kwargs["expression"] = exp.Literal.number(1)
+    assert node(**kwargs).sql(dialect) == expected
+    assert node(**kwargs).args["unit"] == "month"
+
+
+def test_the_part_of_an_extract_given_as_text_is_written():
+    node = exp.Extract(this="month", expression=exp.column("a"))
+    assert node.sql() == "EXTRACT(month FROM a)"
+    assert node.sql("snowflake") == "DATE_PART(month, a)"
+
+
 def test_set_with_an_index_a_tuple_lacks_changes_nothing():
     node = exp.Tuple(expressions=(exp.column("a"),))
     for index in (1, -2):

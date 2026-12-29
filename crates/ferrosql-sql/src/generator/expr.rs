@@ -2031,6 +2031,7 @@ impl Generator {
     // py: generator.py::Generator.extract_sql
     pub fn extract_sql(&mut self, id: NodeId) -> Sql {
         self.reach("extract_sql");
+        self.text_operands(id, &["this", "expression"])?;
         let this = match self.extract_date_part(id)? {
             None => String::new(),
             Some(part) => match self.flags.extract_allows_quotes {
@@ -3989,7 +3990,7 @@ impl Generator {
     pub fn datetrunc_sql(&mut self, id: NodeId) -> Sql {
         self.reach("datetrunc_sql");
         self.warn_unsupported_arg(id, "century_from_zero")?;
-        if let Some(unit) = self.ast.unit(id)
+        if let Some(unit) = crate::dialects::helpers::unit_node(&mut self.ast, id)
             && self.ast.is_string(unit)
         {
             let name = self.ast.name(unit).to_owned();

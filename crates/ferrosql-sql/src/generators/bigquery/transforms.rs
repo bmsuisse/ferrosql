@@ -167,7 +167,7 @@ pub(super) fn transform(kind: Kind) -> Option<SqlFn> {
         Kind::TimeSub => |g, id| interval(g, id, "TIME", "SUB"),
         Kind::TimestampAdd => |g, id| interval(g, id, "TIMESTAMP", "ADD"),
         Kind::TimestampDiff => |g, id| {
-            let unit = g.ast.unit(id);
+            let unit = crate::dialects::helpers::unit_node(&mut g.ast, id);
             let args = [
                 value(g, id, "this"),
                 value(g, id, "expression"),
@@ -194,7 +194,7 @@ pub(super) fn transform(kind: Kind) -> Option<SqlFn> {
 
 // py: generators/bigquery.py::_trunc_sql
 fn trunc_sql(g: &mut Generator, id: NodeId) -> Sql {
-    let unit = match g.ast.unit(id) {
+    let unit = match crate::dialects::helpers::unit_node(&mut g.ast, id) {
         Some(unit) => Some(week_start_unit(g, unit)?),
         None => None,
     };
