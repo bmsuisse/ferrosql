@@ -243,10 +243,9 @@ const fn short(text: &str) -> Short {
 }
 
 macro_rules! lit {
-    ($text:literal) => {{
-        const TEXT: Short = short($text);
-        TEXT
-    }};
+    ($text:literal) => {
+        const { short($text) }
+    };
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -944,9 +943,7 @@ impl Parser<'_> {
                 let name = p.name()?;
                 let columns = p.columns()?;
                 p.expect(T::As)?;
-                p.expect(T::Open)?;
-                let query = p.select()?;
-                p.expect(T::Close)?;
+                let query = p.subquery()?;
                 Some(p.push(N::Source, 0, name, query, columns))
             })?;
         }
@@ -995,22 +992,12 @@ impl Parser<'_> {
                 Some(p.push(N::Order, op, 0, key, NONE))
             })?;
         }
-        let ends = if select.union == NONE { 2 } else { 0 };
-        for (word, limit) in [(T::Limit, true), (T::Offset, false)]
-            .into_iter()
-            .take(ends)
-        {
-            if self.eat(word) {
-                if self.token().at != 0 {
-                    return None;
-                }
-                let found = self.push(N::Literal, 0, self.at, NONE, NONE);
-                self.expect(T::Number)?;
-                *(if limit {
-                    &mut select.limit
-                } else {
-                    &mut select.offset
-                }) = found;
+        if select.union == NONE {
+            if self.eat(T::Limit) {
+                select.limit = self.number()?;
+            }
+            if self.eat(T::Offset) {
+                select.offset = self.number()?;
             }
         }
         self.depth -= 1;
@@ -1022,20 +1009,12 @@ impl Parser<'_> {
     fn projection(&mut self) -> Option<Id> {
         let value = self.expression(0)?;
         // Without `AS`, only a plain name (not in `compact_words.txt`) or quoted name is an alias
-        let alias = if self.eat(T::As) {
-            Some(self.name()?)
-        } else if matches!(self.kind(), T::Name | T::Quoted) {
-            let at = self.at;
-            self.at += 1;
-            Some(at)
-        } else {
-            None
-        };
-        if let Some(name) = alias {
-            let star = self.nodes[value as usize].kind == N::Star;
-            return (!star).then(|| self.push(N::Alias, 0, name, value, NONE));
+        if !self.eat(T::As) && !matches!(self.kind(), T::Name | T::Quoted) {
+            return Some(value);
         }
-        Some(value)
+        let name = self.name()?;
+        let star = self.nodes[value as usize].kind == N::Star;
+        (!star).then(|| self.push(N::Alias, 0, name, value, NONE))
     }
 
     fn sources(&mut self) -> Option<Id> {
@@ -1072,10 +1051,17 @@ impl Parser<'_> {
         }
     }
 
+    /// A query in parentheses.
+    fn subquery(&mut self) -> Option<Id> {
+        self.expect(T::Open)?;
+        let query = self.select()?;
+        self.expect(T::Close)?;
+        Some(query)
+    }
+
     fn source(&mut self) -> Option<Id> {
-        let what = if self.eat(T::Open) {
-            let query = self.select()?;
-            self.expect(T::Close)?;
+        let what = if self.kind() == T::Open {
+            let query = self.subquery()?;
             self.push(N::Paren, 0, 0, query, NONE)
         } else {
             self.path()?
@@ -1179,11 +1165,7 @@ impl Parser<'_> {
             self.at += 1;
             let found = self.push(N::IsNull, 0, 0, left, NONE);
             self.nodes[found as usize].at = rhs as u8;
-            return Some(if not {
-                self.push(N::Not, 0, 0, found, NONE)
-            } else {
-                found
-            });
+            return Some(self.negated(not, found));
         }
         let not = kind == T::Not;
         let kind = if not { self.kind() } else { kind };
@@ -1214,11 +1196,25 @@ impl Parser<'_> {
             }
             _ => return None,
         };
-        Some(if not {
+        Some(self.negated(not, found))
+    }
+
+    fn negated(&mut self, not: bool, found: Id) -> Id {
+        if not {
             self.push(N::Not, 0, 0, found, NONE)
         } else {
             found
-        })
+        }
+    }
+
+    /// A number without a suffix.
+    fn number(&mut self) -> Option<Id> {
+        if self.token().at != 0 {
+            return None;
+        }
+        let found = self.push(N::Literal, 0, self.at, NONE, NONE);
+        self.expect(T::Number)?;
+        Some(found)
     }
 
     fn deeper(&mut self) -> Option<()> {
@@ -1297,9 +1293,7 @@ impl Parser<'_> {
                 self.push(N::Paren, 0, 0, inner, NONE)
             }
             T::Exists => {
-                self.expect(T::Open)?;
-                let query = self.select()?;
-                self.expect(T::Close)?;
+                let query = self.subquery()?;
                 self.push(N::Exists, 0, 0, query, NONE)
             }
             T::Cast => {
@@ -1314,14 +1308,7 @@ impl Parser<'_> {
                     if TYPES[usize::from(ty)] != "DECIMAL" || !self.compact.same[DECIMALS] {
                         return None;
                     }
-                    args = self.list(|p| {
-                        if p.token().at != 0 {
-                            return None;
-                        }
-                        let found = p.push(N::Literal, 0, p.at, NONE, NONE);
-                        p.expect(T::Number)?;
-                        Some(found)
-                    })?;
+                    args = self.list(Self::number)?;
                     self.expect(T::Close)?;
                 }
                 self.expect(T::Close)?;
