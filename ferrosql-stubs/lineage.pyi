@@ -3,7 +3,7 @@ from collections.abc import Callable, Iterator, Mapping
 from typing import Any, overload
 
 from ferrosql import _DialectType
-from ferrosql.exp import Expr
+from ferrosql.exp import Expr, Expression
 from ferrosql.schema import Schema
 
 logger: logging.Logger
@@ -22,9 +22,9 @@ class Node:
     @property
     def name(self) -> str: ...
     @property
-    def expression(self) -> Expr: ...
+    def expression(self) -> Expression: ...
     @property
-    def source(self) -> Expr: ...
+    def source(self) -> Expression: ...
     @property
     def downstream(self) -> list[Node]: ...
     @property

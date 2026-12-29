@@ -2,7 +2,7 @@ from collections.abc import Callable, Sequence
 from typing import Any
 
 from ferrosql import _DialectType, _Sql
-from ferrosql.exp import Expr
+from ferrosql.exp import Expr, Expression
 from ferrosql.schema import Schema
 
 RULES: tuple[Callable[..., Any], ...]
@@ -17,5 +17,5 @@ def optimize(
     sql: str | None = None,
     copy: bool = True,
     **kwargs: Any,
-) -> Expr:
+) -> Expression:
     """Rewrites a query into a canonical form with qualified columns, by running `rules`."""

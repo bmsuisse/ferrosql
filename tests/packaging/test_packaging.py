@@ -37,6 +37,9 @@ lines += [
     "from ferrosql.optimizer import optimize",
     "class Mine(Dialect): pass",
     "def walk(node: exp.Expression) -> Expression: return optimize(node)",
+    # as code for older sqlglot annotates it
+    "def parsed() -> exp.Expression: return parse_one('a')",
+    "for node in parse_one('a').walk(): walk(node)",
     "diff(parse_one('a'), parse_one('b'))",
     "array(1)",
     # each has to be an error: an ignore which ignores nothing is reported

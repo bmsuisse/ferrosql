@@ -115,7 +115,7 @@ diff: Any
 """The submodule `ferrosql.diff`, which is also callable as its `diff`."""
 
 @overload
-def parse_one(
+def parse_one(  # pyright: ignore[reportOverlappingOverload]  # `into` may name a trait
     sql: str,
     read: _DialectType = None,
     dialect: _DialectType = None,
@@ -145,7 +145,7 @@ def parse_one(
     dialect: _DialectType = None,
     into: Any = None,
     **opts: Unpack[_ParserArgs],
-) -> Expr:
+) -> exp.Expression:
     """Parses one SQL string into a syntax tree. Several statements give a `Block` of them.
 
     Args:
@@ -163,7 +163,7 @@ def parse_one(
 
 def parse(
     sql: str, read: _DialectType = None, dialect: _DialectType = None, **opts: Unpack[_ParserArgs]
-) -> list[Expr | Any]:
+) -> list[exp.Expression | Any]:
     """One tree per statement of `sql`; `None` for an empty one."""
 
 def transpile(
@@ -207,7 +207,7 @@ class Statement:
     @property
     def sql(self) -> str: ...
     @property
-    def expressions(self) -> list[Expr | Any]: ...
+    def expressions(self) -> list[exp.Expression | Any]: ...
     @property
     def error(self) -> Exception | None: ...
 
@@ -239,7 +239,7 @@ def parse_many(
     threads: int = 0,
     return_errors: bool = False,
     **opts: Unpack[_ParserArgs],
-) -> list[Expr | Any]: ...
+) -> list[exp.Expression | Any]: ...
 def optimize_many(
     sqls: Iterable[_Sql],
     schema: dict[str, Any] | Schema | None = None,
@@ -248,7 +248,7 @@ def optimize_many(
     threads: int = 0,
     return_errors: bool = False,
     **kwargs: Any,
-) -> list[Expr | Any]: ...
+) -> list[exp.Expression | Any]: ...
 async def atranspile(
     sql: str,
     read: _DialectType = None,
@@ -259,20 +259,20 @@ async def atranspile(
 ) -> list[str]: ...
 async def aparse(
     sql: str, read: _DialectType = None, dialect: _DialectType = None, **opts: Unpack[_ParserArgs]
-) -> list[Expr | Any]: ...
+) -> list[exp.Expression | Any]: ...
 async def aparse_one(
     sql: str,
     read: _DialectType = None,
     dialect: _DialectType = None,
     into: Any = None,
     **opts: Unpack[_ParserArgs],
-) -> Expr: ...
+) -> exp.Expression: ...
 async def aoptimize(
     expression: _Sql,
     schema: dict[str, Any] | Schema | None = None,
     dialect: _DialectType = None,
     **kwargs: Any,
-) -> Expr: ...
+) -> exp.Expression: ...
 async def aexecute(
     sql: _Sql,
     schema: dict[str, Any] | Schema | None = None,
@@ -298,7 +298,7 @@ async def aparse_many(
     threads: int = 0,
     return_errors: bool = False,
     **opts: Unpack[_ParserArgs],
-) -> list[Expr | Any]: ...
+) -> list[exp.Expression | Any]: ...
 async def aoptimize_many(
     sqls: Iterable[_Sql],
     schema: dict[str, Any] | Schema | None = None,
@@ -307,7 +307,7 @@ async def aoptimize_many(
     threads: int = 0,
     return_errors: bool = False,
     **kwargs: Any,
-) -> list[Expr | Any]: ...
+) -> list[exp.Expression | Any]: ...
 
 @final
 class Transpiler:

@@ -32,12 +32,13 @@ RETURNS = _by_name({
     "bool": "is_leaf is_type",
     "str": "sql text to_s table_name normalize_table_name camel_to_snake_case find_new_name sql_name",
     "builtins.list[str]": "pop_comments error_messages sql_names",
-    "t.Iterator[Expr]": "walk bfs dfs iter_expressions flatten",
-    "builtins.tuple[Expr, ...]": "unnest_operands",
+    "t.Iterator[Expression]": "walk bfs dfs iter_expressions flatten",
+    "builtins.tuple[Expression, ...]": "unnest_operands",
     "t.Self": "copy pop set_kwargs where group_by order_by having limit offset join from_ lateral window "
     "qualify distinct sort_by cluster_by lock hint with_ set_ returning on using when else_ build from_str "
     "from_arg_list from_dict",
-    "Expr": "root unnest unalias unwrap load and_ or_ xor condition func alias_ as_ convert expand to_dot number",
+    # every class with instances is an `Expression`; `Expr` would reject code which asks for one
+    "Expression": "root unnest unalias unwrap load and_ or_ xor condition func alias_ as_ convert expand to_dot number",
     "Union": "union",
     "Intersect": "intersect",
     "Except": "except_",
