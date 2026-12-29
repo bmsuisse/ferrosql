@@ -2682,6 +2682,7 @@ impl Parser {
             .child(query, "from_")
             .filter(|_| !self.ast.get(query, "joins").truthy())
             .and_then(|from| self.ast.child(from, "this"))
+            .filter(|&source| !self.ast.get(source, "joins").truthy())
             .map(|source| self.ast.alias_or_name(source).to_owned())
             .filter(|name| !name.is_empty() && !name.starts_with("__tmp"));
         let cut = self.pipe_cte_of_all(query)?;
@@ -2763,7 +2764,9 @@ impl Parser {
             }
             let mut after = before;
             after.first.push(first.to_ascii_lowercase());
-            for join in nodes(&self.ast, select, "joins") {
+            let mut joins = nodes(&self.ast, source, "joins");
+            joins.extend(nodes(&self.ast, select, "joins"));
+            for join in joins {
                 let side = self.ast.text(join, "side");
                 after.coalesced |= self.ast.get(join, "using").truthy()
                     && (side.eq_ignore_ascii_case("RIGHT") || side.eq_ignore_ascii_case("FULL"));
@@ -3186,10 +3189,10 @@ impl Parser {
             "limit", "offset", "sample",
         ];
         let mut query = self.pipe_cut(query, &held, false)?;
-        if self
-            .source_table(query)
-            .is_some_and(|table| self.ast.get(table, "pivots").truthy())
-        {
+        // A leading `FROM a JOIN b` keeps the join on the table
+        if self.source_table(query).is_some_and(|table| {
+            (["pivots", "joins", "laterals"].iter()).any(|key| self.ast.get(table, key).truthy())
+        }) {
             query = self.pipe_cte_keeping_name(query)?;
         }
         if let Some(table) = self.source_table(query) {

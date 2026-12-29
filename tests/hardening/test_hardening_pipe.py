@@ -227,6 +227,39 @@ def test_a_table_name_which_cannot_reach_is_reported(sql: str) -> None:
         ferrosql.transpile(sql, read="databricks", write="duckdb", unsupported_level=ErrorLevel.RAISE)
 
 
+@pytest.mark.parametrize(
+    ("sql", "plain"),
+    [
+        (
+            "FROM t JOIN u ON a = k |> PIVOT (SUM(b) FOR c IN (1 AS x, 3 AS y))",
+            "SELECT * FROM (SELECT * FROM t JOIN u ON a = k) PIVOT (SUM(b) FOR c IN (1 AS x, 3 AS y))",
+        ),
+        (
+            "FROM t FULL JOIN u ON a = k |> UNPIVOT (v FOR n IN (b, c))",
+            "SELECT * FROM (SELECT * FROM t FULL JOIN u ON a = k) UNPIVOT (v FOR n IN (b, c))",
+        ),
+        (
+            "FROM t, u |> PIVOT (SUM(b) FOR c IN (1 AS x, 3 AS y))",
+            "SELECT * FROM (SELECT * FROM t, u) PIVOT (SUM(b) FOR c IN (1 AS x, 3 AS y))",
+        ),
+        (
+            "FROM t JOIN u ON a = k |> ORDER BY a, b, c, w |> LIMIT 3 |> WHERE w > 0 |> SELECT t.a, t.b",
+            "SELECT a, b FROM t JOIN u ON a = k ORDER BY a, b, c, w LIMIT 3",
+        ),
+    ],
+)
+def test_a_join_of_a_leading_from_is_one_input(con, sql: str, plain: str) -> None:
+    out = ferrosql.transpile(sql, read="databricks", write="duckdb", unsupported_level=ErrorLevel.RAISE)[0]
+    key = lambda row: [str(v) for v in row]
+    assert sorted(con.execute(out).fetchall(), key=key) == sorted(con.execute(plain).fetchall(), key=key)
+
+
+def test_all_columns_of_one_table_after_a_cte_are_reported() -> None:
+    sql = "FROM t JOIN u ON a = k |> ORDER BY w |> LIMIT 3 |> WHERE w > 0 |> SELECT t.*"
+    with pytest.raises(UnsupportedError):
+        ferrosql.transpile(sql, read="databricks", write="duckdb", unsupported_level=ErrorLevel.RAISE)
+
+
 def step(r, cols, ordered, n, join):
     """(pipe text, reference SQL with {p} for the previous query, columns, ordered)"""
     x, y = r.choice(cols), r.choice(cols)
