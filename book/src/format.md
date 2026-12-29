@@ -39,7 +39,8 @@ the comma, or before it with `leading`. One blank line is kept between statement
 
 Every formatted statement is parsed again. If its tree, its tokens, a literal or a comment differs
 from the source, or if formatting it again would change it, the statement stays exactly as it was and
-is listed in `unchanged`. The same happens to a statement that
+is listed in `unchanged` with its line and the reason. For a statement which does not parse, they are
+the line, column and message of the parser. The same happens to a statement that
 
 - does not parse. This includes most templated SQL, such as dbt models with Jinja;
 - is only kept as raw text by the parser (`exp.Command`), such as `VACUUM`;
