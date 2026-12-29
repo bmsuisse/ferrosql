@@ -34,6 +34,7 @@ const PSEUDO_COLUMNS: &[&str] = &[
     "ctid",
     "current_catalog",
     "current_date",
+    "current_role",
     "current_schema",
     "current_time",
     "current_timestamp",
@@ -43,13 +44,18 @@ const PSEUDO_COLUMNS: &[&str] = &[
     "localtime",
     "localtimestamp",
     "oid",
+    "ora_rowscn",
     "rowid",
     "rownum",
+    "session",
     "session_user",
     "sysdate",
     "systimestamp",
     "tableoid",
     "user",
+    "utc_date",
+    "utc_time",
+    "utc_timestamp",
     "xmax",
     "xmin",
 ];
@@ -368,6 +374,28 @@ fn check_statement(
     schema: &mut Lookup<'_>,
     report: &mut Report,
 ) {
+    // `WITH d AS (DELETE .. RETURNING ..)`: a table with the columns of no query
+    let writing: Vec<String> = ast
+        .walk(statement, true)
+        .filter(|&n| {
+            ast.is(n, Kind::CTE)
+                && ast.child(n, "this").is_some_and(|body| {
+                    ast.is_any(
+                        body,
+                        &[Kind::Insert, Kind::Update, Kind::Delete, Kind::Merge],
+                    )
+                })
+        })
+        .map(|n| ast.alias(n).to_owned())
+        .collect();
+    let mut schema = |catalog: Option<&str>, db: Option<&str>, name: &str| {
+        let written = writing.iter().any(|cte| cte.eq_ignore_ascii_case(name));
+        match written && catalog.is_none() && db.is_none() {
+            true => Some(TableSchema::default()),
+            false => schema(catalog, db, name),
+        }
+    };
+    let unsure = has_unsure_columns(ast, statement, dialect, report.sql);
     let built = check_size(ast, statement)
         .and_then(|_| inner_query(ast, statement, dialect))
         .and_then(|(query, _)| scopes_of(ast, query, dialect));
@@ -385,7 +413,7 @@ fn check_statement(
     let order = scopes.traverse(root);
     let analysis = Analysis {
         opaque: true,
-        ..Analysis::new(ast, scopes, schema, dialect)
+        ..Analysis::new(ast, scopes, &mut schema, dialect)
     };
     let mut checker = Checker {
         analysis,
@@ -409,6 +437,53 @@ fn check_statement(
         }
         return checker.report.unchecked("the query is too large");
     }
+    if unsure {
+        let found = &mut checker.report.found;
+        // a missing table is still one, a qualifier which names nothing may not be
+        found.retain(|d| d.message.starts_with("unknown table"));
+        checker.report.hints.clear();
+    }
+}
+
+/// Whether the query holds what brings or renames columns in a way which is not followed, so
+/// that no finding about a column is proof.
+fn has_unsure_columns(ast: &Ast, statement: NodeId, dialect: &Dialect, sql: &str) -> bool {
+    // BigQuery reads the fields of an unnested struct as columns
+    let unnest = dialect.data.name.eq_ignore_ascii_case("bigquery");
+    sql.contains("|>")
+        || ast.walk(statement, true).any(|n| {
+            ast.is_any(
+                n,
+                &[
+                    Kind::MatchRecognize,
+                    Kind::RecursiveWithSearch,
+                    Kind::ModelAttribute,
+                ],
+            ) || unnest && ast.is(n, Kind::Unnest)
+                // ClickHouse: `WITH 1 AS x` names a value
+                || ast.is(n, Kind::CTE)
+                    && ast.child(n, "this").is_some_and(|body| {
+                        !ast.is_any(
+                            body,
+                            &[
+                                Kind::Select,
+                                Kind::SetOperation,
+                                Kind::Subquery,
+                                Kind::Insert,
+                                Kind::Update,
+                                Kind::Delete,
+                                Kind::Merge,
+                            ],
+                        )
+                    })
+                // the body of a function reads its parameters
+                || ast.is(n, Kind::Create) && ast.text(n, "kind").ends_with("FUNCTION")
+                // the columns of `VALUES` without names differ between engines
+                || ast.is(n, Kind::Values)
+                    && ast
+                        .child(n, "alias")
+                        .is_none_or(|alias| nodes(ast, alias, "columns").is_empty())
+        })
 }
 
 struct Checker<'a, 'l, 'r, 's> {
@@ -594,7 +669,11 @@ impl Checker<'_, '_, '_, '_> {
         let mut at = column;
         while let Some(parent) = ast[at].parent.filter(|_| at != query) {
             self.work += 1;
-            if ast.is_any(parent, &[Kind::Star, Kind::Pivot]) {
+            let identifier = ast.is(parent, Kind::Anonymous)
+                && ast.text(parent, "this").eq_ignore_ascii_case("identifier");
+            // `IDENTIFIER(x)` takes a variable or parameter
+            // `NEXT VALUE FOR s.seq` names a sequence
+            if identifier || ast.is_any(parent, &[Kind::Star, Kind::Pivot, Kind::NextValueFor]) {
                 site.skip = true;
             } else if ast.is_any(parent, &[Kind::Lambda, Kind::Comprehension]) {
                 // Its parameters are not columns
@@ -711,7 +790,11 @@ impl Checker<'_, '_, '_, '_> {
             return;
         };
         // `t.$1` is a column by position
-        let positional = |part: &String| part.chars().all(|c| c.is_ascii_digit());
+        let positional = |part: &String| {
+            part.trim_start_matches('$')
+                .chars()
+                .all(|c| c.is_ascii_digit())
+        };
         if parts.iter().any(positional) {
             return;
         }
