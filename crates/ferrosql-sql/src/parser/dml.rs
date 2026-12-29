@@ -145,6 +145,10 @@ impl Parser {
         let default = Value::Bool(self.match_text_seq(&["DEFAULT", "VALUES"]));
         let expression = match set_values {
             Some(values) => Some(values),
+            // `INSERT INTO t EXEC p`
+            None if self.is_tsql() && ["EXEC", "EXECUTE"].contains(&self.curr_upper().as_str()) => {
+                self.parse_statement()?
+            }
             None => match self.parse_derived_table_values(true)? {
                 Some(values) => Some(values),
                 None => self.parse_ddl_select()?,

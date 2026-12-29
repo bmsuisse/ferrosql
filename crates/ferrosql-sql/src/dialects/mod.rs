@@ -520,57 +520,243 @@ impl Dialect {
         if self.data.parser == ParserClass::Athena {
             return crate::parsers::athena::parse(kind, self.tokenize(sql)?, sql, options);
         }
-        let mut parser = Parser::new(self.clone(), options)?;
-        if self.data.parser == ParserClass::DAX {
-            parser.schema = schema.cloned();
-        }
-        let tokens = self.tokenize(sql)?;
-        let checked = self.is_tsql().then(|| tokens.clone());
-        let run = |parser: Parser, tokens| match kind {
-            Some(kind) => parser.parse_into(kind, tokens, sql),
-            None => parser.parse(tokens, sql),
-        };
-        match (run(parser, tokens), checked) {
-            (Err(Error::Parse(error)), Some(checked)) => {
-                match self.tsql_fallback(&checked, sql, options)? {
-                    Some((parser, tokens)) => run(parser, tokens).map_err(|_| Error::Parse(error)),
-                    None => Err(Error::Parse(error)),
-                }
+        let run = |mut parser: Parser, tokens| {
+            if self.data.parser == ParserClass::DAX {
+                parser.schema = schema.cloned();
             }
-            (result, _) => result,
+            match kind {
+                Some(kind) => parser.parse_into(kind, tokens, sql),
+                None => parser.parse(tokens, sql),
+            }
+        };
+        if self.is_tsql() && self.custom_tokenizer.is_none() {
+            let old = || self.tokenize_before(sql);
+            return self.read_tsql(sql, options, self.tokenize(sql)?, (0, 0), run, old);
         }
+        run(Parser::new(self.clone(), options)?, self.tokenize(sql)?)
     }
 
     pub fn is_tsql(&self) -> bool {
         matches!(self.data.name, "tsql" | "fabric")
     }
 
-    /// For T-SQL whose `tokens` did not parse and hold no destructive statement to lose: how it
-    /// was read before `BEGIN .. END` and statements without `;` were (docs/fixes.md).
-    pub fn tsql_fallback(
-        &self,
-        tokens: &[Token],
-        sql: &str,
-        options: ParserOptions,
-    ) -> Result<Option<(Parser, Vec<Token>)>, Error> {
-        if !self.is_tsql() || self.custom_tokenizer.is_some() || self.destroys(tokens) {
-            return Ok(None);
+    /// The tokens of T-SQL as they were before `BEGIN .. END` and statements without `;`, with
+    /// `END` a command. `None` for another dialect, a tokenizer of the caller's own and a text
+    /// which did not tokenize so.
+    pub fn tokenize_before(&self, sql: &str) -> Option<Vec<Token>> {
+        if !self.is_tsql() || self.custom_tokenizer.is_some() {
+            return None;
         }
-        let mut config = self.class_tokenizer_config()?.clone();
-        config.commands.push(TokenType::END);
-        let tokens = TokenizerCore::_init_core(&config).tokenize_once(sql)?;
-        let mut parser = Parser::new(self.clone(), options)?;
-        parser.legacy = true;
-        Ok(Some((parser, tokens)))
+        let change = |config: &mut TokenizerConfig| {
+            config.commands.extend([TokenType::END, TokenType::FETCH]);
+        };
+        self.tokenize_variant(["tsql before", "fabric before"], change, sql)
+            .ok()
     }
 
-    /// Whether the T-SQL holds, or may hold, a statement which drops or deletes.
-    fn destroys(&self, tokens: &[Token]) -> bool {
-        let first = crate::parsers::tsql::destructive(tokens, 0).is_some();
-        first
-            || Parser::new(self.clone(), ParserOptions::default())
-                .and_then(|mut parser| parser.reject_hidden_statement(tokens))
-                .is_err()
+    fn tokenize_variant(
+        &self,
+        keys: [&'static str; 2],
+        change: impl FnOnce(&mut TokenizerConfig),
+        sql: &str,
+    ) -> Result<Vec<Token>, Error> {
+        let key = keys[usize::from(self.data.name == "fabric")];
+        let config = self.class_tokenizer_config()?;
+        Ok(cached(
+            key,
+            || {
+                let mut config = config.clone();
+                change(&mut config);
+                config
+            },
+            |core| core.tokenize_once(sql),
+        )?)
+    }
+
+    /// T-SQL is read with its statements and blocks if that reading is sound, else as before
+    /// (docs/fixes.md) if that one is. Where neither is, a script with a destructive statement
+    /// is an error.
+    ///
+    /// `tokens` are those of `sql`, `old_tokens` gives those of [`Self::tokenize_before`] and
+    /// `parse` reads either. `added` statements around those of `sql` are the caller's own.
+    pub fn read_tsql(
+        &self,
+        sql: &str,
+        options: ParserOptions,
+        tokens: Vec<Token>,
+        added: (usize, usize),
+        parse: impl Fn(Parser, Vec<Token>) -> Result<(Ast, Vec<Option<NodeId>>), Error>,
+        old_tokens: impl FnOnce() -> Option<Vec<Token>>,
+    ) -> Result<(Ast, Vec<Option<NodeId>>), Error> {
+        // A command's text is one string, so its words are read apart
+        let commands = &self.class_tokenizer_config()?.commands;
+        let kept = tokens.windows(2).any(|pair| {
+            pair[1].token_type == TokenType::STRING && commands.contains(&pair[0].token_type)
+        });
+        let plain = kept.then(|| self.plain_tokens(sql)).transpose()?;
+        let script = plain.as_deref().unwrap_or(&tokens);
+        let plain_query = is_plain_query(script);
+        let expected = match plain_query {
+            true => Vec::new(),
+            false => crate::parser::destructive_keywords(script),
+        };
+        let blocks = !plain_query
+            && script.iter().enumerate().any(|(i, token)| {
+                ["IF", "WHILE", "BEGIN"]
+                    .iter()
+                    .any(|word| token.text.eq_ignore_ascii_case(word))
+                    && !is_exists_clause(script, i)
+            });
+        // A rewrite drops words too (`ALTER TABLE .. RENAME`), so only a block's are compared. A
+        // piece of a split script may hold an `END` without its `BEGIN`.
+        let written = blocks.then(|| (significant(script), self::blocks(script, 0)));
+        let ast_branches = |ast: &Ast, statements: &[Option<NodeId>]| {
+            let mut nodes = statements.iter().flatten().flat_map(|&root| ast.dfs(root));
+            nodes.any(|id| matches!(ast[id].kind, Kind::IfBlock | Kind::WhileBlock))
+        };
+        let sound = |read: &mut Result<(Ast, Vec<Option<NodeId>>), Error>| match read {
+            Ok((ast, statements)) => {
+                let own = added.0..statements.len().saturating_sub(added.1);
+                let own = statements.get(own).unwrap_or_default();
+                crate::parser::unseen(ast, expected.clone(), own).is_none()
+                    && self.is_sound(written.as_ref(), ast, own)
+            }
+            Err(_) => false,
+        };
+        let mut new = Parser::new(self.clone(), options).and_then(|p| parse(p, tokens));
+        // `DROP COLUMN IF EXISTS b` is no condition
+        let invented = || !blocks && new.as_ref().is_ok_and(|(a, s)| ast_branches(a, s));
+        if plain_query && new.is_ok() || !invented() && sound(&mut new) {
+            return new;
+        }
+        let mut old = old_tokens().map(|tokens| {
+            let mut parser = Parser::new(self.clone(), options)?;
+            parser.legacy = true;
+            parse(parser, tokens)
+        });
+        // Its `IF` and `WHILE` take the statements which follow into their bodies
+        let conditional = (written.iter().flat_map(|(words, _)| words))
+            .any(|word| word == "IF" || word == "WHILE");
+        let passes = old.as_mut().is_some_and(|read| {
+            !(conditional && read.as_ref().is_ok_and(|(a, s)| ast_branches(a, s))) && sound(read)
+        });
+        match old {
+            Some(old) if passes || expected.is_empty() => old.or(new),
+            None if expected.is_empty() => new,
+            _ => new.and_then(|_| {
+                Err(Error::Parse(ParseError::with_errors(
+                    "A destructive statement cannot be read safely; separate statements with ';'",
+                    Vec::new(),
+                )))
+            }),
+        }
+    }
+
+    /// Whether nothing shows that the statements were read wrongly: no statement's word is taken for
+    /// a name, no statement is cut off from its own or takes the next one, and their SQL keeps the
+    /// words and the balance of `BEGIN` and `END` which were `written`.
+    fn is_sound(
+        &self,
+        written: Option<&(Vec<String>, (usize, bool))>,
+        ast: &mut Ast,
+        statements: &[Option<NodeId>],
+    ) -> bool {
+        let takes_more = |id: NodeId| {
+            let this = ast.text(id, "this");
+            // `ALTER DATABASE x SET .. WITH ROLLBACK IMMEDIATE` is one statement
+            let mut set = this.eq_ignore_ascii_case("ALTER");
+            // And so is `DECLARE c CURSOR FOR SELECT .. FOR UPDATE`
+            let cursor = this.eq_ignore_ascii_case("DECLARE");
+            ast[id].kind == Kind::Command
+                && !["GRANT", "DENY", "REVOKE"].contains(&this)
+                && self
+                    .plain_tokens(ast.text(id, "expression"))
+                    .is_ok_and(|tokens| {
+                        tokens.iter().enumerate().any(|(i, token)| {
+                            let after =
+                                |word| i > 0 && tokens[i - 1].text.eq_ignore_ascii_case(word);
+                            is_statement_word(token)
+                                && !(after("WITH") || cursor && after("FOR"))
+                                && !(token.text.eq_ignore_ascii_case("SET")
+                                    && std::mem::take(&mut set))
+                        })
+                    })
+        };
+        let misread = statements
+            .iter()
+            .flatten()
+            .flat_map(|&root| ast.dfs(root))
+            .any(|id| match ast[id].kind {
+                Kind::Identifier => {
+                    // A bare `THROW` is read as a name, as it always was
+                    let name = ast.name(id);
+                    !ast.get(id, "quoted").truthy()
+                        && !name.eq_ignore_ascii_case("THROW")
+                        && starts_statement(name.as_bytes())
+                }
+                Kind::Insert => ["expression", "default", "source"]
+                    .iter()
+                    .all(|&part| !ast.get(id, part).truthy()),
+                // Under an `IF` what the command took would be conditional
+                Kind::IfBlock | Kind::WhileBlock => ast.dfs(id).any(takes_more),
+                _ => false,
+            });
+        if misread || self.hides_condition(ast, statements) {
+            return false;
+        }
+        written.is_none_or(|(words, balance)| {
+            let mut output = Vec::new();
+            for &id in statements.iter().flatten() {
+                let Ok(sql) = self.generate(ast, id, Default::default()) else {
+                    return false;
+                };
+                let Ok(tokens) = self.plain_tokens(&sql) else {
+                    return false;
+                };
+                output.extend(tokens);
+            }
+            let mut found = significant(&output).into_iter();
+            blocks(&output, 0) == *balance
+                && words.iter().all(|word| found.any(|other| other == *word))
+        })
+    }
+
+    /// Whether a condition kept as text in a `Command` at any depth, as a trigger's
+    /// `IF @a BEGIN SELECT 1`, is followed by a destructive statement shown as unconditional.
+    fn hides_condition(&self, ast: &Ast, statements: &[Option<NodeId>]) -> bool {
+        let mut conditional = false;
+        for id in statements.iter().flatten().flat_map(|&root| ast.dfs(root)) {
+            match ast[id].kind {
+                Kind::Delete | Kind::Drop | Kind::TruncateTable | Kind::Alter | Kind::Merge
+                    if conditional =>
+                {
+                    return true;
+                }
+                Kind::Command => {
+                    let text = format!("{} {}", ast.text(id, "this"), ast.text(id, "expression"));
+                    let Ok(tokens) = self.plain_tokens(&text) else {
+                        return true;
+                    };
+                    if conditional && !crate::parser::destructive_keywords(&tokens).is_empty() {
+                        return true;
+                    }
+                    let condition = tokens.iter().position(|token| {
+                        ["IF", "WHILE", "ELSE"]
+                            .iter()
+                            .any(|word| token.text.eq_ignore_ascii_case(word))
+                    });
+                    conditional |= condition.is_some_and(|at| blocks(&tokens[at..], 0).0 > 0);
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
+    /// The tokens of `sql` with no command's text kept as one string.
+    fn plain_tokens(&self, sql: &str) -> Result<Vec<Token>, Error> {
+        let change = |config: &mut TokenizerConfig| config.commands.clear();
+        self.tokenize_variant(["tsql plain", "fabric plain"], change, sql)
     }
 
     // py: parser.py::Parser.parse_into
@@ -734,6 +920,168 @@ pub fn single_statement(
         }
     };
     Ok((ast, root))
+}
+
+/// Whether no word of `tokens` but a leading `INSERT` or `UPDATE` (and its `SET`), a `SELECT` or
+/// what belongs to a `CASE` could start a statement or a block. Nothing that [`Dialect::read_tsql`]
+/// checks can then be in the reading, which is left alone and costs one scan.
+pub(crate) fn is_plain_query(tokens: &[Token]) -> bool {
+    let update = tokens
+        .first()
+        .is_some_and(|first| first.token_type == TokenType::UPDATE);
+    let (mut cases, mut set) = (0_usize, update);
+    tokens
+        .iter()
+        .enumerate()
+        .all(|(i, token)| match token.token_type {
+            TokenType::SELECT => true,
+            TokenType::INSERT | TokenType::UPDATE if i == 0 => true,
+            TokenType::CASE => {
+                cases += 1;
+                true
+            }
+            TokenType::ELSE => cases > 0,
+            TokenType::END => cases.checked_sub(1).map(|open| cases = open).is_some(),
+            TokenType::SET => std::mem::take(&mut set),
+            _ => !is_statement_word(token),
+        })
+}
+
+/// T-SQL words which start a statement, and so name nothing.
+fn starts_statement(word: &[u8]) -> bool {
+    // It runs for each token of each query
+    let mut upper = [0; 10];
+    let Some(upper) = upper.get_mut(..word.len()) else {
+        return false;
+    };
+    upper.copy_from_slice(word);
+    upper.make_ascii_uppercase();
+    matches!(
+        &*upper,
+        b"ALTER"
+            | b"BEGIN"
+            | b"BREAK"
+            | b"CLOSE"
+            | b"COMMIT"
+            | b"CONTINUE"
+            | b"CREATE"
+            | b"DEALLOCATE"
+            | b"DECLARE"
+            | b"DELETE"
+            | b"DENY"
+            | b"DROP"
+            | b"ELSE"
+            | b"END"
+            | b"EXEC"
+            | b"EXECUTE"
+            | b"FETCH"
+            | b"GO"
+            | b"GRANT"
+            | b"IF"
+            | b"INSERT"
+            | b"MERGE"
+            | b"OPEN"
+            | b"PRINT"
+            | b"RAISERROR"
+            | b"RETURN"
+            | b"REVOKE"
+            | b"ROLLBACK"
+            | b"SAVE"
+            | b"SELECT"
+            | b"SET"
+            | b"THROW"
+            | b"TRUNCATE"
+            | b"UPDATE"
+            | b"USE"
+            | b"WAITFOR"
+            | b"WHILE"
+    )
+}
+
+fn is_statement_word(token: &Token) -> bool {
+    token.token_type != TokenType::STRING && starts_statement(token.text.as_bytes())
+}
+
+/// Whether the token at `i` is the `IF` of `DROP TABLE IF EXISTS t`, which is no condition.
+fn is_exists_clause(tokens: &[Token], i: usize) -> bool {
+    let is = |at: usize, word: &str| {
+        tokens
+            .get(at)
+            .is_some_and(|t| t.text.eq_ignore_ascii_case(word))
+    };
+    is(i, "IF") && is(i + 1, "EXISTS") && !is(i + 2, "(")
+}
+
+/// The words of T-SQL which its SQL written back must have, sorted: the words of statements,
+/// `WHERE`, variables and the names of objects. The generator may add to them and move them
+/// (`LIMIT`, a `WITH` before its `INSERT`), and rewrites the rest. `END` is counted apart, and
+/// `CREATE TABLE .. AS` is written `SELECT INTO`.
+fn significant(tokens: &[Token]) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut before = String::new();
+    for (i, token) in tokens.iter().enumerate() {
+        let mut word = token.text.to_ascii_uppercase();
+        if word == "EXEC" {
+            word = "EXECUTE".to_owned();
+        }
+        let named = word.starts_with(|c: char| c.is_alphanumeric() || c == '_' || c == '#')
+            // Keywords, which a rewrite may move (`DELETE OUTPUT .. FROM t`)
+            && !matches!(word.as_str(), "INTO" | "FROM")
+            && [
+                "@", ".", "FROM", "TABLE", "INTO", "UPDATE", "JOIN", "DELETE", "INSERT", "EXECUTE",
+                "APPLY", "TRUNCATE",
+            ]
+            .contains(&before.as_str());
+        let shapes = !is_exists_clause(tokens, i)
+            && !matches!(word.as_str(), "END" | "CREATE")
+            && (word == "WHERE" || starts_statement(word.as_bytes()));
+        if token.token_type != TokenType::STRING && (named || shapes) {
+            words.push(word.clone());
+        }
+        // What follows the string `'UPDATE'` is no name
+        before = match token.token_type {
+            TokenType::STRING => String::new(),
+            _ => word,
+        };
+    }
+    words.sort();
+    words
+}
+
+/// How many `BEGIN`s and `CASE`s are left open after `tokens`, and whether each `END` had one.
+pub fn blocks(tokens: &[Token], mut open: usize) -> (usize, bool) {
+    let is = |at: usize, words: &[&str]| {
+        tokens
+            .get(at)
+            .is_some_and(|t| words.iter().any(|w| t.text.eq_ignore_ascii_case(w)))
+    };
+    let mut matched = true;
+    for (i, token) in tokens.iter().enumerate() {
+        match token.token_type {
+            TokenType::CASE => open += 1,
+            TokenType::BEGIN
+                if !is(
+                    i + 1,
+                    &[
+                        "TRAN",
+                        "TRANSACTION",
+                        "DISTRIBUTED",
+                        "DIALOG",
+                        "CONVERSATION",
+                    ],
+                ) =>
+            {
+                open += 1;
+            }
+            // `GENERATED ALWAYS AS ROW END`
+            TokenType::END if !is(i + 1, &["CONVERSATION"]) && !(i > 0 && is(i - 1, &["ROW"])) => {
+                matched &= open > 0;
+                open = open.saturating_sub(1);
+            }
+            _ => {}
+        }
+    }
+    (open, matched)
 }
 
 /// The first of `kinds` which parses, else one error for all of them.

@@ -228,7 +228,6 @@ def test_trigger_events_parse():
     "sql, dialect",
     [
         ("SELECT 1; ELSE SELECT 2", ""),
-        ("SELECT 1\nIF @a = 1 BEGIN DELETE FROM t END", "tsql"),
     ],
 )
 def test_nothing_is_left_unread(sql, dialect):
@@ -308,7 +307,6 @@ AS_BEFORE = [
     ('CREATE TRIGGER g ON t FOR INSERT AS BEGIN TRY SELECT 1 END TRY BEGIN CATCH THROW; END CATCH', [('Command', 'CREATE TRIGGER g ON t FOR INSERT AS BEGIN TRY SELECT 1 END TRY BEGIN CATCH THROW'), ('Command', 'END CATCH')]),
     ('CREATE TRIGGER g ON t FOR INSERT AS BEGIN TRY SELECT 1; END TRY BEGIN CATCH SELECT 2; END CATCH', [('Command', 'CREATE TRIGGER g ON t FOR INSERT AS BEGIN TRY SELECT 1'), ('Command', 'END TRY BEGIN CATCH SELECT 2'), ('Command', 'END CATCH')]),
     ('ALTER PROCEDURE p AS IF @a=1 BEGIN SELECT 1;\nEND\nELSE BEGIN SELECT 2 END', [('Command', 'ALTER PROCEDURE p AS IF @a=1 BEGIN SELECT 1'), ('Command', 'END ELSE BEGIN SELECT 2 END')]),
-    ('SET @a=1\nIF @a=1 BEGIN SELECT 1;\nEND\nELSE BEGIN SELECT 2 END', [('Command', 'SET @a=1\nIF @a=1 BEGIN SELECT 1'), ('Command', 'END ELSE BEGIN SELECT 2 END')]),
     ("PRINT 'a' SELECT 2", [('Command', "PRINT 'a' SELECT 2")]),
     ('UPDATE t SET a=1\nSET @x = 1', [('Update', 'UPDATE t SET @x = 1')]),
 ]
@@ -350,3 +348,275 @@ def test_declare_if_end_else_has_no_bogus_alias():
         ("IfBlock", "IF @a = 1 BEGIN SELECT 1; END; ELSE BEGIN SELECT 2; END"),
     ]
     assert "END AS" not in ";".join(s for _, s in found)
+
+
+def written(sql):
+    return [tree.sql("tsql") for tree in trees(sql)]
+
+
+def split_written(sql):
+    pieces = list(ferrosql.iter_statements(sql, "tsql"))
+    assert not [piece.error for piece in pieces if piece.error]
+    return [tree.sql("tsql") for piece in pieces for tree in piece.expressions if tree]
+
+
+@pytest.mark.parametrize(
+    "sql, want",
+    [
+        ("IF @a=1 EXEC p", ["IF @a = 1 BEGIN EXECUTE p; END"]),
+        ("IF @a=1 BEGIN DELETE FROM t END", ["IF @a = 1 BEGIN DELETE FROM t; END"]),
+        ("IF @a=1 DELETE FROM t", ["IF @a = 1 BEGIN DELETE FROM t; END"]),
+        (
+            "IF @a=1 TRUNCATE TABLE t ELSE DELETE FROM t",
+            ["IF @a = 1 BEGIN TRUNCATE TABLE t; END; ELSE BEGIN DELETE FROM t; END"],
+        ),
+        (
+            "IF EXISTS (SELECT 1 FROM t) DELETE FROM t ELSE DROP TABLE u",
+            ["IF EXISTS(SELECT 1 FROM t) BEGIN DELETE FROM t; END; ELSE BEGIN DROP TABLE u; END"],
+        ),
+        (
+            "IF OBJECT_ID('x') IS NOT NULL DROP TABLE x",
+            ["IF NOT OBJECT_ID('x') IS NULL BEGIN DROP TABLE x; END"],
+        ),
+        ("IF @a=1 SET NOCOUNT ON\nDELETE FROM t", ["IF @a = 1 BEGIN SET NOCOUNT ON; END", "DELETE FROM t"]),
+        ("IF @a=1 RETURN\nTRUNCATE TABLE t", ["IF @a = 1 BEGIN RETURN; END", "TRUNCATE TABLE t"]),
+        ("BEGIN DELETE FROM t\nRETURN\nEND", ["BEGIN DELETE FROM t; RETURN; END"]),
+        ("BEGIN TRAN\nDELETE FROM t\nCOMMIT", ["BEGIN TRANSACTION", "DELETE FROM t", "COMMIT TRANSACTION"]),
+        ("BEGIN DELETE FROM t; INSERT INTO t EXEC q; END", ["BEGIN DELETE FROM t; INSERT INTO t EXECUTE q; END"]),
+        ("IF @a=1 EXEC ('SELECT 1')", ["IF @a = 1 BEGIN EXECUTE ('SELECT 1'); END"]),
+        ("IF NOT UPDATE(a) DELETE FROM t", ["IF NOT UPDATE(a) BEGIN DELETE FROM t; END"]),
+        ("TRUNCATE TABLE d\nIF @a=1\nTRUNCATE TABLE e", ["TRUNCATE TABLE d", "IF @a = 1 BEGIN TRUNCATE TABLE e; END"]),
+        ("SELECT 1\nIF @a=1 BEGIN DELETE FROM t END", ["SELECT 1", "IF @a = 1 BEGIN DELETE FROM t; END"]),
+        ("BEGIN DELETE FROM t; CLOSE cur END", ["BEGIN DELETE FROM t; CLOSE cur; END"]),
+        ("BEGIN IF @a = 1 SET @b = 1\nEXEC q; END", ["BEGIN IF @a = 1 SET @b = 1\nEXEC q", "END"]),
+        ("BEGIN IF @a = 1 EXEC (@s) END", ["BEGIN IF @a = 1 BEGIN EXECUTE (@s); END; END"]),
+        ("BEGIN WAITFOR DELAY '00:00:03'; END", ["BEGIN WAITFOR DELAY '00:00:03'; END"]),
+        ("BEGIN INSERT INTO t EXEC q; END", ["BEGIN INSERT INTO t EXECUTE q; END"]),
+        (
+            "CREATE PROCEDURE p AS BEGIN IF @a=1 BEGIN EXEC r; END ELSE EXEC q; END",
+            ["CREATE PROCEDURE p AS BEGIN IF @a = 1 BEGIN EXECUTE r; END; ELSE BEGIN EXECUTE q; END; END"],
+        ),
+    ],
+)
+def test_output_is_right(sql, want):
+    assert written(sql) == want
+    assert split_written(sql) == want
+
+
+@pytest.mark.parametrize(
+    "sql, conditional",
+    [
+        ("IF @a=1 BEGIN SELECT 1; END; DELETE FROM t", False),
+        ("IF @a=1 SELECT 1; DELETE FROM t", False),
+        ("WHILE @a=1 SET @a=2; DELETE FROM t", False),
+        ("CREATE PROCEDURE p AS IF @a=1 SELECT 1; DELETE FROM t", False),
+        ("IF @a=1 BEGIN SELECT 1; DELETE FROM t END", True),
+        ("IF @a=1 SELECT 1 ELSE DELETE FROM t", True),
+        ("BEGIN\nWHILE @a < 9 BEGIN SELECT 1;\nDELETE FROM t\nEND\nEND", True),
+        ("THROW\nIF @a=9\nDELETE FROM t", True),
+    ],
+)
+def test_a_delete_is_under_an_if_only_as_written(sql, conditional):
+    [delete] = [node for tree in trees(sql) for node in tree.find_all(exp.Delete)]
+    assert (delete.find_ancestor(exp.IfBlock, exp.WhileBlock) is not None) == conditional
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "BEGIN INSERT INTO t\nDELETE FROM u END",
+        "IF @a=1 GRANT SELECT ON t TO u\nDELETE FROM t",
+    ],
+)
+def test_a_destructive_statement_it_cannot_read_is_an_error(sql):
+    with pytest.raises(ParseError):
+        trees(sql)
+    assert any(piece.error for piece in ferrosql.iter_statements(sql, "tsql"))
+
+
+def test_a_delete_after_a_trigger_kept_as_text_is_an_error():
+    # `statements()` reads the `DELETE` on its own, as unconditional
+    with pytest.raises(ParseError):
+        trees("CREATE TRIGGER t ON x FOR DELETE AS IF @@ROWCOUNT > 1 BEGIN ROLLBACK; DELETE FROM y; END")
+
+
+@pytest.mark.parametrize("sql", ["drop user u", "alter table t switch to u"])
+def test_a_lower_case_command_shows_its_statement(sql):
+    assert written(sql) == [sql]
+
+
+def test_another_alter_command_hides_no_alter_table():
+    with pytest.raises(ParseError):
+        trees("ALTER PROCEDURE p AS SELECT 1;\nEND ELSE BEGIN ALTER TABLE t ADD b INT END")
+
+
+@pytest.mark.parametrize(
+    "sql, want, conditional",
+    [
+        (
+            "CREATE PROCEDURE p AS BEGIN SET NOCOUNT ON; BEGIN TRY IF @a=1 BEGIN SELECT 1; DELETE FROM t; END; "
+            "END TRY BEGIN CATCH THROW; END CATCH; END",
+            [
+                "CREATE PROCEDURE p AS BEGIN SET NOCOUNT ON; BEGIN TRY IF @a = 1 BEGIN SELECT 1; DELETE FROM t; END; "
+                "END TRY BEGIN CATCH THROW; END CATCH; END"
+            ],
+            [True],
+        ),
+        (
+            "CREATE PROCEDURE p AS BEGIN IF @@TRANCOUNT=0 BEGIN TRAN\nDELETE FROM t\nCOMMIT\nEND",
+            [
+                "CREATE PROCEDURE p AS BEGIN IF @@TRANCOUNT = 0 BEGIN BEGIN TRANSACTION; END; DELETE FROM t; "
+                "COMMIT TRANSACTION; END"
+            ],
+            [False],
+        ),
+        (
+            "CREATE PROCEDURE p AS BEGIN IF @@TRANCOUNT=0 BEGIN TRAN;\nDELETE FROM t\nCOMMIT\nEND",
+            [
+                "CREATE PROCEDURE p AS BEGIN IF @@TRANCOUNT = 0 BEGIN BEGIN TRANSACTION; END; DELETE FROM t; "
+                "COMMIT TRANSACTION; END"
+            ],
+            [False],
+        ),
+        ("TRUNCATE TABLE t\nGO\nUPDATE u SET a=1", ["TRUNCATE TABLE t", "GO", "UPDATE u SET a = 1"], [False]),
+        ("ALTER TABLE t ADD a INT\nGO\nSELECT 1", ["ALTER TABLE t ADD a INTEGER", "GO", "SELECT 1"], [False]),
+        (
+            "CREATE PROCEDURE p AS BEGIN TRUNCATE TABLE t\nEND",
+            ["CREATE PROCEDURE p AS BEGIN TRUNCATE TABLE t; END"],
+            [False],
+        ),
+        ("RETURN @r", ["RETURN @r"], []),
+        ("CREATE VIEW v AS SELECT a FROM t\nGO", ["CREATE VIEW v AS SELECT a FROM t", "GO"], []),
+        (
+            "CREATE FUNCTION f() RETURNS INT AS BEGIN IF @a=1 BEGIN RETURN 1; END; RETURN 2; END",
+            ["CREATE FUNCTION f() RETURNS INTEGER AS BEGIN IF @a = 1 BEGIN RETURN 1; END; RETURN 2; END"],
+            [],
+        ),
+        (
+            "WHILE @@FETCH_STATUS = 0 BEGIN DELETE FROM u WHERE a=@x; FETCH NEXT FROM c INTO @x\nEND",
+            ["WHILE @@FETCH_STATUS = 0 BEGIN DELETE FROM u WHERE a = @x; FETCH NEXT FROM c INTO @x; END"],
+            [True],
+        ),
+        (
+            "OPEN c\nFETCH NEXT FROM c INTO @x\nWHILE @@FETCH_STATUS = 0\nBEGIN\nDELETE FROM u\n"
+            "FETCH NEXT FROM c INTO @x\nEND",
+            [
+                "OPEN c",
+                "FETCH NEXT FROM c INTO @x",
+                "WHILE @@FETCH_STATUS = 0 BEGIN DELETE FROM u; FETCH NEXT FROM c INTO @x; END",
+            ],
+            [True],
+        ),
+        (
+            "IF DB_ID(@x) IS NOT NULL BEGIN ALTER DATABASE x SET SINGLE_USER WITH ROLLBACK IMMEDIATE; "
+            "DROP DATABASE x; END",
+            [
+                "IF NOT DB_ID(@x) IS NULL BEGIN ALTER DATABASE x SET SINGLE_USER WITH ROLLBACK IMMEDIATE; "
+                "DROP DATABASE x; END"
+            ],
+            [True],
+        ),
+        ("SELECT 1\nIF @a = 1 BEGIN DELETE FROM t END", ["SELECT 1", "IF @a = 1 BEGIN DELETE FROM t; END"], [True]),
+        (
+            "SET @a=1\nIF @a=1 BEGIN SELECT 1;\nEND\nELSE BEGIN SELECT 2 END",
+            ["SET @a = 1", "IF @a = 1 BEGIN SELECT 1; END; ELSE BEGIN SELECT 2; END"],
+            [],
+        ),
+    ],
+)
+def test_the_new_reading_comes_first(sql, want, conditional):
+    assert written(sql) == want
+    assert split_written(sql) == want
+    found = [node for tree in trees(sql) for node in tree.find_all(exp.Delete, exp.Drop, exp.TruncateTable, exp.Alter)]
+    # An `ALTER DATABASE` is kept as text
+    assert [node.find_ancestor(exp.IfBlock, exp.WhileBlock) is not None for node in found] == conditional
+
+
+def test_statements_reads_an_open_block_with_the_rest():
+    # The trigger is kept as text: a `DELETE` read on its own would be shown as unconditional
+    sql = "CREATE TRIGGER g ON t AFTER INSERT AS BEGIN\nIF @a = 1 BEGIN BEGIN TRAN;\nDELETE FROM d;\nEND\nEND"
+    with pytest.raises(ParseError):
+        trees(sql)
+    pieces = list(ferrosql.iter_statements(sql, "tsql"))
+    assert any(piece.error for piece in pieces)
+    assert not [node for piece in pieces for tree in piece.expressions if tree for node in tree.find_all(exp.Delete)]
+
+
+@pytest.mark.parametrize(
+    "sql, want",
+    [
+        (
+            "BEGIN IF @a=1 BEGIN TRAN SELECT 1 END",
+            "BEGIN IF @a = 1 BEGIN BEGIN TRANSACTION; END; SELECT 1; END",
+        ),
+        (
+            "IF @a=5 BEGIN SET @b=1\nCLOSE c; ALTER TABLE d ADD c INT END",
+            "IF @a = 5 BEGIN SET @b = 1; CLOSE c; ALTER TABLE d ADD c INTEGER; END",
+        ),
+        (
+            "CREATE PROCEDURE p AS BEGIN BEGIN WHILE @a<9 DELETE FROM d END END",
+            "CREATE PROCEDURE p AS BEGIN BEGIN WHILE @a < 9 BEGIN DELETE FROM d; END; END; END",
+        ),
+        (
+            "CREATE PROCEDURE p AS BEGIN WAITFOR DELAY '1'; DELETE FROM d; END",
+            "CREATE PROCEDURE p AS BEGIN WAITFOR DELAY '1'; DELETE FROM d; END",
+        ),
+        (
+            "IF @a=1 BEGIN DECLARE c CURSOR FOR SELECT a FROM t; DELETE FROM d; END",
+            "IF @a = 1 BEGIN DECLARE c CURSOR FOR SELECT a FROM t; DELETE FROM d; END",
+        ),
+    ],
+)
+def test_blocks_without_separators(sql, want):
+    assert written(sql) == [want]
+    assert split_written(sql) == [want]
+
+
+@pytest.mark.parametrize(
+    "sql, want",
+    [
+        ("BEGIN DELETE FROM t WHERE a = 'UPDATE' END", "BEGIN DELETE FROM t WHERE a = 'UPDATE'; END"),
+        (
+            "IF @a = 1 BEGIN ALTER TABLE t ADD a INT DEFAULT 1; END",
+            "IF @a = 1 BEGIN ALTER TABLE t ADD a INTEGER DEFAULT 1; END",
+        ),
+        # What differs from the older reading, which left each as `Command` text
+        ("BEGIN IF @a = 1 EXEC (@s) END", "BEGIN IF @a = 1 BEGIN EXECUTE (@s); END; END"),
+        ("BEGIN INSERT INTO t EXEC q; DELETE FROM u END", "BEGIN INSERT INTO t EXECUTE q; DELETE FROM u; END"),
+        (
+            "BEGIN WAITFOR DELAY '00:00:03'; DELETE FROM u END",
+            "BEGIN WAITFOR DELAY '00:00:03'; DELETE FROM u; END",
+        ),
+    ],
+)
+def test_a_block_is_written_back_the_same(sql, want):
+    assert written(sql) == [want]
+    assert written(want) == [want]
+    deletes = [node for tree in trees(sql) for node in tree.find_all(exp.Delete)]
+    assert len(deletes) == sql.count("DELETE FROM")
+
+
+def test_a_delete_with_output_in_a_block():
+    # Written as sqlglot writes it, which is not T-SQL's order
+    assert written("BEGIN DELETE FROM t OUTPUT deleted.a END") == ["BEGIN DELETE OUTPUT deleted.a FROM t; END"]
+
+
+def test_a_column_list_is_no_statement_of_its_own():
+    with pytest.raises(ParseError):
+        trees("IF @a = 1 BEGIN DELETE t OUTPUT deleted.a INTO @u (a) END")
+
+
+@pytest.mark.parametrize("level", [ferrosql.ErrorLevel.IMMEDIATE, ferrosql.ErrorLevel.IGNORE])
+def test_a_column_option_is_no_set_statement(level):
+    sql = "CREATE TABLE t (a INTEGER REFERENCES u ON DELETE SET DEFAULT ON UPDATE NO ACTION)"
+    assert [tree.sql("tsql") for tree in ferrosql.parse(sql, "tsql", error_level=level)] == [sql]
+
+
+def test_a_stray_end_is_split_as_it_is_parsed():
+    for piece, whole in zip(ferrosql.iter_statements("SELECT 1; END WHILE", "databricks"), ["SELECT 1", "END AS WHILE"]):
+        assert [tree.sql("databricks") for tree in piece.expressions] == [whole]
+
+
+def test_the_compact_path_reads_a_star_operand_as_the_parser():
+    sql = "SELECT a > * REPLACE FROM t"
+    assert ferrosql.transpile(sql, "duckdb", "duckdb") == [ferrosql.parse_one(sql, "duckdb").sql("duckdb")]

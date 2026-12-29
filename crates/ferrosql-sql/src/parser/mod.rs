@@ -556,8 +556,6 @@ pub struct Parser {
     next_type: TokenType,
     pub prev_comments: Vec<String>,
     pub(crate) chunks: Vec<Vec<Token>>,
-    /// How many T-SQL `BEGIN` blocks are open.
-    pub(crate) block_depth: usize,
     /// Reads T-SQL without its statements and blocks (docs/fixes.md).
     pub(crate) legacy: bool,
     pub(crate) chunk_index: usize,
@@ -709,7 +707,6 @@ impl Parser {
             next_type: TokenType::SENTINEL,
             prev_comments: Vec::new(),
             chunks: Vec::new(),
-            block_depth: 0,
             legacy: false,
             chunk_index: 0,
             node_count: 0,
@@ -1263,14 +1260,17 @@ impl Parser {
         !self.legacy && matches!(self.dialect.data.name, "tsql" | "fabric")
     }
 
-    /// The `BEGIN` of a plain block: T-SQL's `BEGIN TRY` and `BEGIN CATCH` are statements.
+    /// The `BEGIN` of a plain block: T-SQL's `BEGIN TRY`, `BEGIN CATCH` and `BEGIN TRAN` are
+    /// statements.
     pub(crate) fn match_block_begin(&mut self) -> bool {
         let tried = self.is_tsql()
             && self
                 .tokens
                 .get((self.index + 1) as usize)
                 .is_some_and(|next| {
-                    next.text.eq_ignore_ascii_case("TRY") || next.text.eq_ignore_ascii_case("CATCH")
+                    ["TRY", "CATCH", "TRAN", "TRANSACTION", "DISTRIBUTED"]
+                        .iter()
+                        .any(|word| next.text.eq_ignore_ascii_case(word))
                 });
         !tried && self.match_(TokenType::BEGIN)
     }
@@ -1295,19 +1295,17 @@ impl Parser {
                 .saturating_add(usize::from(sep_first_statement)),
         );
         if sep_first_statement {
-            self.match_block_begin();
+            // In T-SQL a `BEGIN` after the one already matched opens a block of its own
+            if !(self.is_tsql() && self.index > 0 && self.prev().token_type == TokenType::BEGIN) {
+                self.match_block_begin();
+            }
             // In T-SQL the first statement may start the next chunk.
             if self.has_curr() || !self.is_tsql() || !self.has_next_chunk() {
                 expressions.push(parse_method(self)?);
                 // The next chunk must not swallow what is left of this one.
-                if self.is_tsql() && self.has_curr() {
-                    if self.peek(TokenType::ELSE) {
-                        return Ok(expressions);
-                    }
-                    if self.has_next_chunk() {
-                        self.raise_error("Invalid expression / Unexpected token")?;
-                        self.check_errors()?;
-                    }
+                if self.is_tsql() && self.has_curr() && self.has_next_chunk() {
+                    self.raise_error("Invalid expression / Unexpected token")?;
+                    self.check_errors()?;
                 }
             }
         }
@@ -1343,62 +1341,9 @@ impl Parser {
                 continue;
             }
             expressions.push(parse_method(self)?);
-            // A T-SQL `IF` body may hold its own `ELSE`
-            if sep_first_statement && self.is_tsql() && self.peek(TokenType::ELSE) {
-                return Ok(());
-            }
             if self.index < self.tokens.len() as isize {
                 self.raise_error("Invalid expression / Unexpected token")?;
             }
-            self.check_errors()?;
-        }
-        Ok(())
-    }
-
-    fn destructive_keywords(&self, tokens: &[Token]) -> Vec<&'static str> {
-        if !self.is_tsql() {
-            return Vec::new();
-        }
-        let mut expected = Vec::new();
-        for (i, token) in tokens.iter().enumerate() {
-            if matches!(token.token_type, TokenType::STRING | TokenType::IDENTIFIER) {
-                continue;
-            }
-            let text = token.text.as_str();
-            let candidate = text.eq_ignore_ascii_case("DELETE")
-                || text.eq_ignore_ascii_case("DROP")
-                || text.eq_ignore_ascii_case("TRUNCATE")
-                || text.eq_ignore_ascii_case("ALTER")
-                || text.eq_ignore_ascii_case("MERGE");
-            if candidate && let Some(word) = crate::parsers::tsql::destructive(tokens, i) {
-                expected.push(word);
-            }
-        }
-        expected
-    }
-
-    /// Each of these keywords must be in the trees, as its node or as the `Command` it names.
-    fn require_nodes(&mut self, mut expected: Vec<&str>, roots: &[Option<NodeId>]) -> Res<()> {
-        if expected.is_empty() {
-            return Ok(());
-        }
-        for id in roots.iter().flatten().flat_map(|&root| self.ast.dfs(root)) {
-            let found = match self.ast[id].kind {
-                Kind::Delete => "DELETE",
-                Kind::Drop | Kind::DropPartition => "DROP",
-                Kind::AlterColumn if self.ast.get(id, "drop").truthy() => "DROP",
-                Kind::TruncateTable => "TRUNCATE",
-                Kind::Alter => "ALTER",
-                Kind::Merge => "MERGE",
-                Kind::Command => self.ast.text(id, "this"),
-                _ => continue,
-            };
-            if let Some(at) = expected.iter().position(|&word| word == found) {
-                expected.swap_remove(at);
-            }
-        }
-        if let Some(word) = expected.first() {
-            self.raise_error(&format!("{word} was not parsed as a statement"))?;
             self.check_errors()?;
         }
         Ok(())
@@ -1424,11 +1369,16 @@ impl Parser {
         let splits =
             |token: &Token| matches!(token.token_type, TokenType::SEMICOLON | TokenType::UESCAPE);
         // T-SQL statements need no `;`.
-        let breaks = match self.is_tsql() {
+        // A plain query has no break to find and nothing it could lose
+        let checked = self.is_tsql() && !crate::dialects::is_plain_query(&raw_tokens);
+        let breaks = match checked {
             true => crate::parsers::tsql::statement_breaks(&raw_tokens),
             false => Vec::new(),
         };
-        let expected = self.destructive_keywords(&raw_tokens);
+        let expected = match checked {
+            true => destructive_keywords(&raw_tokens),
+            false => Vec::new(),
+        };
         keep_query_comments(&mut raw_tokens);
         // PostgreSQL and its kin read these words as they wrote them
         let value_words = !matches!(
@@ -1481,7 +1431,10 @@ impl Parser {
                 Ok(statements)
             })();
             let statements = self.unported.finish("Parser", statements)?;
-            self.require_nodes(expected, &statements)?;
+            if let Some(word) = unseen(&self.ast, expected, &statements) {
+                self.raise_error(&format!("{word} was not parsed as a statement"))?;
+                self.check_errors()?;
+            }
             self.ast.set_limit(0);
             if value_words {
                 self.note_value_words(&statements);
@@ -1536,13 +1489,78 @@ impl Parser {
         self.chunks = chunks;
         let statements = self.parse_batch_statements(parse_method, false);
         let statements = self.unported.finish("Parser", statements)?;
-        self.require_nodes(expected, &statements)?;
+        if let Some(word) = unseen(&self.ast, expected, &statements) {
+            self.raise_error(&format!("{word} was not parsed as a statement"))?;
+            self.check_errors()?;
+        }
         self.ast.set_limit(0);
         if value_words {
             self.note_value_words(&statements);
         }
         Ok((self.ast, statements))
     }
+}
+
+/// The keyword of each destructive statement that T-SQL `tokens` start.
+pub(crate) fn destructive_keywords(tokens: &[Token]) -> Vec<&'static str> {
+    let mut expected = Vec::new();
+    for (i, token) in tokens.iter().enumerate() {
+        if matches!(token.token_type, TokenType::STRING | TokenType::IDENTIFIER) {
+            continue;
+        }
+        let text = token.text.as_str();
+        let candidate = text.eq_ignore_ascii_case("DELETE")
+            || text.eq_ignore_ascii_case("DROP")
+            || text.eq_ignore_ascii_case("TRUNCATE")
+            || text.eq_ignore_ascii_case("ALTER")
+            || text.eq_ignore_ascii_case("MERGE");
+        if candidate && let Some(word) = crate::parsers::tsql::destructive(tokens, i) {
+            expected.push(word);
+        }
+    }
+    expected
+}
+
+/// The first of these keywords which is not in the trees, as its node or as the `Command` it names.
+pub(crate) fn unseen(
+    ast: &Ast,
+    mut expected: Vec<&'static str>,
+    roots: &[Option<NodeId>],
+) -> Option<&'static str> {
+    if expected.is_empty() {
+        return None;
+    }
+    for id in roots.iter().flatten().flat_map(|&root| ast.dfs(root)) {
+        let found = match ast[id].kind {
+            Kind::Delete => "DELETE",
+            Kind::Drop | Kind::DropPartition => "DROP",
+            Kind::AlterColumn if ast.get(id, "drop").truthy() => "DROP",
+            Kind::TruncateTable => "TRUNCATE",
+            Kind::Alter => "ALTER",
+            Kind::Merge => "MERGE",
+            // `ALTER PROCEDURE` stands for no `ALTER TABLE`
+            Kind::Command => match ast.text(id, "this") {
+                word if word.eq_ignore_ascii_case("ALTER")
+                    && !ast
+                        .text(id, "expression")
+                        .trim_start()
+                        .get(..5)
+                        .is_some_and(|next| next.eq_ignore_ascii_case("TABLE")) =>
+                {
+                    continue;
+                }
+                word => word,
+            },
+            _ => continue,
+        };
+        if let Some(at) = expected
+            .iter()
+            .position(|word| word.eq_ignore_ascii_case(found))
+        {
+            expected.swap_remove(at);
+        }
+    }
+    expected.first().copied()
 }
 
 /// A comment on the `(` of a CTE, `IN`, `EXISTS`, `ALL`, `ARRAY` or `WITH` query is lost or moves

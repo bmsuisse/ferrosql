@@ -244,10 +244,14 @@ fn parse_execute(p: &mut Parser) -> Res {
             p.retreat(index);
         }
     }
-    let this = p.parse_table(TableArgs {
-        schema: true,
-        ..Default::default()
-    })?;
+    // `EXEC ('..')` is SQL, not the name of a procedure
+    let this = match p.is_tsql() && p.peek(TokenType::L_PAREN) {
+        true => p.parse_primary()?,
+        false => p.parse_table(TableArgs {
+            schema: true,
+            ..Default::default()
+        })?,
+    };
     let expressions = p.parse_csv(|p| p.parse_expression())?;
     let execute = node!(p, Kind::Execute, this, expressions, return_status)?;
     if !p.ast.name(execute).eq_ignore_ascii_case("sp_executesql") {
@@ -484,13 +488,14 @@ pub(crate) fn destructive(tokens: &[Token], i: usize) -> Option<&'static str> {
         && !option
         && !matches!(
             previous.as_str(),
-            "," | "." | "@" | "GRANT" | "DENY" | "REVOKE"
+            "," | "." | "@" | "GRANT" | "DENY" | "REVOKE" | "|>"
         ))
     .then_some(keyword)
 }
 
 /// The tokens which start a new statement although no `;` is before them: a block's `END`, what
-/// follows it, `ELSE`, `GO` on its own line and what follows `SET x ON`.
+/// follows it, `ELSE`, `GO` on its own line, what follows `SET x ON` or `BEGIN TRAN`, an `IF` with
+/// its condition and words no statement holds.
 // ponytail: other statements need a `;`, and are a parse error without one.
 pub(crate) fn statement_breaks(tokens: &[Token]) -> Vec<usize> {
     let is = |at: usize, words: &[&str]| {
@@ -556,10 +561,60 @@ pub(crate) fn statement_breaks(tokens: &[Token]) -> Vec<usize> {
                     }));
                 breaks.extend([i, i + 1 + count]);
             }
-            _ if i > 2
-                && is(i - 3, &["SET"])
-                && is(i - 1, &["ON", "OFF"])
-                && (destructive(tokens, i).is_some() || is(i, &["SET", "BEGIN"])) =>
+            _ if i > 2 && sets_option(tokens, i) => breaks.push(i),
+            // `BEGIN TRAN DELETE ..`
+            _ if i > 0
+                && is(i - 1, &["TRAN", "TRANSACTION"])
+                && (destructive(tokens, i).is_some()
+                    || is(
+                        i,
+                        &[
+                            "BEGIN", "EXEC", "EXECUTE", "INSERT", "SELECT", "SET", "UPDATE",
+                        ],
+                    )) =>
+            {
+                breaks.push(i)
+            }
+            // `SET @a = 1 IF @a = 1`: no name is followed by these
+            _ if i > 0
+                && is(i, &["IF"])
+                && !is(i - 1, &["AS", "BEGIN", "ELSE"])
+                // A variable, a call or `EXISTS (..)`
+                && (is(i + 1, &["@", "@@"])
+                    || is(i + 2, &["("])
+                    || is(i + 1, &["NOT"]) && is(i + 3, &["("])) =>
+            {
+                breaks.push(i)
+            }
+            // `FETCH NEXT FROM c`, but not `OFFSET 1 ROWS FETCH NEXT 5 ROWS ONLY`
+            _ if i > 0 && is(i, &["FETCH"]) && (is(i + 1, &["FROM"]) || is(i + 2, &["FROM"])) => {
+                breaks.push(i)
+            }
+            // `ALTER DATABASE x SET .. WITH ROLLBACK IMMEDIATE` ends here
+            _ if i > 1 && is(i - 1, &["IMMEDIATE"]) && is(i - 2, &["ROLLBACK"]) => breaks.push(i),
+            // `CLOSE c` on a line of its own: elsewhere `open` and `close` may be columns
+            _ if i > 0
+                && is(i, &["CLOSE", "DEALLOCATE", "OPEN"])
+                && !is(
+                    i - 1,
+                    &[",", ".", "@", "AS", "SELECT", "WHERE", "AND", "OR", "BY"],
+                )
+                && tokens[i - 1].line < token.line
+                && tokens
+                    .get(i + 1)
+                    .is_some_and(|next| next.line == token.line)
+                && tokens.get(i + 2).is_none_or(|next| {
+                    next.line > token.line || next.token_type == TokenType::SEMICOLON
+                }) =>
+            {
+                breaks.push(i)
+            }
+            _ if i > 0
+                && is(i, ALONE)
+                // Not a name, a permission or `WITH ROLLBACK IMMEDIATE`
+                && !is(i - 1, &[".", ",", "@", "AS", "WITH", "GRANT", "DENY", "REVOKE"])
+                // Not the function
+                && !(is(i, &["TRUNCATE"]) && is(i + 1, &["("])) =>
             {
                 breaks.push(i)
             }
@@ -567,6 +622,42 @@ pub(crate) fn statement_breaks(tokens: &[Token]) -> Vec<usize> {
         }
     }
     breaks
+}
+
+/// Words which no T-SQL statement holds but as its first.
+const ALONE: &[&str] = &[
+    "BREAK",
+    "COMMIT",
+    "CONTINUE",
+    "DECLARE",
+    "PRINT",
+    "RAISERROR",
+    "RETURN",
+    "ROLLBACK",
+    "THROW",
+    "TRUNCATE",
+    "WAITFOR",
+    "WHILE",
+];
+
+/// Whether `SET <option> ON|OFF` ends before `tokens[i]`.
+fn sets_option(tokens: &[Token], i: usize) -> bool {
+    let is =
+        |token: &Token, words: &[&str]| words.iter().any(|w| token.text.eq_ignore_ascii_case(w));
+    // `ON DELETE SET NULL ON UPDATE ..` sets no option
+    if !is(&tokens[i - 1], &["ON", "OFF"])
+        || is(&tokens[i], &[";", ",", "WITH"])
+        || is(&tokens[i - 2], &["NULL", "DEFAULT"])
+    {
+        return false;
+    }
+    // Back to the `SET`, over the option's name: `IDENTITY_INSERT dbo.t`, `STATISTICS IO`
+    tokens[..i - 1]
+        .iter()
+        .rev()
+        .take(8)
+        .take_while(|token| !is(token, &[";", "=", "UPDATE", "DELETE", "JOIN"]))
+        .any(|token| is(token, &["SET"]))
 }
 
 /// `BEGIN .. END` and `BEGIN TRY .. END TRY BEGIN CATCH .. END CATCH`, after the `BEGIN`.
@@ -605,7 +696,6 @@ fn next_statement(p: &mut Parser) {
 
 /// The statements of a block up to and including its `END [suffix]`.
 fn parse_block_statements(p: &mut Parser, suffix: Option<&str>) -> Res<Vec<NodeId>> {
-    p.block_depth += 1;
     let mut statements = Vec::new();
     loop {
         next_statement(p);
@@ -618,6 +708,10 @@ fn parse_block_statements(p: &mut Parser, suffix: Option<&str>) -> Res<Vec<NodeI
                 statements.push(make!(p.ast, Kind::Semicolon));
             }
             break;
+        }
+        // `OUTPUT .. INTO @t (a)`: what follows on in parentheses is no statement
+        if p.index > 0 && !statements.is_empty() && p.curr_type() == TokenType::L_PAREN {
+            p.raise_error("Expected END")?;
         }
         let index = p.index;
         let statement = match p.has_curr() {
@@ -633,17 +727,26 @@ fn parse_block_statements(p: &mut Parser, suffix: Option<&str>) -> Res<Vec<NodeI
             }
         }
     }
-    p.block_depth -= 1;
     Ok(statements)
 }
 
-/// The body of an `IF` or `WHILE` inside a block: one statement, or up to its own `END`.
-pub(crate) fn parse_nested_body(p: &mut Parser) -> Res<NodeId> {
+/// The body of an `IF` or `WHILE`: in T-SQL one statement, or up to its own `END`.
+pub(crate) fn parse_body(p: &mut Parser) -> Res<NodeId> {
+    if !p.is_tsql() {
+        return p.parse_block();
+    }
     next_statement(p);
-    let mut statements = match p.match_block_begin() {
-        true => parse_block_statements(p, None)?,
-        false => p.parse_statement()?.into_iter().collect(),
-    };
+    if p.match_block_begin() {
+        return parse_to_end(p);
+    }
+    let mut statements: Vec<NodeId> = p.parse_statement()?.into_iter().collect();
+    statements.push(make!(p.ast, Kind::EndStatement));
+    node!(p, Kind::Block, expressions = statements)
+}
+
+/// The statements of a block whose `BEGIN` is read.
+pub(crate) fn parse_to_end(p: &mut Parser) -> Res<NodeId> {
+    let mut statements = parse_block_statements(p, None)?;
     statements.push(make!(p.ast, Kind::EndStatement));
     node!(p, Kind::Block, expressions = statements)
 }
@@ -862,13 +965,13 @@ fn parse_if(p: &mut Parser) -> Res {
         true => p.parse_tsql_condition()?,
         false => p.parse_wrapped(true, |p| p.parse_expression())?,
     };
-    let on_true = p.parse_block()?;
-    // In a nested block the `ELSE` of a `BEGIN .. END` body starts its own chunk.
-    if p.block_depth > 0 && !p.has_curr() && p.next_chunk_starts(TokenType::ELSE) {
+    let on_true = parse_body(p)?;
+    // The `ELSE` of a `BEGIN .. END` body starts its own chunk.
+    if p.is_tsql() && !p.has_curr() && p.next_chunk_starts(TokenType::ELSE) {
         p.advance_chunk();
     }
     let on_false = match p.match_(TokenType::ELSE) {
-        true => Value::from(p.parse_block()?),
+        true => Value::from(parse_body(p)?),
         false => Value::Bool(false),
     };
     node!(p, Kind::IfBlock, this, true = on_true, false = on_false).map(Some)

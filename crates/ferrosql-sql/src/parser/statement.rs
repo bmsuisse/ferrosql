@@ -124,6 +124,12 @@ impl Parser {
             self.advance();
             return self.parse_as_command(&start).map(Some);
         }
+        // No command to the T-SQL tokenizer, a block's `END` may follow it
+        if self.is_tsql() && self.curr_type() == TokenType::FETCH && self.has_next() {
+            let start = self.curr().clone();
+            self.advance();
+            return self.parse_as_command(&start).map(Some);
+        }
         if self.is_tsql() && self.has_next() {
             let text = &self.curr().text;
             let other = matches!(
@@ -132,16 +138,29 @@ impl Parser {
             );
             // Commands of their own after an `IF` condition too
             if !other
-                && (upper_is(text, "THROW") || upper_is(text, "DENY") || upper_is(text, "DBCC"))
+                && [
+                    "THROW",
+                    "DENY",
+                    "DBCC",
+                    // Else `CLOSE cur` is a column `close` named `cur`
+                    "CLOSE",
+                    "OPEN",
+                    "DEALLOCATE",
+                    "SAVE",
+                    "ENABLE",
+                    "DISABLE",
+                    "WAITFOR",
+                ]
+                .iter()
+                .any(|word| upper_is(text, word))
             {
                 let start = self.curr().clone();
                 self.advance();
                 return self.parse_as_command(&start).map(Some);
             }
         }
-        // T-SQL control flow, which would else read the next word as its alias
+        // T-SQL control flow, which would else be a name or read the next word as its alias
         if self.is_tsql()
-            && self.has_next()
             && !matches!(
                 self.next_type(),
                 TokenType::DOT | TokenType::EQ | TokenType::L_PAREN
@@ -153,7 +172,8 @@ impl Parser {
             let this = upper_text(&self.curr().text);
             self.advance();
             let mut value = None;
-            if this.as_str() == "RETURN" && self.curr().line == self.prev().line {
+            if this.as_str() == "RETURN" && self.has_curr() && self.curr().line == self.prev().line
+            {
                 value = Some(self.source_text()?);
             }
             self.end_at_newline();
@@ -185,7 +205,7 @@ impl Parser {
             true => self.parse_tsql_condition()?,
             false => self.parse_wrapped(true, |p| p.parse_expression())?,
         };
-        let body = self.parse_block()?;
+        let body = crate::parsers::tsql::parse_body(self)?;
         node!(self, Kind::WhileBlock, this = condition, body)
     }
 
@@ -214,9 +234,7 @@ impl Parser {
             return self.parse_wrapped(true, |p| p.parse_expression());
         }
         let condition = self.parse_disjunction()?;
-        // As sqlglot, which keeps `EXEC('..')` through an alias and writes it `AS EXEC`
-        let exec = upper_is(&self.curr().text, "EXEC") || upper_is(&self.curr().text, "EXECUTE");
-        if self.peek(TokenType::ALIAS) || (exec && self.next_type() == TokenType::L_PAREN) {
+        if self.peek(TokenType::ALIAS) {
             self.retreat(index);
             return self.parse_wrapped(true, |p| p.parse_expression());
         }

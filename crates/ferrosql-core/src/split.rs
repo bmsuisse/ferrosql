@@ -9,7 +9,7 @@ use std::thread;
 
 use crate::ast::{Ast, Kind, NodeId};
 use crate::batch::{Outcome, parallel};
-use crate::dialects::{Dialect, ParserClass};
+use crate::dialects::{Dialect, ParserClass, blocks};
 use crate::errors::SqlglotError;
 use crate::parser::{Parser, ParserOptions};
 use crate::tokenizer_core::TokenizerCore;
@@ -174,12 +174,7 @@ impl<R: BufRead> Statements<R> {
         if let (Some(first), Some(lead)) = (tokens.first_mut(), &self.lead) {
             first.comments.clone_from(lead);
         }
-        for token in &mut tokens {
-            if token.line == 1 {
-                token.col += self.token_col;
-            }
-            token.line += self.token_line - 1;
-        }
+        place(&mut tokens, self.token_line, self.token_col);
         let complete = self.eof && failed.is_none();
         // What is left after the last semicolon before a tokenizer error fails on its own
         let pieces = self.cut(tokens, complete, self.eof && failed.is_some());
@@ -336,6 +331,17 @@ impl<R: BufRead> Statements<R> {
     }
 }
 
+/// Moves tokens read from the start of a text to where that starts: after `col` characters of the
+/// script's line `line`.
+fn place(tokens: &mut [Token], line: usize, col: usize) {
+    for token in tokens {
+        if token.line == 1 {
+            token.col += col;
+        }
+        token.line += line - 1;
+    }
+}
+
 /// Whether this statement opens a trigger, whose body may end with a bare `END`.
 fn is_trigger(statement: &[Token]) -> bool {
     let kind = |at: usize| statement.get(at).map(|token| token.token_type);
@@ -371,7 +377,7 @@ fn newlines(text: &str) -> usize {
 fn parse(
     dialect: &Dialect,
     options: &ParserOptions,
-    mut tokens: Vec<Token>,
+    tokens: Vec<Token>,
     sql: &str,
     later: bool,
     probe: bool,
@@ -405,29 +411,49 @@ fn parse(
             tokens.push(made(TokenType::STRING, SENTINEL));
         }
     };
-    // The comments around the piece are not in `sql`
-    let around = [tokens.first(), tokens.last()].map(|t| t.map(|t| t.comments.clone()));
-    add(&mut tokens);
+    let read = |parser: Parser, mut tokens| {
+        add(&mut tokens);
+        parser.parse(tokens, sql)
+    };
     // Trino's routine parser and T-SQL's blocks fail, rather than stop, where a block is cut
     let cuts = dialect.data.parser == ParserClass::Trino || dialect.is_tsql();
-    let checked = dialect.is_tsql().then(|| tokens.clone());
-    let parser = Parser::new(dialect.clone(), *options);
+    let cut = probe && begins && cuts;
+    // What follows a piece which leaves a T-SQL block open, as a trigger's, may be conditional
+    let unclosed = probe && dialect.is_tsql() && blocks(&tokens, 0).0 > 0;
+    let parsed = |tokens| Parser::new(dialect.clone(), *options).and_then(|p| read(p, tokens));
     let mut open = false;
-    let mut result = parser.and_then(|parser| parser.parse(tokens, sql));
-    if let (Err(_), Some(checked)) = (&result, checked)
-        && !(probe && begins && cuts)
-        && let Ok(Some((parser, mut tokens))) = dialect.tsql_fallback(&checked, sql, *options)
-    {
-        let [first, last] = around;
-        if let (Some(token), Some(comments)) = (tokens.first_mut(), first) {
-            token.comments = comments;
+    // T-SQL is read as `Dialect::parse` does
+    let result = match dialect.tokenize_before(sql) {
+        Some(mut old) => {
+            // Where the piece is in its script, and the comments around it which are not in `sql`
+            if let (Some(token), Some(first)) = (tokens.first(), old.first()) {
+                let (line, col) = (token.line + 1 - first.line, token.col);
+                let col = col.saturating_sub(first.col);
+                place(&mut old, line, col);
+            }
+            if let (Some(to), Some(from)) = (old.first_mut(), tokens.first()) {
+                to.comments.clone_from(&from.comments);
+            }
+            if let (Some(to), Some(from)) = (old.last_mut(), tokens.last()) {
+                to.comments.clone_from(&from.comments);
+            }
+            // A block cut here, which `parse` may read as one, is read with the rest
+            match cut.then(|| parsed(tokens.clone())) {
+                Some(Err(error)) => Err(error),
+                _ => {
+                    let added = (usize::from(later), usize::from(probe));
+                    let old = || Some(old);
+                    match dialect.read_tsql(sql, *options, tokens.clone(), added, read, old) {
+                        // What the piece is probed with can make the reading as before drop a
+                        // statement which it fails on in the piece alone
+                        Err(_) if probe && dialect.parse(sql, *options).is_ok() => parsed(tokens),
+                        result => result,
+                    }
+                }
+            }
         }
-        if let (Some(token), Some(comments)) = (tokens.last_mut(), last) {
-            token.comments = comments;
-        }
-        add(&mut tokens);
-        result = parser.parse(tokens, sql).or(result);
-    }
+        None => parsed(tokens),
+    };
     let trees = result.map(|(ast, mut statements)| {
         if probe {
             let last = statements.pop().flatten();
@@ -439,7 +465,7 @@ fn parse(
         }
         (ast, statements)
     });
-    open |= probe && begins && trees.is_err() && cuts;
+    open |= unclosed || probe && begins && trees.is_err() && cuts;
     (trees, open)
 }
 

@@ -395,6 +395,12 @@ impl Parser {
                         expression = self.parse_string()?;
                         let extra = self.parse_properties(false)?;
                         self.extend_properties(&mut properties, extra);
+                    } else if create_type == TokenType::FUNCTION
+                        && self.is_tsql()
+                        && !return_
+                        && begin == Value::Bool(true)
+                    {
+                        expression = Some(crate::parsers::tsql::parse_to_end(self)?);
                     } else if create_type == TokenType::FUNCTION {
                         expression = self.parse_user_defined_function_expression()?;
                     } else {
@@ -853,10 +859,6 @@ impl Parser {
     // py: parser.py::Parser._parse_block
     pub fn parse_block(&mut self) -> Res<NodeId> {
         self.reach("_parse_block");
-        // Inside a T-SQL block, an `IF` or `WHILE` body must not take the rest of the script.
-        if self.block_depth > 0 {
-            return crate::parsers::tsql::parse_nested_body(self);
-        }
         let statements = self.parse_batch_statements(|p| p.parse_statement(), true)?;
         let items = statements.into_iter().map(Value::from).collect();
         node!(self, Kind::Block, expressions = Value::List(items))
