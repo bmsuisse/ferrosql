@@ -16,7 +16,7 @@ with `--dialect`): table and column lineage, read from the files alone.
 With [uv](https://docs.astral.sh/uv/), nothing to install first:
 
 ```sh
-uvx ferrosql@0.4.0 lineage path/to/sql
+uvx ferrosql lineage path/to/sql
 ```
 
 From a checkout of the repository (needs Rust), on an included example:
@@ -59,7 +59,7 @@ left. Search highlights tables; clicking one opens its column lineage.
 
 `lineage mcp <folder>` is a read-only Model Context Protocol server over stdio. The repository is
 also a plugin which registers it, with an `optimize-sql` skill. The plugin runs
-`uvx ferrosql@0.4.0 lineage mcp .`, so it needs `uv`, and it scans the folder the agent is started
+`uvx ferrosql lineage mcp .`, so it needs `uv`, and it scans the folder the agent is started
 in: start the agent in your SQL folder.
 
 ### Claude Code
@@ -93,11 +93,11 @@ cd path/to/sql && agy
 To name the folder yourself, register only the server:
 
 ```sh
-claude mcp add ferrosql -- uvx ferrosql@0.4.0 lineage mcp /path/to/sql
-codex mcp add ferrosql -- uvx ferrosql@0.4.0 lineage mcp /path/to/sql
+claude mcp add ferrosql -- uvx ferrosql lineage mcp /path/to/sql
+codex mcp add ferrosql -- uvx ferrosql lineage mcp /path/to/sql
 ```
 
-Any other MCP client: run `uvx ferrosql@0.4.0 lineage mcp /path/to/sql` as a stdio server.
+Any other MCP client: run `uvx ferrosql lineage mcp /path/to/sql` as a stdio server.
 
 ### Tools
 

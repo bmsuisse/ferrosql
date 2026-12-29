@@ -1437,9 +1437,12 @@ impl Parser {
         ) && raw_tokens.iter().any(|token| {
             // read once, as bytes: this runs for every token of every query
             let text = token.text.as_bytes();
-            crate::ast::VALUE_WORDS
-                .iter()
-                .any(|word| text.eq_ignore_ascii_case(word.as_bytes()))
+            // none is shorter than `user` or starts otherwise
+            text.len() >= 4
+                && matches!(text[0] | 32, b'c' | b'd' | b'l' | b's' | b'u')
+                && crate::ast::VALUE_WORDS
+                    .iter()
+                    .any(|word| text.eq_ignore_ascii_case(word.as_bytes()))
         });
         // Most inputs are a single statement (optionally ending in a bare `;`), so reuse `raw_tokens` in place.
         let trailing_bare_semi = raw_tokens

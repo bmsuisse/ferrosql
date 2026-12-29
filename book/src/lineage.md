@@ -10,7 +10,7 @@ source columns.
 ## Partial lineage
 
 `lineage` is sqlglot's: without a schema, one column it cannot resolve fails the query.
-`partial_lineage` is ferrosql's own, for Rust. It reports every output column, gives the sources
+`partial_lineage` is ferrosql's own. It reports every output column, gives the sources
 which are certain, says why the others are not, and never guesses.
 
 ```rust,ignore
