@@ -806,6 +806,7 @@ impl Generator {
                 if std::ptr::fn_addr_eq(fun, Generator::column_sql as SqlFn)
                     && std::ptr::fn_addr_eq(self.hooks.expr.column_parts, expr::HOOKS.column_parts)
                     && !self.flag(id, "join_mark")
+                    && !self.marked(id, crate::ast::UNREACHED_TABLE)
                 {
                     self.depth += 1;
                     let res = self.push_column_sql(id, out);

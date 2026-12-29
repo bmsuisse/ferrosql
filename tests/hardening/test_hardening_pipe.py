@@ -221,6 +221,8 @@ def test_a_table_name_reaches_past_a_cte(con, sql: str, plain: str) -> None:
         "FROM t |> JOIN u ON a = k |> ORDER BY w |> LIMIT 3 |> WHERE w > 0 |> SELECT u.w",
         "FROM t |> JOIN u ON a = k |> ORDER BY w |> LIMIT 3 |> WHERE w > 0 |> SELECT t.*",
         "FROM t |> FULL JOIN u USING (c) |> ORDER BY w |> LIMIT 3 |> WHERE w > 0 |> SELECT t.c",
+        # written without the whole generator: an operand of a sum
+        "FROM t |> JOIN u ON a = k |> ORDER BY w |> LIMIT 3 |> WHERE w > 0 |> EXTEND u.w + a AS n",
     ],
 )
 def test_a_table_name_which_cannot_reach_is_reported(sql: str) -> None:

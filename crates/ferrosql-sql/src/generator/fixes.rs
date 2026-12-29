@@ -394,7 +394,7 @@ impl Generator {
         self.marked(id, HOLDS_DATE)
     }
 
-    fn marked(&self, id: NodeId, key: &str) -> bool {
+    pub(super) fn marked(&self, id: NodeId, key: &str) -> bool {
         self.ast[id].meta.get(key).truthy()
     }
 
