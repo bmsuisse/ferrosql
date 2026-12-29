@@ -2,7 +2,7 @@ use crate::ast::{
     DType, FROM_DUCKDB, FROM_SPARK, GROUP_SYNTAX, GROUPED, GroupSyntax, Kind, NodeId, Value, nodes,
 };
 
-use super::{Expressions, Generator, Sql};
+use super::{Generator, Sql};
 use crate::dialects::PropertiesLocation;
 
 impl Generator {
@@ -123,10 +123,15 @@ impl Generator {
     fn values_statement_sql(&mut self, id: NodeId) -> Sql {
         let mut rows = Vec::new();
         for row in self.nodes(id, "expressions") {
-            let values = self.expressions(row, Expressions::flat("expressions"))?;
-            rows.push(format!("ROW({values})"));
+            rows.push(format!("ROW{}", self.sql(row)?));
         }
-        self.query_modifiers(id, vec![format!("VALUES {}", rows.join(", "))])
+        let values = format!("VALUES {}", rows.join(", "));
+        let values = self.query_modifiers(id, vec![values])?;
+        let alias = self.sql_key(id, "alias")?;
+        Ok(match alias.is_empty() {
+            true => values,
+            false => format!("{values} AS {alias}"),
+        })
     }
 
     /// Where DuckDB keeps a clause that is dropped when it comes from another dialect.

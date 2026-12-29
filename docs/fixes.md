@@ -186,7 +186,7 @@ DuckDB statements which sqlglot rejects or cannot write back:
 Other dialects:
 
 - MySQL `VALUES ROW(1, 2), ROW(3, 4)` is two rows of two columns. <https://dev.mysql.com/doc/refman/8.4/en/values.html>
-- MySQL `DATE_ADD('2030-12-31 23:59:59', INTERVAL 1 SECOND)` keeps the time of day in DuckDB, and
-  `FROM_UNIXTIME(x, format)` keeps the format. <https://dev.mysql.com/doc/refman/8.4/en/date-and-time-functions.html>
+- MySQL `DATE_ADD('2030-12-31 23:59:59', INTERVAL 1 SECOND)` keeps the time of day in DuckDB, and a
+  MySQL `%` format in `FROM_UNIXTIME(x, format)` is applied. <https://dev.mysql.com/doc/refman/8.4/en/date-and-time-functions.html>
 - PostgreSQL 17 `random(min, max)` keeps both bounds; DuckDB rejects it instead of reading a seed.
   <https://www.postgresql.org/docs/current/functions-math.html>

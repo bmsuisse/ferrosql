@@ -373,15 +373,19 @@ impl Parser {
         let this = self.parse_comparison(None)?;
         if self.match_(TokenType::EQ) {
             let comments = self.prev_comments.clone();
-            // As in VALUES: a column named DEFAULT would be quoted or qualified later.
-            let value =
-                match self.dialect.supports_values_default && self.match_(TokenType::DEFAULT) {
-                    true => {
-                        let text = self.prev_upper();
-                        Some(self.ast.var(Name::Str(&text))?)
-                    }
-                    false => self.parse_disjunction()?,
-                };
+            let mut value = self.parse_disjunction()?;
+            // As in VALUES: a column named DEFAULT would be quoted or qualified later. Decided
+            // after parsing, since `default.f(b)` and `default + 1` start with a column.
+            if self.dialect.supports_values_default
+                && let Some(column) = value
+                && self.ast.is(column, Kind::Column)
+                && self.ast.child(column, "table").is_none()
+                && let Some(name) = self.ast.child(column, "this")
+                && !self.ast.get(name, "quoted").truthy()
+                && self.ast.name(name).eq_ignore_ascii_case("DEFAULT")
+            {
+                value = Some(self.ast.var(Name::Str("DEFAULT"))?);
+            }
             let node = make!(self.ast, Kind::EQ, this, expression = value);
             return self.finish(node, comments).map(Some);
         }

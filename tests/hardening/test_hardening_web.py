@@ -108,3 +108,54 @@ def test_mysql_date_add_keeps_time_of_a_literal():
 def test_mysql_from_unixtime_keeps_format():
     out = sql("SELECT FROM_UNIXTIME(86400, '%Y/%m/%d')", "mysql", "duckdb")
     assert run([out]) == [("1970/01/02",)]
+
+
+@pytest.mark.parametrize("read", ["databricks", "spark", "hive", "clickhouse", "duckdb", "mysql"])
+@pytest.mark.parametrize("value", ["default.f(b)", "default.t.c", "default + 1"])
+def test_update_value_starting_with_a_name_default(read, value):
+    for statement in (
+        f"UPDATE t SET a = {value}",
+        f"MERGE INTO t USING s ON t.k = s.k WHEN MATCHED THEN UPDATE SET a = {value}",
+    ):
+        assert value.lower() in sql(statement, read).lower().replace('"', "").replace("`", "")
+
+
+@pytest.mark.parametrize("read", ["databricks", "duckdb", "mysql", "postgres"])
+def test_update_set_default_is_the_keyword(read):
+    assert sql("UPDATE t SET a = default, b = 1", read).endswith("SET a = DEFAULT, b = 1")
+
+
+@pytest.mark.parametrize("read", ["doris", "starrocks"])
+def test_from_unixtime_with_a_java_format_still_gives_the_time(read):
+    out = sql("SELECT FROM_UNIXTIME(86400, 'yyyy-MM-dd HH:mm:ss')", read, "duckdb")
+    assert run([out])[0][0].year == 1970, out
+
+
+def test_mysql_values_row_keeps_comment_and_alias():
+    assert "/* c */" in sql("VALUES ROW(1, 2) /* c */", "mysql")
+    assert sql("VALUES (1, 2) AS t(a, b)", "duckdb", "mysql") == "VALUES ROW(1, 2) AS t(a, b)"
+
+
+def nested(call):
+    expression = "x"
+    for _ in range(16):
+        expression = call.format(expression)
+    return f"SELECT {expression}"
+
+
+@pytest.mark.parametrize(
+    "read, call",
+    [("duckdb", "time_bucket(INTERVAL 1 DAY, {}, 'A/B')"), ("postgres", "random({}, 9)")],
+)
+def test_nested_calls_are_parsed_once(read, call):
+    assert sql(nested(call), read)
+
+
+def test_time_bucket_with_a_zone_keeps_its_type():
+    node = ferrosql.parse_one("SELECT time_bucket(INTERVAL 1 DAY, t, 'A/B')", read="duckdb").selects[0]
+    assert type(node).__name__ == "DateBin"
+    assert node.sql("duckdb").endswith("t, 'A/B')")
+
+
+def test_postgres_random_range_keeps_its_comment():
+    assert "/* c */" in sql("SELECT random(1, 6) /* c */", "postgres")

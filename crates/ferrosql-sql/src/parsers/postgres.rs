@@ -167,17 +167,18 @@ fn parse_function_call(
     optional_parens: bool,
     any_token: bool,
 ) -> Res {
-    let index = p.index;
     let node = p.parse_function_call_base(anonymous, optional_parens, any_token)?;
-    if let Some(id) = node
-        && p.ast.is(id, Kind::Rand)
-        && p.ast.get(id, "lower").truthy()
-    {
-        // Keeps both bounds; an engine without the range form rejects it.
-        p.retreat(index);
-        return p.parse_function_call_base(true, optional_parens, any_token);
-    }
-    Ok(node)
+    let Some(id) = node.filter(|&id| p.ast.is(id, Kind::Rand)) else {
+        return Ok(node);
+    };
+    let (Some(min), Some(max)) = (p.ast.child(id, "this"), p.ast.child(id, "lower")) else {
+        return Ok(node);
+    };
+    // Keeps both bounds; an engine without the range form rejects it.
+    let comments = p.ast.pop_comments(id);
+    let call = helpers::anonymous(&mut p.ast, "RANDOM", vec![min, max].into());
+    p.ast.add_comments(call, &comments, false);
+    Ok(Some(call))
 }
 
 // py: parsers/postgres.py::PostgresParser.FUNCTIONS

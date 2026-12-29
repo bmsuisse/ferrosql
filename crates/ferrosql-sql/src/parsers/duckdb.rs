@@ -65,7 +65,6 @@ fn parse_function_call(
     optional_parens: bool,
     any_token: bool,
 ) -> Res {
-    let index = p.index;
     let node = p.parse_function_call_base(anonymous, optional_parens, any_token)?;
     let Some(id) = node else { return Ok(None) };
     match p.ast[id].kind {
@@ -80,14 +79,23 @@ fn parse_function_call(
             p.ast.set(id, "merge", lambda);
             p.ast.set(id, "initial", initial);
         }
-        // The third argument of `time_bucket` is no unit: a unit node would unquote a time zone.
+        // The third argument of `time_bucket` is no unit, but building the node upper cased and
+        // unquoted it: put a string back.
         Kind::DateBin
             if p.ast
                 .child(id, "unit")
-                .is_some_and(|n| p.ast.is(n, Kind::Var)) =>
+                .is_some_and(|n| p.ast.is(n, Kind::Var))
+                && p.ast.child(id, "zone").is_none() =>
         {
-            p.retreat(index);
-            return p.parse_function_call_base(true, optional_parens, any_token);
+            // The token before the `)`.
+            let last = usize::try_from(p.index - 2).ok();
+            if let Some(token) = last.and_then(|at| p.tokens.get(at))
+                && token.token_type == TokenType::STRING
+            {
+                let text = token.text.to_string();
+                let zone = p.ast.string(&text);
+                p.ast.set(id, "unit", zone);
+            }
         }
         _ => {}
     }
