@@ -223,6 +223,12 @@ def joined():
         "SELECT y.id FROM (SELECT a.id + 1 AS id FROM a) AS y WHERE EXISTS (SELECT 1 FROM c AS y WHERE y.id = 2)",
         "SELECT y.id FROM (SELECT a.id AS id FROM a) AS y WHERE EXISTS (WITH y AS (SELECT 1 AS id) SELECT 1 FROM y WHERE y.id = 1)",
         "WITH q AS (SELECT a.id AS id FROM a) SELECT q.id FROM q WHERE EXISTS (SELECT 1 FROM a AS q WHERE q.id > 1)",
+        # a comma binds looser than the RIGHT or FULL join after it (sqlglot #9006)
+        "SELECT * FROM a, b RIGHT JOIN c ON b.n = c.id",
+        "SELECT * FROM a, b FULL JOIN c ON b.n = c.id",
+        "SELECT * FROM a, b JOIN c ON b.n = c.id RIGHT JOIN a AS d ON d.id = b.n",
+        "SELECT s.x, s.z FROM (SELECT a.id AS x, c.id AS z FROM a, b RIGHT JOIN c ON b.n = c.id) AS s RIGHT JOIN a AS d ON d.id = s.z",
+        "SELECT s.x, d.id FROM (SELECT a.id AS x, c.id AS z FROM a, b RIGHT JOIN c ON b.n = c.id) AS s FULL JOIN a AS d ON d.id = s.x",
     ],
 )
 def test_optimized_joins_and_predicates(joined, sql):

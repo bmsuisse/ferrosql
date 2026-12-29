@@ -118,7 +118,11 @@ pub fn normalize(ast: &mut Ast, expression: NodeId) -> NodeId {
         {
             continue;
         }
-        if !QUALIFIERS.iter().any(|key| ast.get(join, key).truthy()) {
+        if is_comma(ast, join) {
+            // A comma binds looser than a later RIGHT or FULL join: CROSS JOIN would regroup them
+            if is_followed_by_right_or_full(ast, join) {
+                continue;
+            }
             ast.set(join, "kind", "CROSS");
         }
         let kind = ast.text(join, "kind").to_uppercase();
@@ -143,6 +147,22 @@ pub fn normalize(ast: &mut Ast, expression: NodeId) -> NodeId {
         }
     }
     expression
+}
+
+/// Whether `join` has nothing but its table, as in `FROM a, b`.
+pub(super) fn is_comma(ast: &Ast, join: NodeId) -> bool {
+    !QUALIFIERS.iter().any(|key| ast.get(join, key).truthy())
+}
+
+/// Whether a RIGHT or FULL join comes after `join` in the same list (sqlglot #9006).
+fn is_followed_by_right_or_full(ast: &Ast, join: NodeId) -> bool {
+    let (Some(parent), Some(index)) = (ast[join].parent, ast[join].index) else {
+        return false;
+    };
+    let later = ast.get(parent, "joins").items().iter().skip(index + 1);
+    later
+        .filter_map(Value::as_node)
+        .any(|join| ["RIGHT", "FULL"].contains(&ast.side(join).as_str()))
 }
 
 // py: optimizer/optimize_joins.py::other_table_names

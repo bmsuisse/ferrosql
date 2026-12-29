@@ -150,6 +150,8 @@ them unless said otherwise. No `FIXES` entry:
   rounds differently.
 - [#9712](https://github.com/tobymao/sqlglot/issues/9712): `pushdown_predicates` leaves a predicate where it is if a
   subquery in it would capture a name in the source it moves into.
+- [#9006](https://github.com/tobymao/sqlglot/issues/9006): a comma before a `RIGHT` or `FULL` join stays a comma,
+  which binds looser than the join, and `merge_subqueries` does not move one under an outer `RIGHT` or `FULL` join.
 
 A literal index between 0-based and 1-based dialects (`x[1]` of DuckDB, Postgres or Presto to Spark or Databricks,
 and `x[0]` of Spark or Databricks back), where sqlglot shifts only what it sees to be a list:

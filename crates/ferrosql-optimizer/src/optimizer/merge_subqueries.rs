@@ -4,6 +4,7 @@ use ferrosql_sql::ast::nodes;
 use ferrosql_sql::trie::{FastMap as HashMap, FastSet as HashSet};
 
 use super::helpers::{has_implicit_grouping, is_implicit_group_by_all, projection_has_aggregate};
+use super::optimize_joins::is_comma;
 use super::scope::{
     Dict, ScopeId, ScopeType, Scopes, Source, expr_error, find_new_name, traverse_scope,
     walk_in_scope,
@@ -465,6 +466,15 @@ fn mergeable(
         && (!joins.is_empty()
             || (where_.is_some()
                 && ["FULL", "LEFT", "RIGHT"].contains(&ast.side(from_or_join).as_str())))
+    {
+        return Ok(false);
+    }
+    // A comma of the inner FROM would no longer be grouped before an outer RIGHT or FULL join
+    if !is_join
+        && joins.iter().any(|&join| is_comma(ast, join))
+        && nodes(ast, outer.select, "joins")
+            .iter()
+            .any(|&join| ["RIGHT", "FULL"].contains(&ast.side(join).as_str()))
     {
         return Ok(false);
     }
