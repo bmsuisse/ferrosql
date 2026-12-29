@@ -37,15 +37,14 @@ These test suites were run with that call and nothing else, next to sqlglot 30.4
 | databricks-labs-lsql 0.18.0 | `tests/unit` | 450 passed | 450 passed |
 | dbt-colibri 0.3.7 | `tests` | 729 passed, 2 failed | 729 passed, the same 2 failed |
 
-The other failures of these suites are the same in both columns (drivers, credentials and network which the
-environment lacks). The two Ibis tests that only fail with ferrosql use its Flink dialect.
+Apart from two Ibis tests of its Flink dialect, the same tests fail with both.
 
 What does not work:
 
 - SQLMesh: it replaces methods of the parser and generator, and uses private names.
 - A dialect which overrides `Parser` methods or attributes, or `Generator` ones outside of what
-  [custom dialects](custom-dialects.md) lists: `NotImplementedError`, as soon as the class is made. So is Ibis's
-  Flink dialect when used.
+  [custom dialects](custom-dialects.md) lists: `NotImplementedError`, as soon as the class is made. Ibis's Flink
+  dialect raises it only when used.
 - `Parser.FUNCTIONS` and `Generator.TRANSFORMS` of the built in dialects read as empty.
 - Modules of sqlglot's internals, such as `sqlglot.generators.duckdb` or `sqlglot.tokenizer_core`, do not exist.
 - ferrosql follows sqlglot 30.41.0: a package written for an older sqlglot sees the changes between the two.
