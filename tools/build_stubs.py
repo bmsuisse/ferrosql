@@ -189,9 +189,13 @@ def _function(owner, name, function, method=True):
     if name == "column" and not method:
         # with `fields`, the column is the `Dot` which reads them
         found = _parameters(function, method)
+        # without `fields` both fit, and the first wins: the overlap is meant
         return "\n".join(
-            f"@t.overload\ndef column({found.replace('fields: t.Any = ...', fields)}) -> {kind}: ..."
-            for fields, kind in (("fields: None = ...", "Column"), ("fields: t.Any = ...", "Dot"))
+            f"@t.overload\ndef column({found.replace('fields: t.Any = ...', fields)}) -> {kind}: ...{note}"
+            for fields, kind, note in (
+                ("fields: None = ...", "Column", "  # pyright: ignore[reportOverlappingOverload]"),
+                ("fields: t.Any = ...", "Dot", ""),
+            )
         )
     returns = CLASS_RETURNS.get(f"{owner}.{name}") or RETURNS.get(name, "t.Any")
     return f"def {name}({_parameters(function, method)}) -> {returns}: ..."
