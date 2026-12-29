@@ -38,7 +38,8 @@ pub fn cached<C: Borrow<TokenizerConfig>, R>(
 ) -> R {
     static SHARED: OnceLock<Mutex<FastMap<String, Arc<TokenizerTables>>>> = OnceLock::new();
     thread_local! {
-        static CORES: RefCell<FastMap<String, TokenizerCore>> = RefCell::default();
+        // Boxed: a core is large and moves out and back in on every call
+        static CORES: RefCell<FastMap<String, Box<TokenizerCore>>> = RefCell::default();
     }
     // Taken out while it runs, so that `fun` may ask for another one
     let found = CORES.with_borrow_mut(|cores| cores.remove_entry(key));
@@ -58,7 +59,8 @@ pub fn cached<C: Borrow<TokenizerConfig>, R>(
                     Arc::clone(guard.entry(key.to_owned()).or_insert_with(|| built))
                 }
             };
-            (key.to_owned(), TokenizerCore::from_tables(tables))
+            let core = Box::new(TokenizerCore::from_tables(tables));
+            (key.to_owned(), core)
         }
     };
     let result = fun(&mut core);

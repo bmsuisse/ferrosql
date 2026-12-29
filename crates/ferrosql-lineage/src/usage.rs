@@ -94,13 +94,7 @@ pub(crate) fn used_by(
             continue;
         };
         let usage = file_usage(graph, reader);
-        if let Some(reason) = &usage.failed {
-            unknown.push(UsedByUnknown {
-                table: reader.clone(),
-                file,
-                expression: String::new(),
-                reason: reason.clone(),
-            });
+        if usage.failed.is_some() {
             continue;
         }
         let in_output = info.columns.iter().any(|c| {
@@ -157,6 +151,42 @@ pub(crate) fn used_by(
             }
         }
     }
+    unknown.extend(table_unknown(graph, table));
+    let cut = used.len() > MAX_USES || unknown.len() > MAX_USES;
+    used.truncate(MAX_USES);
+    unknown.truncate(MAX_USES);
+    (used, unknown, cut)
+}
+
+/// What may read any column of `table`: it is the same for every column, and has no expression.
+pub(crate) fn table_unknown(graph: &LineageGraph, table: &str) -> Vec<UsedByUnknown> {
+    let mut unknown = Vec::new();
+    let file_of = |id: &str| graph.table(id).and_then(|t| t.file.clone());
+    let readers: BTreeSet<&String> = graph
+        .direct_downstream(table)
+        .iter()
+        .chain(graph.mentioned_by(table))
+        .collect();
+    let mut failed = HashSet::new();
+    for reader in readers {
+        let Some(file) = file_of(reader) else {
+            continue;
+        };
+        // a file which is not analyzed is listed below, with why
+        if graph.error_tables().iter().any(|(id, ..)| id == reader) {
+            continue;
+        }
+        if let Some(reason) = &file_usage(graph, reader).failed {
+            failed.insert(reader.as_str());
+            unknown.push(UsedByUnknown {
+                table: reader.clone(),
+                file,
+                expression: String::new(),
+                reason: reason.clone(),
+            });
+        }
+    }
+    unknown.extend(unlinked_unknown(graph, table));
     for file in graph.hooks_naming(table) {
         unknown.push(UsedByUnknown {
             table: String::new(),
@@ -166,7 +196,7 @@ pub(crate) fn used_by(
         });
     }
     for (reader, name) in graph.mentioned_as_other(table) {
-        if let Some(file) = graph.table(reader).and_then(|t| t.file.clone()) {
+        if let Some(file) = file_of(reader) {
             unknown.push(UsedByUnknown {
                 table: reader.clone(),
                 file,
@@ -175,21 +205,63 @@ pub(crate) fn used_by(
             });
         }
     }
-    for (id, file) in graph.error_tables() {
-        if id == table {
+    for (id, file, why) in graph.error_tables() {
+        if id == table || failed.contains(id.as_str()) {
             continue;
         }
         unknown.push(UsedByUnknown {
             table: id.clone(),
             file: file.clone().unwrap_or_default(),
             expression: String::new(),
-            reason: "file could not be analyzed".to_owned(),
+            reason: why.clone(),
         });
     }
-    let cut = used.len() > MAX_USES || unknown.len() > MAX_USES;
-    used.truncate(MAX_USES);
-    unknown.truncate(MAX_USES);
-    (used, unknown, cut)
+    unknown
+}
+
+/// The consumers whose reads of `table` cannot be followed by column: those not linked because a
+/// name may mean several things, and the callers of a function which reads it.
+pub(crate) fn unlinked_unknown(graph: &LineageGraph, table: &str) -> Vec<UsedByUnknown> {
+    let mut unknown = Vec::new();
+    let mut push = |id: &str, reason: String| {
+        if let Some(file) = graph.table(id).and_then(|t| t.file.clone()) {
+            unknown.push(UsedByUnknown {
+                table: id.to_owned(),
+                file,
+                expression: String::new(),
+                reason,
+            });
+        }
+    };
+    for file in graph.named_by(table) {
+        push(file, format!("another statement of the file names {table}"));
+    }
+    let mut functions: Vec<&String> = graph.function_readers(table).collect();
+    let mut seen: HashSet<&String> = functions.iter().copied().collect();
+    while let Some(function) = functions.pop() {
+        for caller in graph.callers(function) {
+            if seen.insert(caller) {
+                push(
+                    caller,
+                    format!("calls {function}, which depends on {table}"),
+                );
+                functions.push(caller);
+            }
+        }
+    }
+    for (name, files) in graph.ambiguous() {
+        if analyze::names_table(table, name) {
+            for id in files {
+                push(id, format!("may be the file of {name}"));
+            }
+        } else if files.iter().any(|id| id == table) {
+            let other = graph.mentioned_as_other(name).into_iter().map(|(f, _)| f);
+            for reader in graph.mentioned_by(name).chain(other) {
+                push(reader, format!("reads {name}, which may be this table"));
+            }
+        }
+    }
+    unknown
 }
 
 fn file_usage(graph: &LineageGraph, id: &str) -> Arc<FileUsage> {
@@ -288,8 +360,12 @@ fn analyze_usage(graph: &LineageGraph, id: &str) -> Result<FileUsage, String> {
     let (mut ast, statements) = dialect
         .parse(&sql, ParserOptions::default())
         .map_err(|e| e.to_string())?;
-    // a file without a defining query is reported as failed
-    let defining = analyze::defining(&ast, &statements, id)?.stmt;
+    // a file without a defining query is reported as failed, unless it only creates functions
+    let defining = if graph.is_function_file(id) {
+        None
+    } else {
+        Some(analyze::defining(&ast, &statements, id)?.stmt)
+    };
     let statements: Vec<NodeId> = statements
         .iter()
         .flatten()
@@ -311,7 +387,7 @@ fn analyze_usage(graph: &LineageGraph, id: &str) -> Result<FileUsage, String> {
             for read in reads_of(&mut ast, &dialect, select, &mut accounted) {
                 accounted.insert(read.column);
                 let mut read = read;
-                read.defines = stmt == defining;
+                read.defines = defining == Some(stmt);
                 let db = ast.text(read.column, "db").to_owned();
                 if read.ambiguous {
                     usage.unknown.push((
@@ -566,15 +642,8 @@ fn analyze_usage(graph: &LineageGraph, id: &str) -> Result<FileUsage, String> {
 
 /// The id of the table a table node names.
 fn resolved(graph: &LineageGraph, ast: &Ast, table: NodeId) -> Option<String> {
-    let part = |key| Some(ast.text(table, key).to_lowercase()).filter(|p| !p.is_empty());
-    let (catalog, db) = (part("catalog"), part("db"));
-    let name = Some(ast.name(table).to_lowercase()).filter(|n| !n.is_empty())?;
-    Some(analyze::resolve_table_id(
-        catalog.as_deref(),
-        db.as_deref(),
-        &name,
-        |id| graph.has_file(id),
-    ))
+    let read = analyze::raw_read(ast, table);
+    (!read.table.is_empty()).then(|| read.resolve(|id| graph.has_file(id)))
 }
 
 /// The table nodes of which any column may be read, though none is named: those under a `*`,

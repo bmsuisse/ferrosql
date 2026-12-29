@@ -104,14 +104,14 @@ Any other MCP client: run `uvx ferrosql@0.4.0 lineage mcp /path/to/sql` as a std
 | Tool | Purpose |
 | --- | --- |
 | `tables(filter, limit)` | Tables with layer, column counts, unresolved counts, metadata and errors |
-| `lineage(table, column?)` | Upstream and downstream, and `used_by`: where other files read a column in filters, joins and the like |
+| `lineage(table, column?)` | Upstream and downstream, and `used_by`: where other files read a column in filters, joins and the like. Without `column`, what may read any column (`used_by_unknown`, such as a file which failed) is listed once for the table |
 | `trace(table, column)` | Each step back to the sources, with its expression and clauses |
 | `sql(table)` | The SQL file of a table |
 | `duplicates(limit)` | CTEs and subqueries repeated across files |
 | `check(sql, read?)` | Check SQL against the folder's tables and columns (defaults to the configured `--dialect`) |
 | `transpile(sql, write, read?)` | Translate SQL to another dialect (defaults to the configured `--dialect`) |
 | `summary()` | Codebase counts, hubs, parse errors, and static-analysis `coverage` |
-| `impact(table, column?, max_depth?)` | Transitive downstream impact, `used_by` / `used_by_unknown`, and `coverage` |
+| `impact(table, column?, max_depth?, offset?, limit?)` | Transitive downstream impact, `used_by` / `used_by_unknown`, and `coverage`. At most 500 tables and columns per call: `total_tables` and `total_columns` count all, `next_offset` is the `offset` of the next page |
 
 Questions to try on `examples/lineage/jaffle_shop`:
 
@@ -202,11 +202,12 @@ nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and a compati
 
 - `GET /api/health` returns `{ status, version, files, tables, columns, unresolved, errors }`.
 - `GET /api/summary` and `GET /api/impact` include `coverage`: `{ parse_errors, write_gaps,
-  hook_files, complete }`, where `complete` is `true` only when `parse_errors == 0`,
-  `write_gaps == 0`, `hook_files == 0`, and (on `impact`) the queried item has no `unresolved` or
-  `used_by_unknown` entries.
+  hook_files, ambiguous_names, complete }`, where `complete` is `true` only when `parse_errors == 0`,
+  `write_gaps == 0`, `hook_files == 0`, `ambiguous_names == 0`, and (on `impact`) the queried item
+  has no `unresolved` or `used_by_unknown` entries.
 - Query bounds: `/api/neighborhood` clamps `up` and `down` to `0..=16`; `/api/impact` clamps `depth`
-  to `1..=32`.
+  to `1..=32`. `/api/impact` also takes `offset` and `limit` (default and max 500) and answers
+  `total_tables`, `total_columns` and `next_offset`.
 - Size limits: POST JSON bodies are limited to 256 KiB of SQL (+ 16 KiB framing) and `/api/sql`
   rejects files over 1 MiB with `413 Payload Too Large`.
 - `POST /api/reload` rescans the folder with the configured dialect and returns `409 Conflict` if a
@@ -228,6 +229,27 @@ table the same file creates, if another file writes to the table, or if a file w
   back to the lowercased file stem without `.sql` — or `b.c_name` when the file is nested exactly
   three directories deep (`a/b/c/name.sql`). Colliding base names are disambiguated as
   `<base> (<rel_path without .sql>)` (with `#2`, `#3`, ... if still needed).
+- **Two directories deep:** `a/b/name.sql` without a `CREATE` is the table `a.b_name` if another
+  file reads or writes that name and nothing else can be meant. What a file reads itself does not
+  count. Nothing is linked if any statement of any file creates the name (temporary or not), if two
+  files give it, if a deeper path has it, or if the file reads it or is also read as `name`:
+  `summary` then lists it under `ambiguous_names` and `coverage.complete` is `false`. Metadata keyed
+  by the old stem (`[name]`) follows the file if no other table is called `name`; else a warning says
+  that it does not apply.
+- **Function files:** a file which only creates functions is no table. The tables their bodies read
+  are its upstream. A file which calls such a function, directly or through other functions, is its
+  consumer, also if the function is in a file with a query: the caller's columns are `unresolved`,
+  and it is in `used_by_unknown` of the tables the function reads. Calls match by the last part of the
+  name, so `` `project.dataset.f` `` is `f`. A name no file of the folder defines (a built-in, an
+  external UDF) reads nothing one can know of, as in any query. A body counts as read only if it is
+  SQL the parser reads. A string body of any kind (Python, JavaScript, SQL in quotes, `E'..'` or
+  `$$`) or a procedural body may read anything, and so may any file which calls `identifier()`,
+  `table_changes()`, DuckDB's `query()` or `query_table()`, or Postgres' `query_to_xml()`,
+  `query_to_xmlschema()`, `query_to_xml_and_xmlschema()` or `cursor_to_xml()`. The file is then in
+  `used_by_unknown` of every table, with the reason, and `coverage.complete` is `false`. So is a
+  function which calls one.
+- **Other statements:** a table named by a statement other than the one which defines the file's
+  table (a temporary view, say) has the file in its `used_by_unknown`.
 - **Layer:** the first subdirectory name relative to `<folder>`, or `root` for top-level files.
 - **References and sources:** table references in queries are lowercased and matched against file
   IDs by full qualified name (`catalog.db.table`, `catalog.table`, `db.table`, or `table`), falling

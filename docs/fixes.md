@@ -122,14 +122,46 @@ Found by fuzzing and checked against DuckDB (`tests/hardening/test_hardening_fuz
 - A minus or `~` in front of another keeps them apart: `-~x` and `~~x` are one operator (`~~` is `LIKE`).
 - The `AND` or `OR` that `simplify` writes for `BETWEEN` and `DATE_TRUNC` is parenthesized under a comparison:
   `(x IS NULL) = y BETWEEN a AND b` returned other rows.
-- `simplify` moves no constant across a comparison where the type of an operand is known to be `FLOAT` or `DOUBLE`:
-  `f + 0.2 = 0.3` is not `f = 0.1`. In `optimize` this covers a `CAST`, and a column outside `WHERE` and `ON`.
-  Still moved, as in sqlglot: a plain float column in `WHERE` or `ON`, which `pushdown_predicates` simplifies before
-  types are known.
 - `ASOF JOIN .. USING (a, b)` qualifies to `a = a AND b >= b`: the last column is the inequality.
 - The executor raises on `QUALIFY` and `TABLESAMPLE` instead of ignoring them, and applies a `HAVING` of a query
   without `GROUP BY` or a projected aggregate (an error if it reads a column outside an aggregate).
 - Alias expansion that multiplies the query (`a + a AS b, b + b AS c, ..`) stops with "the tree is too large".
+
+Wrong rows, checked against DuckDB (`tests/hardening/test_hardening_wrong_results.py`). sqlglot shares all of
+them unless said otherwise. No `FIXES` entry:
+
+- A constant moves across a comparison only for exact types: `f + 0.2 = 0.3` is not `f = 0.1`. With an integer or
+  decimal type any constant moves; with an unknown type only integer constants do (sqlglot's tests pin `x + 1 = 3`),
+  so an untyped float column can still be rounded differently. A float never moves, also in `WHERE`
+  (`pushdown_predicates` moves nothing: it runs before types are known). `dc / 3` of a decimal is a `DOUBLE`, so
+  no decimal is trusted in a statement that divides.
+- Constants of a chain are not regrouped over a float (`d + 0.1 + 0.2`), or over an unknown type when one is not
+  an integer.
+- `canonicalize` keeps the cast of a number literal: sqlglot types `0.3` as `DOUBLE` and drops
+  `CAST(0.3 AS DOUBLE)`, engines read a decimal; `ti + CAST(3 AS INT)` widens a `TINYINT` where `ti + 3` overflows.
+- DuckDB reads `~a + b` as `~(a + b)`: the optimizer keeps the parentheses of `(~a) + b`. The parser still reads a
+  written `~a + b` as `(~a) + b` and writes it back unchanged.
+- A sort key that simplifies to a constant keeps its written form (`ORDER BY 1 + 1` is not the position `2`), and a
+  subquery or CTE whose constant column the outer `ORDER BY` reads is not merged.
+- DuckDB: `SELECT * FROM range(3)` (and `generate_series`) optimizes, keeping the column name; sqlglot raises
+  `OptimizeError`. Any other star that cannot be expanded raises as in sqlglot, also over `range` next to a
+  subquery or CTE.
+- DuckDB: `1.5 / -0.2` is not folded. `/` of two decimals is a `DOUBLE`, the folded literal a `DECIMAL`, which
+  rounds differently.
+
+A literal index between 0-based and 1-based dialects (`x[1]` of DuckDB, Postgres or Presto to Spark or Databricks,
+and `x[0]` of Spark or Databricks back), where sqlglot shifts only what it sees to be a list:
+
+- The type decides where it can be seen: through subscripts, casts, subqueries, CTEs, `UNNEST` and `VALUES`. A
+  list is shifted, a map or struct is not.
+- A column or field path of **unknown type** is read as a list and shifted, with a warning. A map with integer
+  keys, a JSON value or a string is read wrongly then: give the schema (`optimize`) so its type is known. A chain
+  `x[1][2]` is shifted at every level or at none.
+- Left as written, with a warning: the result of a function of unknown type, and a chain with a computed or
+  negative index.
+- Not guessed: BigQuery and Hive as the target (`col[1]` pinned by sqlglot's tests), Hive as the source, and
+  BigQuery as the source (`x[1]` stays `x[1]` in DuckDB and Presto, pinned by `test_duckdb.py::test_array_index`),
+  so those do not round-trip.
 
 ## T-SQL statements and PostgreSQL continued strings
 
@@ -191,3 +223,36 @@ sqlglot does the same as before these fixes in every case (`tests/hardening/test
 - DuckDB: unsupported are `EXPLODE_OUTER`, `POSEXPLODE_OUTER` and `INLINE_OUTER` outside the rewrites above, and
   `EXPLODE` of a map written out without aliases. A map in a column is not known to be one, and DuckDB rejects its
   `UNNEST`.
+
+## Statements from the engines' documentation and test suites
+
+Found by running DuckDB's documentation and sqllogictest statements before and after duckdb to duckdb.
+
+DuckDB, which sqlglot changes the result of or writes as SQL that DuckDB rejects:
+
+- `date_trunc(part, ts)` with a column as the part reads the column, also for PostgreSQL (sqlglot writes `'PART'`).
+  A bare name of a date part, as `month`, is still the unit. <https://duckdb.org/docs/current/sql/functions/date>
+- `x::BIGINT ARRAY` at the end of the text is a list (sqlglot drops `ARRAY`).
+  <https://duckdb.org/docs/current/sql/data_types/list>
+- `time_bucket(i, t, 'A/B')` keeps the quoted time zone. `decode(blob, 'replace')` keeps its second argument.
+  <https://duckdb.org/docs/current/sql/functions/timestamptz>,
+  <https://duckdb.org/docs/current/sql/functions/blob>
+- `reduce(list, lambda, initial)` keeps the lambda second.
+  <https://duckdb.org/docs/current/sql/functions/lambda>
+
+DuckDB statements which sqlglot rejects or cannot write back:
+
+- `UPDATE .. SET a = DEFAULT`; `MERGE .. UPDATE BY NAME|BY POSITION` and `INSERT BY NAME|DEFAULT VALUES`.
+  <https://duckdb.org/docs/current/sql/statements/merge_into>
+- `ALTER TABLE t RENAME a TO b` without `COLUMN`. <https://duckdb.org/docs/current/sql/statements/alter_table>
+- `WITH RECURSIVE t USING KEY (k, max(v))`. <https://duckdb.org/docs/current/sql/query_syntax/with>
+- `PIVOT .. USING sum(x) * 100`. <https://duckdb.org/docs/current/sql/statements/pivot>
+- `q.array[2]` subscripts the column, not an array constructor.
+
+Other dialects:
+
+- MySQL `VALUES ROW(1, 2), ROW(3, 4)` is two rows of two columns. <https://dev.mysql.com/doc/refman/8.4/en/values.html>
+- MySQL `DATE_ADD('2030-12-31 23:59:59', INTERVAL 1 SECOND)` keeps the time of day in DuckDB, and a
+  MySQL `%` format in `FROM_UNIXTIME(x, format)` is applied. <https://dev.mysql.com/doc/refman/8.4/en/date-and-time-functions.html>
+- PostgreSQL 17 `random(min, max)` keeps both bounds; DuckDB rejects it instead of reading a seed.
+  <https://www.postgresql.org/docs/current/functions-math.html>

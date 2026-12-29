@@ -44,6 +44,15 @@ fn hooks(hooks: &mut ParserHooks) {
     hooks.expr.parse_type = parse_type;
     hooks.functions.parse_charset_name = parse_charset_name;
     hooks.primary.parse_column_constraint = parse_column_constraint;
+    hooks.query.parse_value = parse_value;
+}
+
+// `VALUES ROW(1, 2)` is the row `(1, 2)`, not one column that holds a row.
+fn parse_value(p: &mut Parser, values: bool) -> Res {
+    if values && p.curr_type() == TokenType::ROW && p.next_type() == TokenType::L_PAREN {
+        p.advance();
+    }
+    p.parse_value_base(values)
 }
 
 // py: parsers/mysql.py::MySQLParser.UNARY_PARSERS

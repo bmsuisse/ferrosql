@@ -1,5 +1,6 @@
 use crate::optimizer::helpers::is_implicit_group_by_all;
 use std::cell::RefCell;
+use std::sync::Arc;
 
 use crate::trie::{FastMap as HashMap, FastSet as HashSet};
 use std::collections::{BTreeMap, BTreeSet};
@@ -510,7 +511,7 @@ fn expand_using(c: &mut Context<'_>, resolver: &mut Resolver) -> Res<Using> {
         }
         let join_table = c.ast.alias_or_name(join).to_owned();
         ordered.push(join_table.clone());
-        let join_columns = resolver.get_source_columns(c, &join_table, false)?;
+        let join_columns = resolver.shared_source_columns(c, &join_table, false)?;
 
         let mut identifiers = c.nodes(join, "using");
         let is_natural = c.ast.join_method(join) == "NATURAL";
@@ -603,7 +604,7 @@ fn expand_using(c: &mut Context<'_>, resolver: &mut Resolver) -> Res<Using> {
                 None => {
                     let mut tables = Vec::new();
                     for t in &ordered[..ordered.len() - 1] {
-                        if resolver.get_source_columns(c, t, false)?.contains(&name) {
+                        if resolver.shared_source_columns(c, t, false)?.contains(&name) {
                             tables.push(t.clone());
                         }
                     }
@@ -1389,7 +1390,7 @@ fn expand_order_by_and_distinct_on(
                             for (source, _) in c.scopes.selected_sources(c.ast, scope)?.0 {
                                 if !tables.contains(&source)
                                     && resolver
-                                        .get_source_columns(c, &source, false)?
+                                        .shared_source_columns(c, &source, false)?
                                         .contains(&name)
                                 {
                                     return Err(ambiguous(&name));
@@ -1606,7 +1607,7 @@ fn qualify_comprehensions(c: &mut Context<'_>, resolver: &mut Resolver) -> Res<(
                 if let Some(&second) = parts.get(1)
                     && c.scopes.selected_sources(c.ast, scope)?.contains(&first)
                     && resolver
-                        .get_source_columns(c, &first, false)?
+                        .shared_source_columns(c, &first, false)?
                         .iter()
                         .any(|name| name == c.ast.name(second))
                 {
@@ -1784,7 +1785,7 @@ fn convert_columns_to_dots(
                 {
                     continue;
                 }
-                let found = candidate.get_source_columns(c, &root, false)?;
+                let found = candidate.shared_source_columns(c, &root, false)?;
                 if field.as_ref().is_some_and(|field| found.contains(field)) {
                     root_resolver = Some(i);
                 }
@@ -1977,7 +1978,7 @@ fn qualify_positional_column(
         return Ok(true);
     }
 
-    let positional = resolver.get_source_columns(c, &column_table, true)?;
+    let positional = resolver.shared_source_columns(c, &column_table, true)?;
     let Some(index) = index.filter(|&i| (1..=positional.len()).contains(&i)) else {
         if allow_partial {
             return Ok(true);
@@ -2104,7 +2105,7 @@ fn qualify_scope_columns(
         if !column_table.is_empty()
             && let Some(source) = source
         {
-            let mut source_columns = resolver.get_source_columns(c, &column_table, false)?;
+            let mut source_columns = resolver.shared_source_columns(c, &column_table, false)?;
             let pivots = match source {
                 Source::Table(table) => c.nodes(table, "pivots"),
                 Source::Scope(_) => Vec::new(),
@@ -2115,7 +2116,7 @@ fn qualify_scope_columns(
             {
                 // Each operator's input is the output of the one before it
                 for &pivot in &pivots {
-                    source_columns = output_columns(c.ast, pivot, &source_columns);
+                    source_columns = Arc::new(output_columns(c.ast, pivot, &source_columns));
                 }
             }
             if qualify_positional_column(

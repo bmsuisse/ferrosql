@@ -401,8 +401,9 @@ impl<K: Borrow<str>> Dict<K> {
     /// `dict.update(entries)` with distinct keys, without a search while the dict is empty.
     fn extend(&mut self, entries: impl ExactSizeIterator<Item = (K, Value)>) {
         if self.0.is_empty() {
-            self.0.reserve_exact(entries.len());
-            self.0.extend(entries);
+            let mut own = Vec::with_capacity(entries.len());
+            own.extend(entries);
+            self.0 = own;
         } else {
             for (key, value) in entries {
                 self.insert(key, value);

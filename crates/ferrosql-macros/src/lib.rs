@@ -36,8 +36,7 @@ enum Mode {
 
 fn compile_error(message: &str, span: Span) -> TokenStream {
     let mut out = TokenStream::new();
-    let mut ident = Ident::new("compile_error", span);
-    ident.set_span(span);
+    let ident = Ident::new("compile_error", span);
     let mut bang = Punct::new('!', Spacing::Alone);
     bang.set_span(span);
     let mut msg = Literal::string(message);
@@ -191,10 +190,6 @@ fn split_named(template: &str) -> Result<Split, String> {
     Ok((texts, slots))
 }
 
-fn push_str_lit(buf: &mut String, s: &str) {
-    buf.push_str(&Literal::string(s).to_string());
-}
-
 fn expand(mode: Mode, input: TokenStream) -> TokenStream {
     let parts = split_args(input);
     let min = if mode == Mode::Fragment { 1 } else { 2 };
@@ -305,9 +300,7 @@ fn expand(mode: Mode, input: TokenStream) -> TokenStream {
             TokenTree::Punct(Punct::new(';', Spacing::Alone)),
         ]);
     }
-    for (idx, expr) in bindings {
-        let mut arg_expr = TokenStream::new();
-        arg_expr.extend(expr);
+    for (idx, arg_expr) in bindings {
         body.extend([
             TokenTree::Ident(Ident::new("let", Span::call_site())),
             TokenTree::Ident(Ident::new(
@@ -327,80 +320,48 @@ fn expand(mode: Mode, input: TokenStream) -> TokenStream {
         ]);
     }
 
-    let tail_src = match mode {
-        Mode::Fragment => {
-            let mut texts_src = String::from("::std::vec![");
-            for t in &texts {
-                texts_src.push_str("::std::borrow::Cow::Borrowed(");
-                push_str_lit(&mut texts_src, t);
-                texts_src.push_str("),");
-            }
-            texts_src.push(']');
-
-            let mut slots_src = String::from("::std::vec![");
-            for (n, s) in &slots {
-                slots_src.push_str("(::std::borrow::Cow::Borrowed(");
-                push_str_lit(&mut slots_src, n);
-                slots_src.push_str("),::std::borrow::Cow::Borrowed(");
-                push_str_lit(&mut slots_src, s);
-                slots_src.push_str(")),");
-            }
-            slots_src.push(']');
-
-            let mut args_src = String::from("::std::vec![");
-            for idx in slot_indices {
-                args_src.push_str(&format!("__ferrosql_tmpl_arg_{idx}.clone(),"));
-            }
-            args_src.push(']');
-
-            format!("::ferrosql::template::Fragment::new({texts_src},{slots_src},{args_src})")
+    let text = |s: &str| {
+        let literal = Literal::string(s);
+        match mode {
+            Mode::Fragment => format!("::std::borrow::Cow::Borrowed({literal})"),
+            _ => literal.to_string(),
         }
-        Mode::Sql | Mode::Render | Mode::Bind => {
-            let mut texts_src = String::from("&[");
-            for t in &texts {
-                push_str_lit(&mut texts_src, t);
-                texts_src.push(',');
-            }
-            texts_src.push(']');
+    };
+    let texts_src: String = texts.iter().map(|t| format!("{},", text(t))).collect();
+    let slots_src: String = slots
+        .iter()
+        .map(|(n, s)| format!("({},{}),", text(n), text(s)))
+        .collect();
+    let args_src: String = slot_indices
+        .iter()
+        .map(|idx| format!("__ferrosql_tmpl_arg_{idx}.clone(),"))
+        .collect();
 
-            let mut slots_src = String::from("&[");
-            for (n, s) in &slots {
-                slots_src.push('(');
-                push_str_lit(&mut slots_src, n);
-                slots_src.push(',');
-                push_str_lit(&mut slots_src, s);
-                slots_src.push_str("),");
-            }
-            slots_src.push(']');
-
-            let mut args_src = String::from("[");
-            for idx in slot_indices {
-                args_src.push_str(&format!("__ferrosql_tmpl_arg_{idx}.clone(),"));
-            }
-            args_src.push(']');
-
-            let finish = match mode {
-                Mode::Sql => {
-                    "let (mut __ast, __root) = __dialect.parse_one(__tmpl.sql(), ::ferrosql::parser::ParserOptions::default())?;\
-                     let __root = __tmpl.fill(&mut __ast, __root, &__args)?;\
-                     ::core::result::Result::Ok((__ast, __root))"
-                }
-                Mode::Render => "__tmpl.render(&__args, ::core::default::Default::default())",
-                Mode::Bind => {
-                    "__tmpl.bind(&__args, ::core::option::Option::None, ::core::default::Default::default())"
-                }
-                Mode::Fragment => "",
-            };
-
-            format!(
-                "(|| -> ::core::result::Result<_, ::ferrosql::template::TemplateError> {{\
-                    let __dialect = ::ferrosql::dialects::Dialect::get_or_raise(__ferrosql_tmpl_dialect)?;\
-                    let __args = {args_src};\
-                    let (__tmpl, __args) = ::ferrosql::template::Template::prepare({texts_src},{slots_src},&__args,&__dialect)?;\
-                    {finish}\
-                }})()"
-            )
+    let finish = match mode {
+        Mode::Sql => {
+            "let (mut __ast, __root) = __dialect.parse_one(__tmpl.sql(), ::ferrosql::parser::ParserOptions::default())?;\
+             let __root = __tmpl.fill(&mut __ast, __root, &__args)?;\
+             ::core::result::Result::Ok((__ast, __root))"
         }
+        Mode::Render => "__tmpl.render(&__args, ::core::default::Default::default())",
+        Mode::Bind => {
+            "__tmpl.bind(&__args, ::core::option::Option::None, ::core::default::Default::default())"
+        }
+        Mode::Fragment => "",
+    };
+    let tail_src = if mode == Mode::Fragment {
+        format!(
+            "::ferrosql::template::Fragment::new(::std::vec![{texts_src}],::std::vec![{slots_src}],::std::vec![{args_src}])"
+        )
+    } else {
+        format!(
+            "(|| -> ::core::result::Result<_, ::ferrosql::template::TemplateError> {{\
+                let __dialect = ::ferrosql::dialects::Dialect::get_or_raise(__ferrosql_tmpl_dialect)?;\
+                let __args = [{args_src}];\
+                let (__tmpl, __args) = ::ferrosql::template::Template::prepare(&[{texts_src}],&[{slots_src}],&__args,&__dialect)?;\
+                {finish}\
+            }})()"
+        )
     };
     body.extend(tail_src.parse::<TokenStream>().unwrap_or_default());
     out.extend([TokenTree::Group(Group::new(Delimiter::Brace, body))]);

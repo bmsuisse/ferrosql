@@ -480,38 +480,15 @@ pub(crate) fn lookup_graph_schema(
     db: Option<&str>,
     table: &str,
 ) -> Option<TableSchema> {
-    let get = |key: &str| {
+    analyze::by_name(catalog, db, table, |key| {
         let info = tables.get(key)?;
         info.file.as_ref()?;
         if info.error.is_some() {
             return None;
         }
-        let has_star = info.columns.iter().any(|c| analyze::is_star(&c.name));
-        let columns = info
-            .columns
-            .iter()
-            .filter(|c| !analyze::is_star(&c.name))
-            .map(|c| (c.name.clone(), None))
-            .collect();
-        Some(TableSchema {
-            columns,
-            complete: !has_star,
-        })
-    };
-    if let (Some(cat), Some(d)) = (catalog, db)
-        && let Some(s) = get(&format!("{cat}.{d}.{table}").to_lowercase())
-    {
-        return Some(s);
-    }
-    if let Some(d) = db
-        && let Some(s) = get(&format!("{d}.{table}").to_lowercase())
-    {
-        return Some(s);
-    }
-    if catalog.is_none() && db.is_none() {
-        return get(&table.to_lowercase());
-    }
-    None
+        let names = info.columns.iter().map(|c| c.name.as_str());
+        Some(analyze::table_schema(names, true))
+    })
 }
 
 fn analyze_file_trace(
@@ -530,10 +507,19 @@ fn analyze_file_trace(
             .parse(&sql, ParserOptions::default())
             .map_err(|e| e.to_string())?;
         let stmt = analyze::defining(&ast, &statements, table_id)?.stmt;
+        // lineage lower cases names to match them; the expressions show them as written
+        let written: Vec<(NodeId, Value)> = ast
+            .walk(stmt, true)
+            .filter(|&n| ast.is(n, Kind::Identifier))
+            .map(|n| (n, ast.get(n, "this").clone()))
+            .collect();
         let mut pl = partial_lineage_of(ast, stmt, dialect, |cat, db, tbl| {
             lookup_graph_schema(graph.tables(), cat, db, tbl)
         })
         .map_err(|e| e.to_string())?;
+        for (id, name) in written {
+            pl.graph.ast.set(id, "this", name);
+        }
         let cols = pl
             .columns
             .iter()
@@ -765,10 +751,8 @@ fn classify_node(
         if col_name.is_empty() || col_name == "*" {
             return TransformKind::Unresolved;
         }
-        let target = short_name(expected.unwrap_or(node_name));
-        if !col_name.eq_ignore_ascii_case(target)
-            || !short_name(node_name).eq_ignore_ascii_case(target)
-        {
+        let target = short_name(expected.unwrap_or(node_name)).to_lowercase();
+        if col_name.to_lowercase() != target || short_name(node_name).to_lowercase() != target {
             TransformKind::Rename
         } else {
             TransformKind::Copy

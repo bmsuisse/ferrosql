@@ -297,8 +297,8 @@ command palette (`Cmd/Ctrl+K`), and a column-level graph per table with the SQL 
 
 Pass `--dialect <name>` (default `databricks`) for DuckDB, Postgres, Snowflake, BigQuery, T-SQL, and
 more. Every `summary` and `impact` response includes a machine-readable `coverage` signal
-(`parse_errors`, `write_gaps`, `hook_files`, `complete`) so you know exactly what the static folder
-scan covered. Check `unresolved`, `used_by_unknown`, `coverage`, and external non-SQL consumers
+(`parse_errors`, `write_gaps`, `hook_files`, `ambiguous_names`, `complete`) so you know exactly what
+the static folder scan covered. Check `unresolved`, `used_by_unknown`, `coverage`, and external non-SQL consumers
 before dropping or renaming a column.
 
 ```sh

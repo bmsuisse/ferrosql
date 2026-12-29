@@ -100,6 +100,21 @@ const REAL_TYPES: [DType; 15] = [
     DType::BIGNUM,
 ];
 
+const EXACT_DECIMAL_TYPES: [DType; 10] = [
+    DType::BIGDECIMAL,
+    DType::DECIMAL,
+    DType::DECIMAL32,
+    DType::DECIMAL64,
+    DType::DECIMAL128,
+    DType::DECIMAL256,
+    DType::UDECIMAL,
+    DType::MONEY,
+    DType::SMALLMONEY,
+    DType::BIGNUM,
+];
+
+const FLOAT_TYPES: [DType; 2] = [DType::FLOAT, DType::DOUBLE];
+
 const NONDETERMINISTIC: [Kind; 3] = [Kind::Rand, Kind::Randn, Kind::Uuid];
 const AND_OR: [Kind; 2] = [Kind::And, Kind::Or];
 const LT_LTE: [Kind; 2] = [Kind::LT, Kind::LTE];
@@ -290,6 +305,9 @@ fn simplify_parens(ast: &mut Ast, expression: NodeId, dialect: &Dialect) -> Rule
     {
         return Ok(expression);
     }
+    if holds_bitwise_not(ast, parent, this) {
+        return Ok(expression);
+    }
     if dialect.requires_parenthesized_struct_access
         && parent_is(ast, Kind::Dot)
         && parent
@@ -331,6 +349,33 @@ fn simplify_parens(ast: &mut Ast, expression: NodeId, dialect: &Dialect) -> Rule
         return Ok(this);
     }
     Ok(expression)
+}
+
+/// DuckDB and Postgres read `~a * b` as `~(a * b)`, so under arithmetic `~` stays wrapped.
+fn holds_bitwise_not(ast: &Ast, parent: Option<NodeId>, node: NodeId) -> bool {
+    let arithmetic = [
+        Kind::Add,
+        Kind::Sub,
+        Kind::Mul,
+        Kind::Div,
+        Kind::IntDiv,
+        Kind::Mod,
+        Kind::Pow,
+        Kind::Neg,
+    ];
+    parent.is_some_and(|parent| ast.is_any(parent, &arithmetic))
+        && ast.walk(node, true).any(|n| ast.is(n, Kind::BitwiseNot))
+}
+
+fn is_exact(ast: &Ast, id: NodeId) -> bool {
+    let divides = |from| ast.walk(from, true).any(|node| ast.is(node, Kind::Div));
+    if ast.is_type(id, &SIGNED_INTEGER_TYPES) || ast.is_type(id, &UNSIGNED_INTEGER_TYPES) {
+        return !divides(id);
+    }
+    // Engines divide decimals as DOUBLE, or round, whatever the annotator says, and a column can
+    // hide the division in a CTE: so no decimal is trusted in a statement that divides.
+    let root = std::iter::successors(Some(id), |&node| ast[node].parent).last();
+    ast.is_type(id, &EXACT_DECIMAL_TYPES) && !divides(root.unwrap_or(id))
 }
 
 fn is_numeric(ast: &Ast, id: NodeId) -> bool {
@@ -913,6 +958,8 @@ pub struct Simplifier<'a> {
     dialect: &'a Dialect,
     annotate_new_expressions: bool,
     schema: RefCell<Option<MappingSchema>>,
+    /// Off before types are annotated: a column may turn out to be a float.
+    pub moves_constants: bool,
 }
 
 impl<'a> Simplifier<'a> {
@@ -922,6 +969,7 @@ impl<'a> Simplifier<'a> {
             dialect,
             annotate_new_expressions,
             schema: RefCell::new(None),
+            moves_constants: true,
         }
     }
 
@@ -968,6 +1016,7 @@ impl<'a> Simplifier<'a> {
     ) -> Result<NodeId, SqlglotError> {
         let mut wheres = Vec::new();
         let mut joins = Vec::new();
+        let mut keys = Vec::new();
         let mut walk = Walk::new(expression, true);
 
         let mut pre = Vec::new();
@@ -979,6 +1028,12 @@ impl<'a> Simplifier<'a> {
             }
             if ast[node].meta.get(FINAL).truthy() {
                 continue;
+            }
+            if ast.is(node, Kind::Ordered)
+                && let Some(key) = ast.child(node, "this")
+                && !ast.is(key, Kind::Column)
+            {
+                keys.push((node, ast.copy(key)));
             }
 
             // group by expressions cannot be simplified, the projection must match the key
@@ -1018,6 +1073,16 @@ impl<'a> Simplifier<'a> {
             }
         }
 
+        // A key folded to a constant reads as a column position, or DuckDB refuses it
+        for (ordered, key) in keys {
+            let constant = [Kind::Literal, Kind::Boolean, Kind::Null, Kind::Neg];
+            if ast
+                .child(ordered, "this")
+                .is_some_and(|new| ast.is_any(ast.unnest(new), &constant))
+            {
+                ast.set(ordered, "this", key);
+            }
+        }
         for filter in wheres {
             let Some(this) = ast.child(filter, "this") else {
                 continue;
@@ -1108,6 +1173,9 @@ impl<'a> Simplifier<'a> {
             }
 
             if node != original {
+                if holds_bitwise_not(ast, parent, node) && !ast.is(node, Kind::Paren) {
+                    node = ast.paren(node, false);
+                }
                 ast.replace(original, node);
             }
             let children = ast.iter_expressions(node).rev();
@@ -1139,7 +1207,11 @@ impl<'a> Simplifier<'a> {
             node = self.simplify_connectors(ast, node, root)?;
             node = self.remove_complements(ast, node, root)?;
             if coalesce_simplification {
+                let coalesce = node;
                 node = self.simplify_coalesce(ast, node)?;
+                if node != coalesce && holds_bitwise_not(ast, parent, node) {
+                    node = ast.paren(node, false);
+                }
             }
             ast[node].parent = parent;
 
@@ -1699,6 +1771,9 @@ impl<'a> Simplifier<'a> {
     }
 
     fn equality(&self, ast: &mut Ast, expression: NodeId) -> Rule {
+        if !self.moves_constants {
+            return Ok(expression);
+        }
         let (l, r) = operands(ast, expression)?;
         let op = ast[l].kind;
         let Some(inverse) = inverse_op(op) else {
@@ -1714,9 +1789,10 @@ impl<'a> Simplifier<'a> {
         };
 
         // `f + 0.2 = 0.3` is not `f = 0.1` for a float `f`
-        if ast.iter_expressions(l).any(|operand| {
-            ast.is_type(operand, &[DType::FLOAT, DType::DOUBLE]) && !ast.is_number(operand)
-        }) {
+        if ast
+            .iter_expressions(l)
+            .any(|operand| ast.is_type(operand, &FLOAT_TYPES) && !ast.is_number(operand))
+        {
             return Ok(expression);
         }
 
@@ -1739,6 +1815,11 @@ impl<'a> Simplifier<'a> {
             }
             (a, b) = (b, a);
         } else {
+            return Ok(expression);
+        }
+
+        // Without a type known to be exact the column may be a float: only integers move then
+        if ast.is_number(r) && !(ast.is_int(b) && ast.is_int(r)) && !is_exact(ast, a) {
             return Ok(expression);
         }
 
@@ -1868,7 +1949,12 @@ impl<'a> Simplifier<'a> {
                 num_a.add(&num_b, true).ok_or_else(beyond)?
             } else if ast.is(expression, Kind::Div) {
                 // engines have differing int div behavior so intdiv is not safe
-                if (num_a.is_int() && num_b.is_int()) || !same_parent || num_b.is_zero() {
+                if (num_a.is_int() && num_b.is_int())
+                    || !same_parent
+                    || num_b.is_zero()
+                    // DuckDB divides decimals as DOUBLE, a folded literal is a DECIMAL
+                    || self.dialect.data.name == "duckdb"
+                {
                     return Ok(None);
                 }
                 num_a.div(&num_b).ok_or_else(beyond)?
@@ -2377,6 +2463,19 @@ impl<'a> Simplifier<'a> {
             let mut operands = Vec::new();
             let mut queue: VecDeque<_> = ast.flatten(expression, false).collect();
             let size = queue.len();
+
+            // Regrouping the constants of a float chain rounds differently
+            if ast.is_any(expression, &[Kind::Add, Kind::Mul]) {
+                let (numbers, others): (Vec<NodeId>, Vec<NodeId>) =
+                    queue.iter().partition(|op| ast.is_number(**op));
+                let integers = numbers.iter().all(|op| ast.is_int(*op));
+                if others
+                    .iter()
+                    .any(|op| ast.is_type(*op, &FLOAT_TYPES) || (!integers && !is_exact(ast, *op)))
+                {
+                    return Ok(expression);
+                }
+            }
 
             if size > 2
                 && is_add_or_sub

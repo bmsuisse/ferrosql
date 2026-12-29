@@ -402,6 +402,19 @@ fn struct_sql(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/duckdb.py::_unix_to_time_sql
 fn unix_to_time(g: &mut Generator, id: NodeId) -> Sql {
+    // MySQL's `FROM_UNIXTIME(x, format)`, which has nothing but these two, formats the timestamp.
+    // Only a `%` format can be mapped: not Doris's and StarRocks's `yyyy-MM-dd`.
+    let others = ["scale", "zone", "hours", "minutes", "target_type"];
+    if let Some(format) = g.ast.child(id, "format")
+        && g.ast.is_string(format)
+        && g.ast.name(format).contains('%')
+        && g.ast.child(id, "this").is_some()
+        && others.iter().all(|key| g.ast.child(id, key).is_none())
+    {
+        g.ast.set(id, "format", Value::None);
+        let text = make!(g.ast, Kind::TimeToStr, this = id, format);
+        return g.sql(text);
+    }
     let scale = g.ast.child(id, "scale");
     let mut timestamp = required(&mut g.ast, id, "this")?;
     let target = g

@@ -319,7 +319,8 @@ pub(crate) struct ParserTables {
 }
 
 fn parser_tables(class: ParserClass) -> &'static ParserTables {
-    static CACHE: [OnceLock<ParserTables>; 64] = [const { OnceLock::new() }; 64];
+    // Boxed here and below: tables held in the array would add 200 KB to the library file
+    static CACHE: [OnceLock<Box<ParserTables>>; 64] = [const { OnceLock::new() }; 64];
     CACHE[class as usize].get_or_init(|| {
         let flags = class.flags();
         let hooks = parser_hooks(class);
@@ -443,7 +444,7 @@ fn parser_tables(class: ParserClass) -> &'static ParserTables {
             ParserHooks::BASE.statement.parse_batch_statements,
         );
 
-        ParserTables {
+        Box::new(ParserTables {
             primary_parsers,
             string_parsers,
             numeric_parsers: TokenTable::from_diff(
@@ -487,7 +488,7 @@ fn parser_tables(class: ParserClass) -> &'static ParserTables {
             base_number_primary,
             base_string_primary,
             default_batch_statements,
-        }
+        })
     })
 }
 
@@ -542,7 +543,7 @@ pub struct Parser {
     pub class: ParserClass,
     pub flags: &'static ParserFlags,
     pub(crate) tables: &'static ParserTables,
-    pub(crate) hooks: ParserHooks,
+    pub(crate) hooks: &'static ParserHooks,
     pub options: ParserOptions,
     pub ast: Ast,
     pub sql: String,
@@ -581,19 +582,15 @@ pub struct Parser {
 }
 
 /// The hook table of `class`, built once per class.
-fn parser_hooks(class: ParserClass) -> ParserHooks {
-    static CACHE: [OnceLock<ParserHooks>; 64] = [const { OnceLock::new() }; 64];
-    let build = || {
+fn parser_hooks(class: ParserClass) -> &'static ParserHooks {
+    static CACHE: [OnceLock<Box<ParserHooks>>; 64] = [const { OnceLock::new() }; 64];
+    CACHE[class as usize].get_or_init(|| {
         let mut hooks = ParserHooks::BASE;
         for class in class.lineage() {
             (crate::parsers::port(*class).hooks)(&mut hooks);
         }
-        hooks
-    };
-    match CACHE.get(class as usize) {
-        Some(cached) => *cached.get_or_init(build),
-        None => build(),
-    }
+        Box::new(hooks)
+    })
 }
 
 /// The methods `class` lacks, worked out once per class.
@@ -625,12 +622,13 @@ fn sentinel() -> Token {
 
 /// Case-insensitive equality, allocating only for non-ASCII text.
 #[inline]
-pub(crate) fn upper_is(text: &str, upper: &str) -> bool {
-    if !text.is_ascii() {
+pub(crate) fn upper_is(text: &crate::tokens::Text, upper: &str) -> bool {
+    let bytes = text.as_bytes();
+    if !bytes.is_ascii() {
         return text.to_uppercase() == upper;
     }
-    let mut pairs = text.bytes().zip(upper.bytes());
-    text.len() == upper.len() && pairs.all(|(c, u)| c.to_ascii_uppercase() == u)
+    let mut pairs = bytes.iter().zip(upper.bytes());
+    bytes.len() == upper.len() && pairs.all(|(c, u)| c.to_ascii_uppercase() == u)
 }
 
 /// Writes the ASCII-uppercased `text` into `buf` when it is ASCII and fits.

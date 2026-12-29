@@ -26,10 +26,12 @@ impl Walk {
 
     pub fn next(&mut self, ast: &Ast) -> Option<NodeId> {
         if let Some(last) = self.last.take() {
+            // `for_each`, not `extend`: a `flat_map` is far cheaper driven from inside
+            let push = |child| self.pending.push_back(child);
             if self.bfs {
-                self.pending.extend(ast.iter_expressions(last));
+                ast.iter_expressions(last).for_each(push);
             } else {
-                self.pending.extend(ast.iter_expressions(last).rev());
+                ast.iter_expressions(last).rev().for_each(push);
             }
         }
         self.last = if self.bfs {

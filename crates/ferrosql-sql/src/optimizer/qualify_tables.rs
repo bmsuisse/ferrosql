@@ -334,6 +334,21 @@ pub fn qualify_tables(
                             None => {
                                 let names = defaults.into_iter().flatten();
                                 columns = names.map(|&n| Column::Name(n.to_owned())).collect();
+                                // DuckDB names `range(3) AS _0`'s only column `_0`: a `*`
+                                // over it would change its name
+                                let query = scopes[scope].expression;
+                                if columns.is_empty()
+                                    && dialect.data.name == "duckdb"
+                                    && ast.is(this, Kind::GenerateSeries)
+                                    && ast.is(query, Kind::Select)
+                                    && ast.is_star(query)
+                                {
+                                    let name = match ast.get(this, "is_end_exclusive").truthy() {
+                                        true => "range",
+                                        false => "generate_series",
+                                    };
+                                    columns = vec![Column::Name(name.to_owned())];
+                                }
                             }
                             Some(alias) if ast.get(alias, "columns").truthy() => {
                                 let found = ast.get(alias, "columns").items();

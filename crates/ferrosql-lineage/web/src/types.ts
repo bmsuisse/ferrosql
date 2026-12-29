@@ -192,9 +192,14 @@ export interface ImpactResponse {
   column?: string | null;
   affected_tables: ImpactTable[];
   affected_columns?: ImpactColumn[];
+  total_tables: number;
+  total_columns: number;
+  offset: number;
+  next_offset?: number;
   used_by?: UsedBy[];
   used_by_unknown?: UsedByUnknown[];
   truncated: boolean;
+  coverage: { complete: boolean };
 }
 
 export interface TranspileResponse {

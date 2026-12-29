@@ -159,7 +159,7 @@ struct ClassTable {
 }
 
 fn class_table(class: GeneratorClass) -> &'static ClassTable {
-    static CACHE: [OnceLock<ClassTable>; 64] = [const { OnceLock::new() }; 64];
+    static CACHE: [OnceLock<Box<ClassTable>>; 64] = [const { OnceLock::new() }; 64];
     CACHE[class as usize].get_or_init(|| {
         let owner = |kind: Kind| {
             class.lineage().iter().rev().find_map(|class| {
@@ -194,13 +194,13 @@ fn class_table(class: GeneratorClass) -> &'static ClassTable {
         for c in class.lineage() {
             (crate::generators::port(*c).hooks)(&mut hooks);
         }
-        ClassTable {
+        Box::new(ClassTable {
             kinds: kinds.collect(),
             missing: Unported::new(class.lineage(), GeneratorClass::overrides, is_ported).missing,
             hooks,
             is_bigquery: class.lineage().contains(&GeneratorClass::BigQuery),
             reserved_keywords: class.flags().reserved_keywords.iter().copied().collect(),
-        }
+        })
     })
 }
 
