@@ -58,7 +58,7 @@ GENERATORS = (
      ("sqlglot/",)),
     ("crates/ferrosql-sql/src/optimizer/typing/data.rs", "gen_typing.py", (), True,
      ("sqlglot/",)),
-    ("crates/ferrosql-python/src/expressions_classes.py", "gen_pyexpressions.py", (), False,
+    ("crates/ferrosql-python/data/platlib/ferrosql/_code/expressions_classes.py", "gen_pyexpressions.py", (), False,
      ("sqlglot/expressions",)),
     ("crates/ferrosql-core/tests/data/ast_cases.tsv", "gen_ast_cases.py", ("60", "1"), False,
      ("sqlglot/",)),

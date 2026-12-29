@@ -1633,7 +1633,7 @@ fn set_named(dict: &mut Vec<(String, NodeId)>, name: String, node: NodeId) {
 /// Transforms `x > ANY(array)` into Spark's `EXISTS(array, x -> ...)`.
 // py: transforms.py::any_to_exists
 pub fn any_to_exists(ast: &mut Ast, expression: NodeId) -> Res {
-    if !ast.is(expression, Kind::Select) {
+    if !ast.may_hold(Kind::Any) || !ast.is(expression, Kind::Select) {
         return Ok(expression);
     }
     let found: Vec<_> = ast.find_all(expression, &[Kind::Any], true).collect();
