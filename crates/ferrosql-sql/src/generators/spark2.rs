@@ -2,7 +2,7 @@ use super::GeneratorPort;
 use super::func_of;
 use super::hive::{self};
 use super::value;
-use crate::ast::{DType, FROM_SPARK, Kind, NodeId, Value};
+use crate::ast::{DType, FROM_DUCKDB, FROM_SPARK, Kind, NodeId, Value};
 use crate::dialects::helpers;
 use crate::generator::{Expressions, Generator, GeneratorHooks, Sql, SqlFn};
 use crate::transforms;
@@ -429,6 +429,19 @@ fn altercolumn_sql(g: &mut Generator, id: NodeId) -> Sql {
 pub(super) fn bracket_sql(g: &mut Generator, id: NodeId) -> Sql {
     if *g.ast.get(id, "safe") == Value::Bool(false) {
         return helpers::bracket_to_element_at_sql(g, id);
+    }
+    // only DuckDB's negative indexes are marked: they count from the end, as `ELEMENT_AT`'s do
+    if g.ast[id].meta.get(FROM_DUCKDB).truthy()
+        && let &[Value::Node(index)] = g.ast.expressions(id)
+        && helpers::int_value(&g.ast, index).is_some_and(|index| index < 0)
+    {
+        let args = [value(g, id, "this"), index.into()];
+        // out of bounds is NULL, as in DuckDB; Spark 2 is so without `TRY_`
+        let name = match g.dialect.data.name {
+            "spark2" => "ELEMENT_AT",
+            _ => "TRY_ELEMENT_AT",
+        };
+        return g.func(name, &args);
     }
     g.bracket_sql(id)
 }

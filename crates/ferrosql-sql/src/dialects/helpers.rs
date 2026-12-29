@@ -219,7 +219,7 @@ fn array(ast: &mut Ast, items: &[NodeId]) -> NodeId {
 }
 
 #[recursive::recursive]
-fn int_value(ast: &Ast, id: NodeId) -> Option<i64> {
+pub(crate) fn int_value(ast: &Ast, id: NodeId) -> Option<i64> {
     if ast.is(id, Kind::Neg) {
         let this = ast.child(id, "this")?;
         return int_value(ast, this).map(|value| -value);

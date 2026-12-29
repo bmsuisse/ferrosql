@@ -44,3 +44,27 @@ def test_date_truncation_spark_cannot_do_is_reported(unit, caplog):
     with caplog.at_level(logging.WARNING, "sqlglot"):
         spark(f"SELECT date_trunc('{unit}', CAST(d AS DATE))")
     assert "Spark cannot truncate a date to" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "sql,expected,value",
+    [
+        ("SELECT [10, 20, 30][-1]", "SELECT TRY_ELEMENT_AT(ARRAY(10, 20, 30), -1)", 30),
+        ("SELECT list_value(10, 20)[-2]", "SELECT TRY_ELEMENT_AT(ARRAY(10, 20), -2)", 10),
+        ("SELECT [10, 20][-9]", "SELECT TRY_ELEMENT_AT(ARRAY(10, 20), -9)", None),
+        (
+            "SELECT [[1, 2], [3, 4]][-1][-2]",
+            "SELECT TRY_ELEMENT_AT(TRY_ELEMENT_AT(ARRAY(ARRAY(1, 2), ARRAY(3, 4)), -1), -2)",
+            3,
+        ),
+        ("SELECT l[-1] FROM (SELECT [10, 20] AS l)", "SELECT TRY_ELEMENT_AT(l, -1) FROM (SELECT ARRAY(10, 20) AS l)", 20),
+    ],
+)
+def test_negative_list_index_counts_from_the_end(sql, expected, value):
+    assert spark(sql) == expected
+    assert duckdb.sql(sql).fetchall() == [(value,)]
+
+
+def test_negative_index_from_another_source_is_not_from_the_end():
+    # NULL in PostgreSQL
+    assert "ELEMENT_AT" not in spark("SELECT (ARRAY[1, 2, 3])[-1]", "postgres")

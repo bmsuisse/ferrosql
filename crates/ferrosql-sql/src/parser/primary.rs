@@ -2,7 +2,7 @@
 
 use super::statement::SelectArgs;
 use super::{Parser, Res, upper_is, upper_text, with_upper};
-use crate::ast::{Kind, NodeId, Value};
+use crate::ast::{FROM_DUCKDB, Kind, NodeId, Value};
 use crate::dialects::{Entry, TokenSet};
 use crate::expressions::Name;
 use crate::expressions::PyScalar;
@@ -1139,6 +1139,13 @@ impl Parser {
             if self.dialect.index_offset != 0 {
                 let offset = self.dialect.index_offset;
                 self.ast.set(bracket, "source_offset", offset);
+                // DuckDB counts a negative index from the end
+                if self.dialect.data.name == "duckdb"
+                    && let &[Value::Node(index)] = self.ast.expressions(bracket)
+                    && self.ast.is(index, Kind::Neg)
+                {
+                    self.ast[bracket].meta.insert(FROM_DUCKDB.into(), true);
+                }
             } else {
                 // the generator guesses the type of an unknown `x[0]` from these, not from BigQuery
                 self.note_spark(bracket);

@@ -302,3 +302,5 @@ reads differently. No `FIXES` entry.
 
 - A date truncated to a day or finer is the date: Spark's `TRUNC(d, 'DAY')` is NULL. `ISOWEEK` is `WEEK`; decades and
   coarser are reported as unsupported. <https://docs.databricks.com/aws/en/sql/language-manual/functions/trunc>
+- A DuckDB negative list index counts from the end: `l[-1]` is `TRY_ELEMENT_AT(l, -1)` (`ELEMENT_AT` for Spark 2).
+  Shifting it like a positive one gave `-2`. <https://docs.databricks.com/aws/en/sql/language-manual/functions/try_element_at>
