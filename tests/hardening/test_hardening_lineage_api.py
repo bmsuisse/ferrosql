@@ -55,6 +55,19 @@ BY_NAME = {"t1": {"a": "INT", "b": "INT"}, "t2": {"a": "INT", "b": "INT"}, "t3":
         ("SELECT a FROM t1 UNION ALL BY NAME SELECT b FROM t2", "a", ["t1.a"]),
         ("SELECT * FROM (SELECT * FROM t1 UNION BY NAME SELECT c AS b FROM t3) AS s", "b", ["t1.b", "t3.c"]),
         ("SELECT a, b FROM t1 UNION BY NAME SELECT b, a FROM t2 UNION BY NAME SELECT c, a FROM t3", "c", ["t3.c"]),
+        # the names a `UNION BY NAME` below a positional one adds
+        (
+            "((SELECT a FROM t1 UNION BY NAME SELECT b FROM t2) UNION ALL SELECT a, b FROM t2) "
+            "UNION BY NAME SELECT c AS b FROM t3",
+            "b",
+            ["t2.b", "t2.b", "t3.c"],
+        ),
+        # a narrower right operand below the query asked about fills the column with NULL
+        (
+            "SELECT b, a FROM t1 UNION BY NAME (SELECT a, b FROM t2 UNION ALL BY NAME SELECT a FROM t1)",
+            "b",
+            ["t1.b", "t2.b"],
+        ),
     ],
 )
 def test_union_by_name_is_followed_by_name(sql, column, expected):

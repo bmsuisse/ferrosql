@@ -503,13 +503,13 @@ impl Builder<'_> {
                 let outputs = output_projections(self.ast, operand)?;
                 let has = |&s: &NodeId| self.ast.alias_or_name(s) == name || self.ast.is_star(s);
                 if !outputs.iter().any(has) {
-                    // The operand fills the column with NULL. sqlglot's tests pin an error for a
-                    // right operand which is also too narrow for the position in the left one.
+                    // The operand fills the column with NULL. sqlglot's tests pin an error where
+                    // the query asked about has a right operand which is also too narrow.
                     let position = self
                         .selects(query)?
                         .iter()
                         .position(|&s| self.ast.alias_or_name(s) == name);
-                    match position.filter(|&at| side > 0 && at >= outputs.len()) {
+                    match position.filter(|&at| created && side > 0 && at >= outputs.len()) {
                         Some(at) => followed = Column::Index(at),
                         None => continue,
                     }
@@ -940,11 +940,12 @@ impl Builder<'_> {
 }
 
 /// The projections which name the columns of `query`: those of the leftmost operand of a set
-/// operation, and where one matches `BY NAME`, then the others of its right operand.
+/// operation, and where it or a set operation below matches `BY NAME`, the others of its right
+/// operand.
 #[recursive::recursive]
 fn output_projections(ast: &mut Ast, query: NodeId) -> Res<Vec<NodeId>> {
     let query = ast.unnest(query);
-    if !ast.is(query, Kind::SetOperation) || !ast.get(query, "by_name").truthy() {
+    if !ast.is(query, Kind::SetOperation) {
         return ast.selects(query).map_err(expr_error);
     }
     let (Some(left), Some(right)) = (ast.child(query, "this"), ast.child(query, "expression"))
@@ -952,6 +953,9 @@ fn output_projections(ast: &mut Ast, query: NodeId) -> Res<Vec<NodeId>> {
         return ast.selects(query).map_err(expr_error);
     };
     let mut found = output_projections(ast, left)?;
+    if !ast.get(query, "by_name").truthy() {
+        return Ok(found);
+    }
     for select in output_projections(ast, right)? {
         let name = ast.alias_or_name(select);
         if !found.iter().any(|&known| ast.alias_or_name(known) == name) {
