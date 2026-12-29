@@ -427,19 +427,54 @@ def test_arithmetic_on_the_tsql_current_date(sql: str, out: str) -> None:
 
 
 @pytest.mark.parametrize(
-    ("sql", "out"),
+    ("read", "sql", "out"),
     [
-        # a column may be a date or a number of days: as before, on the datetime
-        ("SELECT CURRENT_DATE - d FROM t", "SELECT GETDATE() - d FROM t"),
-        ("SELECT d - CURRENT_DATE FROM t", "SELECT d - GETDATE() FROM t"),
-        ("SELECT CURRENT_DATE - 1 - d FROM t", "SELECT GETDATE() - 1 - d FROM t"),
-        ("SELECT CURRENT_DATE - INTERVAL '1 day'", "SELECT GETDATE() - INTERVAL '1' DAY"),
+        # not certainly dates: written on the datetime
+        ("postgres", "SELECT CURRENT_DATE - d FROM t", "SELECT GETDATE() - d FROM t"),
+        ("postgres", "SELECT d - CURRENT_DATE FROM t", "SELECT d - GETDATE() FROM t"),
+        ("postgres", "SELECT CURRENT_DATE - 1 - d FROM t", "SELECT GETDATE() - 1 - d FROM t"),
+        ("postgres", "SELECT CURRENT_DATE - INTERVAL '1 day'", "SELECT GETDATE() - INTERVAL '1' DAY"),
+        ("postgres", "SELECT COALESCE(d, CURRENT_DATE) - 1 FROM t", "SELECT COALESCE(d, GETDATE()) - 1 FROM t"),
+        ("duckdb", "SELECT DATE_TRUNC('month', CURRENT_DATE) - 1", "SELECT DATETRUNC(MONTH, GETDATE()) - 1"),
+        ("tsql", "SELECT DATEADD(DAY, 1, CURRENT_DATE) - 1", "SELECT DATEADD(DAY, 1, GETDATE()) - 1"),
+        # nor may a `date` be handed to what does not take one
+        (
+            "databricks",
+            "SELECT dateadd(HOUR, 1, date_trunc('MONTH', current_date()))",
+            "SELECT DATEADD(HOUR, 1, DATETRUNC(MONTH, GETDATE()))",
+        ),
+        (
+            "databricks",
+            "WITH p AS (SELECT current_date() AS d) SELECT year(d - 1) FROM p",
+            "WITH p AS (SELECT GETDATE() AS d) SELECT YEAR(d - 1) FROM p",
+        ),
+        ("snowflake", "SELECT DATEADD(HOUR, 1, CURRENT_DATE)", "SELECT DATEADD(HOUR, 1, GETDATE())"),
+        ("postgres", "SELECT CAST(CURRENT_DATE - 1 AS INT)", "SELECT CAST(GETDATE() - 1 AS INTEGER)"),
+        # the days between two dates are a number
+        (
+            "postgres",
+            "SELECT (CURRENT_DATE - CAST(d AS DATE)) / 7 + 1 FROM t",
+            "SELECT (DATEDIFF(DAY, CAST(d AS DATE), CAST(GETDATE() AS DATE))) / 7 + 1 FROM t",
+        ),
     ],
 )
-def test_unknown_arithmetic_on_the_tsql_current_date_is_reported(sql: str, out: str) -> None:
-    assert one(sql, "postgres", "tsql") == out
-    with pytest.raises(SqlglotError):
-        ferrosql.transpile(sql, read="postgres", write="tsql", unsupported_level=ErrorLevel.RAISE)
+def test_tsql_date_functions_only_where_a_date_is_certain(read: str, sql: str, out: str) -> None:
+    assert ferrosql.transpile(sql, read=read, write="tsql", unsupported_level=ErrorLevel.RAISE)[0] == out
+
+
+@pytest.mark.parametrize(
+    ("sql", "out"),
+    [
+        ("d = CURRENT_DATE", "d = CAST(GETDATE() AS DATE)"),
+        ("d >= CURRENT_DATE - 7", "d >= DATEADD(DAY, -7, CAST(GETDATE() AS DATE))"),
+        (
+            "d BETWEEN DATE_TRUNC('month', CURRENT_DATE) AND (CURRENT_DATE)",
+            "d BETWEEN DATETRUNC(MONTH, CAST(GETDATE() AS DATE)) AND (CAST(GETDATE() AS DATE))",
+        ),
+    ],
+)
+def test_a_compared_tsql_current_date_is_a_date(sql: str, out: str) -> None:
+    assert one(f"SELECT * FROM t WHERE {sql}", "postgres", "tsql") == f"SELECT * FROM t WHERE {out}"
 
 
 @pytest.mark.parametrize(
@@ -464,45 +499,10 @@ def test_a_lost_mask_is_reported_however_it_is_spaced(sql: str) -> None:
     assert ferrosql.transpile(sql, read="databricks", write="databricks", unsupported_level=ErrorLevel.RAISE)
 
 
-@pytest.mark.parametrize(
-    ("read", "date"),
-    [
-        ("duckdb", "DATE_TRUNC('month', CURRENT_DATE)"),
-        ("snowflake", "DATE_TRUNC('month', CURRENT_DATE)"),
-        ("postgres", "COALESCE(CURRENT_DATE, CURRENT_DATE)"),
-        ("postgres", "CASE WHEN a THEN CURRENT_DATE END"),
-        ("tsql", "IIF(a = 1, CURRENT_DATE, CURRENT_DATE)"),
-        ("tsql", "DATEADD(DAY, 1, CURRENT_DATE)"),
-        ("databricks", "DATE_ADD(CURRENT_DATE, 1)"),
-        ("databricks", "LAST_DAY(CURRENT_DATE)"),
-        ("postgres", "MAX(CURRENT_DATE)"),
-        ("postgres", "LEAST(CURRENT_DATE, CURRENT_DATE)"),
-    ],
-)
-def test_arithmetic_on_a_tsql_date_whatever_makes_it(read: str, date: str) -> None:
-    for sql, start in ((f"SELECT {date} - 1", "SELECT DATEADD(DAY, -1, "), (f"SELECT {date} + 1", "SELECT DATEADD(DAY, 1, ")):
-        out = ferrosql.transpile(sql, read=read, write="tsql", unsupported_level=ErrorLevel.RAISE)[0]
-        assert out.startswith(start), out
-
-
-@pytest.mark.parametrize(
-    "sql",
-    ["SELECT COALESCE(d, CURRENT_DATE) - 1 FROM t", "SELECT CASE WHEN a THEN d ELSE CURRENT_DATE END - 1 FROM t"],
-)
-def test_a_tsql_date_of_unknown_type_keeps_getdate(sql: str) -> None:
-    out = one(sql, "postgres", "tsql")
-    assert "GETDATE()" in out and "CAST(GETDATE()" not in out, out
-
-
 def test_the_days_between_two_tsql_dates_in_a_longer_sum() -> None:
     for operator in "+-":
         out = one(f"SELECT CURRENT_DATE - CURRENT_DATE {operator} 1", "postgres", "tsql")
         assert out == f"SELECT DATEDIFF(DAY, CAST(GETDATE() AS DATE), CAST(GETDATE() AS DATE)) {operator} 1"
-
-
-def test_hours_are_added_to_a_tsql_datetime() -> None:
-    out = one("SELECT DATEADD(HOUR, 1, CURRENT_DATE)", "snowflake", "tsql")
-    assert out == "SELECT DATEADD(HOUR, 1, CAST(CAST(GETDATE() AS DATE) AS DATETIME2))"
 
 
 @pytest.mark.parametrize(
