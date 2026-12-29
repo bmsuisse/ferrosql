@@ -377,7 +377,6 @@ def test_a_deterministic_function_which_reads_a_table_is_stable():
     [
         ("SELECT f(a).b FROM t", "SELECT (F(a)).b FROM t"),
         ("SELECT s.f(a).b FROM t", "SELECT (s.f(a)).b FROM t"),
-        ("SELECT f(a)[0].b FROM t", "SELECT (F(a))[0].b FROM t"),
         ("SELECT CAST(a AS ARRAY<INT>)[0] FROM t", "SELECT (CAST(a AS INT[]))[1] FROM t"),
         ("SELECT SPLIT(a, ',')[0] FROM t", "SELECT (REGEXP_SPLIT_TO_ARRAY(a, ','))[1] FROM t"),
         ("SELECT SPLIT(a, ',', -1) FROM t", "SELECT REGEXP_SPLIT_TO_ARRAY(a, ',') FROM t"),
@@ -401,6 +400,7 @@ def test_a_field_or_index_of_an_expression_is_parenthesized_for_postgres(sql, ex
         "SELECT COALESCE(xs, ys)[0] FROM t",
         "SELECT CASE WHEN a THEN xs ELSE ys END[0] FROM t",
         "SELECT f(a)[i] FROM t",
+        "SELECT f(a)[0].b FROM t",
         "SELECT (SELECT xs FROM t)[0]",
         "SELECT MAP_VALUES(m) FROM t",
         "SELECT STR_TO_MAP(a) FROM t",
