@@ -625,12 +625,13 @@ fn sentinel() -> Token {
 
 /// Case-insensitive equality, allocating only for non-ASCII text.
 #[inline]
-pub(crate) fn upper_is(text: &str, upper: &str) -> bool {
-    if !text.is_ascii() {
+pub(crate) fn upper_is(text: &crate::tokens::Text, upper: &str) -> bool {
+    let bytes = text.as_bytes();
+    if !bytes.is_ascii() {
         return text.to_uppercase() == upper;
     }
-    let mut pairs = text.bytes().zip(upper.bytes());
-    text.len() == upper.len() && pairs.all(|(c, u)| c.to_ascii_uppercase() == u)
+    let mut pairs = bytes.iter().zip(upper.bytes());
+    bytes.len() == upper.len() && pairs.all(|(c, u)| c.to_ascii_uppercase() == u)
 }
 
 /// Writes the ASCII-uppercased `text` into `buf` when it is ASCII and fits.
