@@ -96,6 +96,61 @@ WRONG_RESULTS = (
 )
 
 
+# Issues #16 to #18, asserted by test_hardening_transpile.py: no gap for what a target cannot write, parentheses
+# and routine clauses PostgreSQL reads, DuckDB's time travel. Built trees by name, statements by (dialect, SQL),
+# scripts by a part of their text.
+CHANGED_TREES = ("bracket_json_chain", "positional_json_bracket", "positional_map_bracket", "(STRUCT(1 AS y)).y")
+CHANGED_SQL = {
+    ("bigquery", "SELECT FILTER(a, x INT -> x > 0)"),
+    ("materialize", "SELECT FILTER(a, x INT -> x > 0)"),
+    ("postgres", "SELECT FILTER(a, x INT -> x > 0)"),
+    ("redshift", "SELECT FILTER(a, x INT -> x > 0)"),
+    ("risingwave", "SELECT FILTER(a, x INT -> x > 0)"),
+    ("duckdb", "SELECT * FROM t FOR SYSTEM_TIME AS OF x"),
+    ("postgres", "CREATE FUNCTION f() NO SQL AS 'x'"),
+    ("postgres", "SELECT EXTRACT(x.y FROM a), EXTRACT(`x y` FROM a)"),
+    ("postgres", "SELECT f(x)./* c */y, a./* d */f()"),
+    ("postgres", "SELECT x::INT./* c */y"),
+    ("redshift", "SELECT a IN UNNEST(x), b NOT IN (SELECT 1)"),
+    ("redshift", "SELECT x NOT IN UNNEST(y"),
+    ("redshift", "SELECT * FROM t LATERAL VIEW EXPLODE(x) y AS z"),
+}
+# (read, write, SQL), without `unsupported` raising
+CHANGED_TRANSPILE = {
+    ('bigquery', 'tsql', "SELECT SPLIT_PART(x, '.', 1.5)"),
+    ('snowflake', 'tsql', "SELECT SPLIT_PART('a.b', '.', -1)"),
+    ('bigquery', 'redshift', 'SELECT EXPLODE(x)'),
+    ('bigquery', 'redshift', 'SELECT * FROM UNNEST(a, b)'),
+    ('bigquery', 'redshift', 'SELECT x IN UNNEST(y)'),
+    ('bigquery', 'redshift', 'SELECT UNNEST(x)'),
+    ('spark', 'redshift', 'SELECT EXPLODE(x)'),
+    ('databricks', 'spark', "SELECT * FROM read_parquet('a', 'b')"),
+    ('duckdb', 'spark', 'SELECT * FROM READ_PARQUET(x, hive_partitioning => 1)'),
+    ('snowflake', 'fabric', 'SELECT TO_TIMESTAMP(x, 3), TO_TIMESTAMP(x, 0), TO_TIMESTAMP(x)'),
+}
+CHANGED_OTHER = (
+    ("clickhouse", 0, None),
+    ("clickhouse", 1, None),
+    ("bigquery", "tsql", "SELECT SPLIT_PART(x, '.', 1.5)", None),
+    ("tsql", "SELECT PARSENAME('a.b', 99999999999999999999)"),
+)
+CHANGED_SCRIPTS = (
+    'H("SELECT FILTER(x, (a, i)',
+    "e.Bracket(this=e.Concat(",
+    "e.ArrayFilter(this=col(",
+)
+
+
+def changed(case):
+    if isinstance(case, str):
+        return any(part in case for part in CHANGED_SCRIPTS)
+    if len(case) == 4 and case[3] is None and case[:3] in CHANGED_TRANSPILE:
+        return True
+    if case[0] in CHANGED_TREES:
+        return case[1] == "postgres"
+    return case in CHANGED_OTHER or (len(case) == 3 and isinstance(case[2], str) and (case[0], case[2]) in CHANGED_SQL)
+
+
 def fixed(case):
     """Whether a case, `(read, ..., sql)` or `(sql, ...)`, is one a fix changes."""
     return isinstance(case, tuple) and (
@@ -122,7 +177,7 @@ class Differences:
 
     def check(self, case, expected, got):
         # where sqlglot crashes, the port may do anything but crash itself (a Rust panic still fails)
-        if expected == ("error", "other") or (got != expected and fixed(case)):
+        if expected == ("error", "other") or (got != expected and (changed(case) or fixed(case))):
             return
         if isinstance(case, tuple) and len(case) == 3:
             name, write, sql = case

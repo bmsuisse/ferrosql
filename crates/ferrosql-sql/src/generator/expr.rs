@@ -436,7 +436,36 @@ impl Generator {
         {
             return Ok(vec![self.ast.number(&(index + delta).to_string())]);
         }
+        if shifted == items && delta != 0 && self.dialect.data.name == "postgres" {
+            self.warn_unshifted(this, &items)?;
+        }
         Ok(shifted)
+    }
+
+    /// PostgreSQL reads `(f(x))[0]` and answers NULL, so an index left as it was is reported.
+    fn warn_unshifted(
+        &mut self,
+        this: Option<NodeId>,
+        items: &[NodeId],
+    ) -> Result<(), SqlglotError> {
+        let (Some(this), &[item]) = (this, items) else {
+            return Ok(());
+        };
+        let mut base = this;
+        while self.ast.is(base, Kind::Bracket)
+            && let Some(inner) = self.ast.child(base, "this")
+        {
+            base = inner;
+        }
+        let parens = [Kind::Paren, Kind::Subquery];
+        if self.takes_field(base) && !self.ast.is_any(base, &parens) || self.ast.is_string(item) {
+            return Ok(());
+        }
+        let json = [DType::JSON, DType::JSONB, DType::VARIANT];
+        match self.shape_of(this, &mut 256)? {
+            Shape::Typed(data_type) if self.ast.is_type(data_type, &json) => Ok(()),
+            _ => self.unsupported("The index of this expression may be off by one"),
+        }
     }
 
     /// The index to shift of `this[item]` where `apply_index_offset` sees no list: its type is
@@ -567,6 +596,8 @@ impl Generator {
             }
             (Kind::Map | Kind::VarMap | Kind::ToMap | Kind::StarMap, _) => Shape::Keyed,
             (Kind::Struct, _) => Shape::Struct(node),
+            (Kind::ArrayAgg | Kind::ArrayUniqueAgg, _) => Shape::List,
+            (Kind::Filter, Some(this)) => self.shape_of(this, budget)?,
             _ => {
                 let copy = self.ast.copy(node);
                 let mut schema = MappingSchema::empty(Dialect::get_or_raise("")?)?;
@@ -596,7 +627,7 @@ impl Generator {
     ) -> Result<Shape, SqlglotError> {
         let is_key = |name: &str| key.is_some_and(|key| name.eq_ignore_ascii_case(key));
         let data_type = match outer {
-            Shape::Untyped => return Ok(Shape::Untyped),
+            Shape::Untyped | Shape::List => return Ok(Shape::Untyped),
             Shape::Typed(data_type) => data_type,
             Shape::Struct(literal) => {
                 let value = self
@@ -2932,10 +2963,15 @@ impl Generator {
     // py: generator.py::Generator.functionspecification_sql
     // py: generator.py::Generator.modelattribute_sql
     pub fn unsupported_empty_sql(&mut self, id: NodeId) -> Sql {
-        self.unsupported(match self.ast.is(id, Kind::ModelAttribute) {
-            true => "The model!attribute syntax is not supported",
-            false => "Unsupported Inline UDFs syntax",
-        })?;
+        if self.ast.is(id, Kind::ModelAttribute) {
+            self.unsupported("The model!attribute syntax is not supported")?;
+            if self.ast[id].parent.is_none() {
+                return Ok(String::new());
+            }
+            let this = self.sql_key(id, "this")?;
+            return Ok(format!("{this}!{}", self.sql_key(id, "expression")?));
+        }
+        self.unsupported("Unsupported Inline UDFs syntax")?;
         Ok(String::new())
     }
 

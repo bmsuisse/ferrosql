@@ -1562,9 +1562,20 @@ impl Generator {
                         Some(child) => Step::Node(child),
                         None => Step::Sql(String::new()),
                     };
-                    stack.push(operand(self.ast.child(node, "expression")));
+                    let right = self.ast.child(node, "expression");
+                    stack.push(operand(right));
                     let op = self.set_operation(node)?;
-                    let comments = self.ast[node].comments.clone();
+                    let mut comments = self.ast[node].comments.clone();
+                    // On one line, a comment after the operator or `DISTINCT` is read as the operator's.
+                    if !self.options.pretty
+                        && ["UNION", "EXCEPT", "INTERSECT", "DISTINCT"]
+                            .iter()
+                            .any(|word| op.ends_with(word))
+                        && let Some(right) = right
+                        && self.ast.is(right, Kind::Select)
+                    {
+                        comments.extend(self.ast.pop_comments(right));
+                    }
                     stack.push(Step::Sql(self.comment_with(op, None, &comments, true)));
                     let Some(mut left) = self.ast.child(node, "this") else {
                         stack.push(Step::Sql(String::new()));

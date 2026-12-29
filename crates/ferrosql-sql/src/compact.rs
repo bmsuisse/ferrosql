@@ -429,16 +429,17 @@ fn pack(start: [u8; 16], len: usize) -> u128 {
     }
 }
 
-/// `sql` as [`Dialect::transpile`] writes it, or `None` to take the normal way: with other options
-/// or dialects than those below, and for whatever this module does not know. The environment
-/// variable `FERROSQL_COMPACT=0` turns it off; a process reads it at its first such call.
+/// The statements of `sql` as [`Dialect::transpile`] writes them, or `None` to take the normal way:
+/// with other options or dialects than those below, and for whatever this module does not know. The
+/// environment variable `FERROSQL_COMPACT=0` turns it off; a process reads it at its first such
+/// call. A statement of a script of queries may be written the normal way here, and log as it does.
 pub fn transpile(
     sql: &str,
     read: &Dialect,
     write: &Dialect,
     parser: &ParserOptions,
     generator: &GeneratorOptions,
-) -> Option<String> {
+) -> Option<Vec<String>> {
     /// Others change whole statements, which asking for one construct at a time does not show.
     const KNOWN: [&str; 2] = ["duckdb", "databricks"];
     static WAYS: [[OnceLock<Option<Compact>>; 2]; 2] =
@@ -455,16 +456,56 @@ pub fn transpile(
     let off = || std::env::var_os("FERROSQL_COMPACT").is_some_and(|value| value == "0");
     // The first call asks the normal way, which needs more than a small thread has
     stacker::maybe_grow(STACK, 2 * STACK, || {
-        way.get_or_init(|| {
+        let way = way.get_or_init(|| {
             if off() {
                 None
             } else {
                 crate::log::quietly(|| Compact::new(read, write))
             }
-        })
-        .as_ref()?
-        .transpile(sql)
+        });
+        let way = way.as_ref()?;
+        let rest = sql.find(';').map_or("", |at| &sql[at + 1..]);
+        if rest.trim_ascii_start().is_empty() {
+            return way.transpile(sql).map(|found| vec![found]);
+        }
+        way.script(&queries(sql)?, read, write)
     })
+}
+
+/// The statements of a script whose statements can each be taken alone: queries, ended by `;`
+/// outside quotes, without comments, escapes or dollar quotes. `None` for any other script.
+fn queries(sql: &str) -> Option<Vec<&str>> {
+    let bytes = sql.as_bytes();
+    let (mut found, mut start, mut quote) = (Vec::new(), 0, None);
+    for (at, &byte) in bytes.iter().enumerate() {
+        match (byte, quote) {
+            (b'\\', _) => return None,
+            (_, Some(end)) => quote = (byte != end).then_some(end),
+            (b'\'' | b'"' | b'`', _) => quote = Some(byte),
+            (b';', _) => {
+                found.push(&sql[start..at]);
+                start = at + 1;
+            }
+            (b'$' | b'#' | b'{', _) => return None,
+            (b'-', _) if bytes.get(at + 1) == Some(&b'-') => return None,
+            (b'/', _) if bytes.get(at + 1) == Some(&b'*') => return None,
+            _ => {}
+        }
+    }
+    let last = &sql[start..];
+    if !last.trim_ascii().is_empty() {
+        found.push(last);
+    }
+    // Nothing else is sure to end at its `;`
+    let query = |statement: &&str| {
+        let statement = statement.trim_ascii_start().as_bytes();
+        let end = statement
+            .iter()
+            .position(|byte| !byte.is_ascii_alphabetic());
+        let word = &statement[..end.unwrap_or(statement.len())];
+        word.eq_ignore_ascii_case(b"SELECT") || word.eq_ignore_ascii_case(b"WITH")
+    };
+    (quote.is_none() && found.iter().all(query)).then_some(found)
 }
 
 /// The compact way from one dialect to another.
@@ -640,6 +681,40 @@ impl Compact {
                 .flat_map(|nulls| ["", " ASC", " DESC"].map(|way| order(&format!("{way}{nulls}"))))
                 .collect(),
         })
+    }
+
+    /// Each of the `queries` the compact way, or the normal one where this module does not know
+    /// it. `None` for the normal way on the whole script, which alone says where an error is.
+    fn script(&self, queries: &[&str], read: &Dialect, write: &Dialect) -> Option<Vec<String>> {
+        let mut logs = Vec::new();
+        // What a failed attempt logs is dropped: the normal way logs it again
+        let found = crate::log::quietly(|| {
+            let found = self.each(queries, read, write);
+            logs = crate::log::take();
+            found
+        })?;
+        for (source, message) in logs {
+            crate::log::log(source, message);
+        }
+        Some(found)
+    }
+
+    fn each(&self, queries: &[&str], read: &Dialect, write: &Dialect) -> Option<Vec<String>> {
+        // All are read before any is written, so warnings come in the order of the normal way
+        let read_one = |sql: &&str| match self.transpile(sql) {
+            Some(short) => Some(Ok(short)),
+            None => read.parse(sql, ParserOptions::default()).ok().map(Err),
+        };
+        let found: Vec<_> = queries.iter().map(read_one).collect::<Option<_>>()?;
+        let written = found.into_iter().map(|query| match query {
+            Ok(short) => Some(short),
+            Err((mut ast, roots)) => {
+                let options = GeneratorOptions::default();
+                let mut sqls = write.generate_all(&mut ast, &roots, &options).ok()?;
+                sqls.pop().filter(|_| sqls.is_empty())
+            }
+        });
+        written.collect()
     }
 
     /// The one statement `sql` in the other dialect, or `None` to take the normal way.
@@ -1451,6 +1526,8 @@ impl Parser<'_> {
                 (count == 3 && self.compact.same[SUBSTRING])
                     || (count == 2 && self.compact.same[SUBSTRING2])
             }
+            // The third argument decides the function: `ROUND_EVEN` in DuckDB
+            "ROUND" if count == 3 => false,
             _ => self.compact.functions[function].arity >> count & 1 == 1,
         };
         let found = self.push(N::Call, distinct.into(), 0, args, NONE);
