@@ -28,6 +28,8 @@ FIXED = {
     # test_silent_changes.py
     "time": ("databricks", ("CAST(b AS TIME WITHOUT TIME ZONE)",)),
     "clauses": ("duckdb", ("WITH (x=1) (a INT)", "PARTITIONED BY (BUCKET(a, 16))")),
+    # test_hardening_web.py
+    "column-unit": ("duckdb", ("SELECT DATE_TRUNC(x, y)",)),
 }
 
 # The executor's `%` takes the dividend's sign, as SQL's does: the rows ferrosql gives instead

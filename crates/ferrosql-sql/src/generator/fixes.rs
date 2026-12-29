@@ -18,6 +18,12 @@ impl Generator {
         {
             return Some(self.zero_based_position_sql(id));
         }
+        if self.ast.is(id, Kind::Values)
+            && self.dialect.data.name == "mysql"
+            && self.ast[id].parent.is_none()
+        {
+            return Some(self.values_statement_sql(id));
+        }
         let percentile = matches!(
             self.ast[id].kind,
             Kind::WithinGroup | Kind::PercentileCont | Kind::PercentileDisc
@@ -111,6 +117,21 @@ impl Generator {
         }
         let index = self.ast.copy(index);
         Ok(vec![self.cast_node(index, DType::BIGINT, false)?])
+    }
+
+    /// A MySQL `VALUES` statement needs `ROW(..)`; after `INSERT` it does not.
+    fn values_statement_sql(&mut self, id: NodeId) -> Sql {
+        let mut rows = Vec::new();
+        for row in self.nodes(id, "expressions") {
+            rows.push(format!("ROW{}", self.sql(row)?));
+        }
+        let values = format!("VALUES {}", rows.join(", "));
+        let values = self.query_modifiers(id, vec![values])?;
+        let alias = self.sql_key(id, "alias")?;
+        Ok(match alias.is_empty() {
+            true => values,
+            false => format!("{values} AS {alias}"),
+        })
     }
 
     /// Where DuckDB keeps a clause that is dropped when it comes from another dialect.

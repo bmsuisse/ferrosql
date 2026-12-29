@@ -157,3 +157,36 @@ must not lose one.
   `END` is an error. `ALTER TABLE t DELETE x`, which is not T-SQL, gives an `ALTER` command and a `Delete`.
 - T-SQL: `PRIMARY KEY CLUSTERED` and `NONCLUSTERED` need no column list.
 - PostgreSQL: `'a'`, a newline and `'b'` are one string `'ab'` (sqlglot writes `CONCAT`), also for `E'..'`.
+
+## Statements from the engines' documentation and test suites
+
+Found by running DuckDB's documentation and sqllogictest statements before and after duckdb to duckdb.
+
+DuckDB, which sqlglot changes the result of or writes as SQL that DuckDB rejects:
+
+- `date_trunc(part, ts)` with a column as the part reads the column, also for PostgreSQL (sqlglot writes `'PART'`).
+  A bare name of a date part, as `month`, is still the unit. <https://duckdb.org/docs/current/sql/functions/date>
+- `x::BIGINT ARRAY` at the end of the text is a list (sqlglot drops `ARRAY`).
+  <https://duckdb.org/docs/current/sql/data_types/list>
+- `time_bucket(i, t, 'A/B')` keeps the quoted time zone. `decode(blob, 'replace')` keeps its second argument.
+  <https://duckdb.org/docs/current/sql/functions/timestamptz>,
+  <https://duckdb.org/docs/current/sql/functions/blob>
+- `reduce(list, lambda, initial)` keeps the lambda second.
+  <https://duckdb.org/docs/current/sql/functions/lambda>
+
+DuckDB statements which sqlglot rejects or cannot write back:
+
+- `UPDATE .. SET a = DEFAULT`; `MERGE .. UPDATE BY NAME|BY POSITION` and `INSERT BY NAME|DEFAULT VALUES`.
+  <https://duckdb.org/docs/current/sql/statements/merge_into>
+- `ALTER TABLE t RENAME a TO b` without `COLUMN`. <https://duckdb.org/docs/current/sql/statements/alter_table>
+- `WITH RECURSIVE t USING KEY (k, max(v))`. <https://duckdb.org/docs/current/sql/query_syntax/with>
+- `PIVOT .. USING sum(x) * 100`. <https://duckdb.org/docs/current/sql/statements/pivot>
+- `q.array[2]` subscripts the column, not an array constructor.
+
+Other dialects:
+
+- MySQL `VALUES ROW(1, 2), ROW(3, 4)` is two rows of two columns. <https://dev.mysql.com/doc/refman/8.4/en/values.html>
+- MySQL `DATE_ADD('2030-12-31 23:59:59', INTERVAL 1 SECOND)` keeps the time of day in DuckDB, and a
+  MySQL `%` format in `FROM_UNIXTIME(x, format)` is applied. <https://dev.mysql.com/doc/refman/8.4/en/date-and-time-functions.html>
+- PostgreSQL 17 `random(min, max)` keeps both bounds; DuckDB rejects it instead of reading a seed.
+  <https://www.postgresql.org/docs/current/functions-math.html>

@@ -391,7 +391,8 @@ impl Parser {
         // Postgres supports the INT ARRAY[3] syntax as a synonym for INT[3]
         let mut matched_array = self.match_(TokenType::ARRAY);
 
-        while self.has_curr() {
+        // `matched_array` alone: `x::INT ARRAY` may end the input.
+        while matched_array || self.has_curr() {
             let datatype_token = self.prev_type();
             let matched_l_bracket = self.match_(TokenType::L_BRACKET);
 
