@@ -17,8 +17,9 @@ fn _check_paths(
     paths: Vec<PathBuf>,
     dialect: &str,
     schema: Option<PathBuf>,
+    names: bool,
 ) -> PyResult<Vec<String>> {
-    py.detach(|| ferrosql_lineage::check::check_paths(&paths, dialect, schema.as_deref()))
+    py.detach(|| ferrosql_lineage::check::check_paths(&paths, dialect, schema.as_deref(), names))
         .map_err(PyRuntimeError::new_err)
 }
 

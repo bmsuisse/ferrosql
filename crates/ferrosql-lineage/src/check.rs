@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use ferrosql::ast::{Ast, Kind, NodeId};
-use ferrosql::check::DiagnosticKind;
+use ferrosql::check::{DiagnosticKind, check};
 use ferrosql::dialects::Dialect;
 use ferrosql::errors::SqlglotError;
 use ferrosql::parser::ParserOptions;
@@ -22,13 +22,15 @@ const MAX_FILE_BYTES: u64 = 10 << 20;
 
 /// The errors of `paths`, files or folders of `.sql` files, as `file:line:col: message`.
 ///
-/// Tables and their columns are those of the folder `schema`. Without one, a folder is checked
+/// What ferrosql cannot read is reported, and with `names` unknown tables and columns, which may
+/// be wrong about rare statements. Tables and their columns are those of the folder `schema`. Without one, a folder is checked
 /// against itself and a file against the current folder. A name is only reported where it is
 /// certain, so in doubt nothing is.
 pub fn check_paths(
     paths: &[PathBuf],
     dialect_name: &str,
     schema: Option<&Path>,
+    names: bool,
 ) -> Result<Vec<String>, String> {
     let dialect = Dialect::get_or_raise(dialect_name).map_err(|e| e.to_string())?;
     let mut graphs: HashMap<&Path, LineageGraph> = HashMap::new();
@@ -43,7 +45,7 @@ pub fn check_paths(
         if !root.is_dir() {
             return Err(format!("not a folder: {}", root.display()));
         }
-        if !graphs.contains_key(root) {
+        if names && !graphs.contains_key(root) {
             let (graph, _) = analyze::analyze_capped(root, dialect_name, MAX_FILE_BYTES)?;
             graphs.insert(root, graph);
         }
@@ -67,7 +69,7 @@ pub fn check_paths(
             let sql = text.strip_prefix('\u{feff}').unwrap_or(&text);
             // the findings come in the order of the file, so lines are counted once
             let (mut seen, mut line, mut column) = (0, 1, 1);
-            for (at, message) in check_script(&graphs[root], sql, &dialect) {
+            for (at, message) in check_script(graphs.get(root), sql, &dialect) {
                 let since = sql.get(seen..at).unwrap_or_default();
                 line += since.matches('\n').count();
                 column = match since.rsplit_once('\n') {
@@ -85,8 +87,13 @@ pub fn check_paths(
     Ok(found)
 }
 
-/// The byte offset and message of each error in the statements of `sql`.
-fn check_script(graph: &LineageGraph, sql: &str, dialect: &Dialect) -> Vec<(usize, String)> {
+/// The byte offset and message of each error in the statements of `sql`. Without a `graph`, names
+/// are not looked up.
+fn check_script(
+    graph: Option<&LineageGraph>,
+    sql: &str,
+    dialect: &Dialect,
+) -> Vec<(usize, String)> {
     let batched = ["tsql", "fabric"].contains(&dialect.data.name) && sql.lines().any(is_go);
     let sql = match batched {
         true => Cow::Owned(without_go(sql)),
@@ -99,7 +106,11 @@ fn check_script(graph: &LineageGraph, sql: &str, dialect: &Dialect) -> Vec<(usiz
     script.names &= !batched && !has_code_cell(&sql);
     let mut errors = Vec::new();
     for (offset, piece, proven) in &script.pieces {
-        for finding in graph.check_sql_in(piece, dialect, &script.local) {
+        let findings = match graph {
+            Some(graph) => graph.check_sql_in(piece, dialect, &script.local),
+            None => check(piece, dialect, &[], |_, _, _| None),
+        };
+        for finding in findings {
             if finding.kind == DiagnosticKind::SyntaxError {
                 let message = format!("ferrosql cannot read this: {}", finding.message);
                 errors.push((offset + finding.span.start, message));
@@ -108,7 +119,8 @@ fn check_script(graph: &LineageGraph, sql: &str, dialect: &Dialect) -> Vec<(usiz
             let written = piece.get(finding.span.clone()).unwrap_or_default();
             let name = written.trim_matches(['`', '"', '[', ']']).to_lowercase();
             // `__` marks the columns a framework adds to the tables it loads
-            if finding.is_error()
+            if graph.is_some()
+                && finding.is_error()
                 && script.names
                 && *proven
                 && !name.starts_with("__")
@@ -234,12 +246,7 @@ impl Script {
                         }
                     }
                 }
-                None => {
-                    script.names = false;
-                    for name in writes::names_after_table(&piece) {
-                        found.entry(name).or_default().merge(Shape::unknown());
-                    }
-                }
+                None => script.names = false,
             }
             script.pieces.push((offset, piece, proven));
         }

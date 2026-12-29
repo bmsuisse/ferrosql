@@ -11,15 +11,24 @@ every finding, each with a kind, the bytes of the SQL it is about, a message and
 
 ```sh
 ferrosql check models/ --dialect databricks
-ferrosql check --schema models/ --dialect databricks changed.sql
+ferrosql check models/ --dialect databricks --names
+ferrosql check --names --schema models/ --dialect databricks changed.sql
 ```
 
-Every statement of the files, or of the `.sql` files of the folders, is checked, and each error is
+Every statement of the files, or of the `.sql` files of the folders, is checked, and each finding is
 printed as `file:line:col: message`. The exit code is 1 if there is one, and 2 if a path or the
-dialect cannot be read. Hints and what was left `unchecked` are not printed.
+dialect cannot be read.
 
-A finding about a name is printed only where it is certain; in doubt there is none. With no
-`--dialect`, the command says so when it found something.
+By default only what ferrosql cannot read is reported. With `--names`, unknown tables and columns are
+reported too. Hints and what was left `unchecked` are not printed.
+
+**`--names` may report a valid name in rare statements**, so do not let a blocking hook depend on it.
+The [pre-commit hook](format.md#pre-commit) does not pass it.
+
+## Names
+
+A finding about a name is meant to be printed only where it is certain; in doubt there is none. With
+no `--dialect`, the command says so when it found something.
 
 Names are looked up in three kinds of statement only: a query, `INSERT` with a query and without
 `ON CONFLICT` or `RETURNING`, and `CREATE TABLE` or `CREATE VIEW` with a query, each reading at
@@ -88,7 +97,8 @@ and temporary views and other tables made earlier in a session belong in the sch
 reported in a query with pipe syntax, `MATCH_RECOGNIZE`, a recursive `SEARCH` or `CYCLE` clause,
 `VALUES` without column names, a function or macro body, `CONNECT BY`, `FOR UPDATE OF`, a CTE which
 is no query (a writing CTE, `PIVOT`) or, in BigQuery, `UNNEST`. `seq.NEXTVAL` and names starting with
-`$` are not looked up.
+`$` are not looked up, nor are `window` and `session_window`. No name is reported in a query with a
+parenthesized source which is no query, such as `(PIVOT ..)` or `(DESCRIBE t)`.
 
 Only one statement is checked: a query, or the query of `CREATE ... AS` or `INSERT`. The target of an
 `INSERT` is not looked up.

@@ -23,11 +23,13 @@ def main():
     parser = argparse.ArgumentParser(prog="ferrosql")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("lineage", help="serve the lineage web UI for a folder of SQL files")
-    checker = commands.add_parser("check", help="report syntax errors and unknown tables and columns")
+    checker = commands.add_parser("check", help="report what cannot be read, with --names unknown names")
     checker.add_argument("paths", nargs="+", type=pathlib.Path, help="SQL files or folders")
     checker.add_argument("--dialect", default="", help="such as databricks or duckdb")
-    checker.add_argument("--schema", type=pathlib.Path, help="folder whose SQL defines the tables")
+    checker.add_argument("--names", action="store_true", help="also report unknown tables and columns")
+    checker.add_argument("--schema", type=pathlib.Path, help="folder whose SQL defines the tables, for --names")
     checker.epilog = (
+        "--names may report a valid name in rare statements, so it is not for a hook which blocks. "
         "A folder of CREATE TABLE statements alone checks table names and the columns they list. "
         "Where the columns of a table are not certain, they are not checked."
     )
@@ -41,6 +43,8 @@ def main():
     command.add_argument("--comma", choices=["trailing", "leading"], default="trailing")
     options = vars(parser.parse_args())
     if options.pop("command") == "check":
+        if options["schema"] and not options["names"]:
+            checker.error("--schema needs --names")
         try:
             found = ferrosql._check_paths(**options)
         except RuntimeError as error:

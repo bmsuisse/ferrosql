@@ -116,7 +116,7 @@ def test_check(tmp_path):
         f"{script}:3:8: unknown column 'prise'\n"
         f"{script}:6:15: unknown table 'nope'\n"
     )
-    status, out, err = cli("check", models)
+    status, out, err = cli("check", "--names", models)
     assert status == 1 and err.startswith("hint: no --dialect")
     # one line each, though the tokenizer quotes SQL which has a line break
     assert len(out.splitlines()) == 3 and out.startswith(findings)
@@ -127,12 +127,12 @@ def test_check(tmp_path):
     query = tmp_path / "query.sql"
     query.write_text("SELECT prise FROM items\n")
     finding = (1, "query.sql:1:8: unknown column 'prise'\n")
-    assert cli("check", "query.sql", cwd=tmp_path)[:2] == finding
-    assert cli("check", query, "--schema", models)[0] == 1
+    assert cli("check", "--names", "query.sql", cwd=tmp_path)[:2] == finding
+    assert cli("check", "--names", query, "--schema", models)[0] == 1
     query.write_text("SELECT price FROM items\n")
-    assert cli("check", query, "--schema", models) == (0, "", "")
-    assert cli("check", query, "--schema", models, "--dialect", "duckdb") == (0, "", "")
+    assert cli("check", "--names", query, "--schema", models) == (0, "", "")
+    assert cli("check", "--names", query, "--schema", models, "--dialect", "duckdb") == (0, "", "")
 
     for arguments in (["nope.sql"], [query, "--schema", "nothing"], [query, "--dialect", "nope"]):
-        status, out, err = cli("check", *arguments, cwd=tmp_path)
+        status, out, err = cli("check", "--names", *arguments, cwd=tmp_path)
         assert (status, out) == (2, "") and "error: " in err, arguments

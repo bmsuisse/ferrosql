@@ -7,9 +7,7 @@
 
 - id: ferrosql-check
   name: ferrosql check
-  description: Report syntax errors and unknown tables and columns
+  description: Report SQL which ferrosql cannot read
   entry: ferrosql check
   language: python
   types: [sql]
-  # each run reads the whole repository for its tables
-  require_serial: true

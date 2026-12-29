@@ -75,10 +75,12 @@ print(execute("SELECT SUM(n) AS s FROM t", tables={"t": [{"n": 1}, {"n": 2}]}).r
 ferrosql format models/*.sql                  # in place; --check writes nothing
 ferrosql format - < query.sql                 # stdin to stdout, for editors
 ferrosql check models/ --dialect databricks   # file:line:col: message, exit code 1
+ferrosql check models/ --names                # unknown tables and columns too
 ```
 
-`check` reports what it cannot read, and unknown tables and columns where it is certain, against what a folder's
-own SQL defines and reads ([details](https://bmsuisse.github.io/ferrosql/check.html)). Both are
+`check` reports what it cannot read. With `--names` it also reports unknown tables and columns, against
+what a folder's own SQL defines and reads ([details](https://bmsuisse.github.io/ferrosql/check.html));
+that may be wrong about rare statements, so it is not for a blocking hook. Both are
 [pre-commit hooks](https://bmsuisse.github.io/ferrosql/format.html#pre-commit).
 
 ## Performance

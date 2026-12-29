@@ -24,7 +24,7 @@ def check(folder, files, dialect="databricks", schema=None):
         path = folder / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(sql)
-    found = ferrosql._check_paths([folder], dialect, schema)
+    found = ferrosql._check_paths([folder], dialect, schema, names=True)
     return [re.split(r":\d+:\d+: ", line, maxsplit=1)[1].lower() for line in found]
 
 
@@ -236,9 +236,61 @@ def test_a_large_file_is_skipped(tmp_path):
     (tmp_path / "big.sql").write_text("SELECT zz FROM t;\n" * 600_000)
     (tmp_path / "q.sql").write_text("SELECT zz FROM t")
     (tmp_path / "ddl.sql").write_text("CREATE TABLE t (a INT)")
-    status, out, err = cli(".", "--dialect", "duckdb", cwd=tmp_path)
+    status, out, err = cli(".", "--names", "--dialect", "duckdb", cwd=tmp_path)
     assert (status, out.count("\n")) == (1, 1) and out.startswith("./q.sql:1:8: ")
     assert "over 10 MiB" in err and "big.sql" in err
+
+
+def test_names_need_the_option(tmp_path):
+    (tmp_path / "ddl").mkdir()
+    (tmp_path / "ddl" / "t.sql").write_text("CREATE TABLE t (a INT)")
+    (tmp_path / "q.sql").write_text("SELECT zz FROM t;\nSELECT (((")
+    (tmp_path / "ok.sql").write_text("SELECT zz FROM nope")
+    status, out, _ = cli("q.sql", "ok.sql", cwd=tmp_path)
+    assert (status, out.count("\n")) == (1, 1) and out.startswith("q.sql:2:")
+    assert "ferrosql cannot read this: " in out
+    assert cli("ok.sql", cwd=tmp_path)[0] == 0
+    assert "unknown table 'nope'" in cli("ok.sql", "--names", "--schema", "ddl", cwd=tmp_path)[1]
+    status, out, err = cli("ok.sql", "--schema", ".", cwd=tmp_path)
+    assert (status, out) == (2, "") and "--names" in err
+
+
+@pytest.mark.parametrize(
+    ("dialect", "sql"),
+    [
+        ("databricks", "SELECT session_window.start FROM s GROUP BY session_window(ts, '5 minutes')"),
+        ("databricks", "SELECT window FROM (SELECT window FROM s GROUP BY id, window(ts, '1 hour'))"),
+        ("duckdb", "SELECT column_name FROM (DESCRIBE t)"),
+        ("duckdb", "SELECT column_name FROM (SUMMARIZE t)"),
+        ("duckdb", "SELECT name FROM (UNPIVOT t ON y, v)"),
+        ("duckdb", "SELECT name FROM (SHOW TABLES)"),
+        ("duckdb", "SELECT q.y FROM (PIVOT t ON v USING sum(v)) q"),
+        ("duckdb", "WITH c AS (SELECT * FROM (DESCRIBE t)) SELECT column_name FROM c"),
+        ("duckdb", "SELECT id FROM a ANTI JOIN b USING (id), b"),
+        ("duckdb", "SELECT id FROM b, a SEMI JOIN b USING (id)"),
+    ],
+)
+def test_third_review(tmp_path, dialect, sql):
+    tables = {"s": ["id", "ts"], "t": ["y", "v"], "a": ["id", "x"], "b": ["id", "z"]}
+    assert [d.message for d in ferrosql.check(sql, tables, dialect=dialect) if d.is_error] == []
+    ddl = "".join(f"CREATE TABLE {t} ({', '.join(f'{c} INT' for c in columns)});\n" for t, columns in tables.items())
+    assert check(tmp_path, {"ddl.sql": ddl, "q.sql": sql}, dialect) == []
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT name FROM msdb.dbo.sysjobs",
+        "SELECT name FROM master.dbo.sysdatabases",
+        "SELECT name FROM master..spt_values",
+        # moved by another file
+        "SELECT id FROM b.orders",
+    ],
+)
+def test_tsql_names_from_elsewhere(tmp_path, sql):
+    ddl = {"a.sql": "CREATE TABLE a.orders (id INT)", "b.sql": "CREATE TABLE b.orders (z INT)"}
+    check(tmp_path / "ddl", ddl | {"move.sql": "ALTER SCHEMA b TRANSFER a.orders"}, "tsql")
+    assert check(tmp_path / "q", {"q.sql": sql}, "tsql", tmp_path / "ddl") == []
 
 
 def test_cli_says_that_a_dialect_can_be_given(tmp_path):

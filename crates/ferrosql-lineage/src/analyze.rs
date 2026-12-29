@@ -424,7 +424,7 @@ impl LineageGraph {
         })
     }
 
-    pub fn check_sql(&self, sql: &str, dialect: &Dialect, _dialect_key: &str) -> Vec<Diagnostic> {
+    pub fn check_sql(&self, sql: &str, dialect: &Dialect) -> Vec<Diagnostic> {
         self.check_sql_in(sql, dialect, &Known::default())
     }
 
@@ -1883,7 +1883,7 @@ fn proves_columns(body: &ParsedBody, id: &str) -> bool {
 }
 
 /// Every table a statement of the file creates.
-pub(crate) fn created_names(ast: &Ast, statements: &[Option<NodeId>]) -> Vec<String> {
+fn created_names(ast: &Ast, statements: &[Option<NodeId>]) -> Vec<String> {
     let mut names = Vec::new();
     for &stmt in statements.iter().flatten() {
         names.extend(create_target_of(ast, stmt));
