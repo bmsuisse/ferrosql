@@ -272,25 +272,24 @@ impl Parser {
                 break;
             }
         }
-        rest.next()
-            .is_some_and(|t| {
-                matches!(
-                    t.token_type,
-                    TokenType::AND
-                        | TokenType::OR
-                        | TokenType::EQ
-                        | TokenType::NEQ
-                        | TokenType::LT
-                        | TokenType::LTE
-                        | TokenType::GT
-                        | TokenType::GTE
-                        | TokenType::IS
-                        | TokenType::IN
-                        | TokenType::LIKE
-                        | TokenType::BETWEEN
-                        | TokenType::NOT
-                )
-            })
+        rest.next().is_some_and(|t| {
+            matches!(
+                t.token_type,
+                TokenType::AND
+                    | TokenType::OR
+                    | TokenType::EQ
+                    | TokenType::NEQ
+                    | TokenType::LT
+                    | TokenType::LTE
+                    | TokenType::GT
+                    | TokenType::GTE
+                    | TokenType::IS
+                    | TokenType::IN
+                    | TokenType::LIKE
+                    | TokenType::BETWEEN
+                    | TokenType::NOT
+            )
+        })
     }
 
     /// The next expression as it is written.

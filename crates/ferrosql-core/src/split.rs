@@ -11,8 +11,8 @@ use crate::ast::{Ast, Kind, NodeId};
 use crate::batch::{Outcome, parallel};
 use crate::dialects::{Dialect, ParserClass};
 use crate::errors::{ErrorLevel, SqlglotError};
-use crate::parsers::tsql::opens_module;
 use crate::parser::{Parser, ParserOptions};
+use crate::parsers::tsql::opens_module;
 use crate::tokenizer_core::TokenizerCore;
 use crate::tokens::{Token, TokenType};
 
@@ -379,18 +379,6 @@ fn parse(
     later: bool,
     probe: bool,
 ) -> (Trees, bool) {
-    if dialect.is_tsql() {
-        let mut strict = *options;
-        strict.error_level = ErrorLevel::Raise;
-        let trees = Parser::new(dialect.clone(), strict)
-            .and_then(|parser| parser.parse(tokens.clone(), sql));
-        // A block, an `IF` or a module's body cut at a `;` is read with the rest of the script
-        if probe && (trees.is_err() || opens_module(&tokens)) {
-            return (trees, true);
-        }
-        let trees = trees.or_else(|_| dialect.parse_tokens(sql, *options, tokens));
-        return (trees, false);
-    }
     let made = |token_type, text: &str| Token {
         token_type,
         text: text.into(),
@@ -400,15 +388,44 @@ fn parse(
         end: 0,
         comments: Vec::new(),
     };
-    let begins = tokens.iter().any(|t| t.token_type == TokenType::BEGIN);
     // A statement before it, as in the script: a bare `END` reads differently after one
+    let before = || {
+        [
+            made(TokenType::NUMBER, "0"),
+            made(TokenType::SEMICOLON, ";"),
+        ]
+    };
+    if dialect.is_tsql() {
+        // T-SQL reads nothing else differently, and no statement is added where none is needed
+        let after = later
+            && tokens
+                .first()
+                .is_some_and(|t| t.token_type == TokenType::END);
+        if after {
+            tokens.splice(0..0, before());
+        }
+        let mut strict = *options;
+        strict.error_level = ErrorLevel::Raise;
+        let mut trees = Parser::new(dialect.clone(), strict)
+            .and_then(|parser| parser.parse(tokens.clone(), sql));
+        // A block, an `IF` or a module's body cut at a `;` is read with the rest of the script
+        let begins = tokens
+            .iter()
+            .rfind(|token| token.token_type != TokenType::SEMICOLON)
+            .is_some_and(|token| token.token_type == TokenType::BEGIN);
+        if probe && (trees.is_err() || begins || opens_module(&tokens)) {
+            return (trees, true);
+        }
+        trees = trees.or_else(|_| dialect.parse_tokens(sql, *options, tokens));
+        if after && let Ok((_, statements)) = &mut trees {
+            statements.drain(..statements.len().min(1));
+        }
+        return (trees, false);
+    }
+    let begins = tokens.iter().any(|t| t.token_type == TokenType::BEGIN);
     let add = |tokens: &mut Vec<Token>| {
         if later {
-            let before = [
-                made(TokenType::NUMBER, "0"),
-                made(TokenType::SEMICOLON, ";"),
-            ];
-            tokens.splice(0..0, before);
+            tokens.splice(0..0, before());
         }
         if probe {
             if tokens

@@ -752,6 +752,26 @@ def test_execute_is_a_procedure_body(call):
     assert written(sql) == [sql]
 
 
+def test_statements_reads_on_after_a_bare_begin():
+    sql = "BEGIN;\nDELETE FROM t;"
+    with pytest.raises(ParseError):
+        trees(sql)
+    assert any(piece.error for piece in ferrosql.iter_statements(sql, "tsql"))
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT begin",
+        "SELECT TOP 2 x FROM t ORDER BY x OFFSET 0 ROWS FETCH FIRST 1 ROWS ONLY",
+        "SELECT x FROM t ORDER BY x OFFSET 0 ROWS FETCH FIRST 1 ROWS ONLY FETCH FIRST 2 ROWS ONLY",
+    ],
+)
+def test_no_statement_of_a_word_which_starts_none(sql):
+    with pytest.raises(ParseError):
+        trees(sql)
+
+
 def test_default_values_is_kept_elsewhere():
     assert ferrosql.transpile("INSERT INTO t DEFAULT VALUES", "tsql", "postgres") == ["INSERT INTO t DEFAULT VALUES"]
 

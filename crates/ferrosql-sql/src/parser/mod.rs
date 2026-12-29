@@ -1403,7 +1403,10 @@ impl Parser {
             {
                 self.raise_error("Invalid expression / Unexpected token")?;
                 self.check_errors()?;
-                return Ok(());
+                // A script which does not move on would not end
+                if self.script {
+                    return Ok(());
+                }
             }
             self.check_errors()?;
         }

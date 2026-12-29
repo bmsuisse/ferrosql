@@ -65,8 +65,10 @@ impl Generator {
             let options = self.sql_key(limit, "limit_options")?;
             return Ok((format!(" TOP ({number}){options}"), String::new()));
         }
-        if !matches!(name, "" | "mysql" | "doris" | "starrocks" | "singlestore" | "sqlite")
-            || self.ast.child(limit, "limit_options").is_some()
+        if !matches!(
+            name,
+            "" | "mysql" | "doris" | "starrocks" | "singlestore" | "sqlite"
+        ) || self.ast.child(limit, "limit_options").is_some()
             || self.ast.is(id, Kind::Insert)
         {
             self.unsupported("A row limit of DELETE, UPDATE or INSERT is not supported")?;
