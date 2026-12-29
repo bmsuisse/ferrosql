@@ -148,6 +148,8 @@ them unless said otherwise. No `FIXES` entry:
   subquery or CTE.
 - DuckDB: `1.5 / -0.2` is not folded. `/` of two decimals is a `DOUBLE`, the folded literal a `DECIMAL`, which
   rounds differently.
+- [#9712](https://github.com/tobymao/sqlglot/issues/9712): `pushdown_predicates` leaves a predicate where it is if a
+  subquery in it would capture a name in the source it moves into.
 
 A literal index between 0-based and 1-based dialects (`x[1]` of DuckDB, Postgres or Presto to Spark or Databricks,
 and `x[0]` of Spark or Databricks back), where sqlglot shifts only what it sees to be a list:

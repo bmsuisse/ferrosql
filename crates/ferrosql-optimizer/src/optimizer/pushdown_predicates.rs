@@ -360,6 +360,7 @@ fn nodes_for_predicate(
             && !ast.get(select, "offset").truthy()
             && !ast.get(select, "qualify").truthy()
             && !distinct_on
+            && !captures(ast, select, predicate, table)?
             && projections_allow_pushdown(ast, select, &columns)?
         {
             match found.iter_mut().find(|(name, _)| name == table) {
@@ -369,6 +370,28 @@ fn nodes_for_predicate(
         }
     }
     Ok(found)
+}
+
+/// Whether a subquery of `predicate` would capture a name once `predicate` moves into `select`:
+/// it declares `table` or a table `select` reads, or it has an unqualified column (sqlglot #9712).
+fn captures(ast: &mut Ast, select: NodeId, predicate: NodeId, table: &str) -> Res<bool> {
+    if ast.find(predicate, &[Kind::Query], true).is_none() {
+        return Ok(false);
+    }
+    let mut read: Vec<String> = vec![table.to_owned()];
+    for projection in ast.selects(select).map_err(expr_error)? {
+        let columns = ast.find_all(projection, &[Kind::Column], true);
+        read.extend(columns.map(|column| ast.text(column, "table").to_owned()));
+    }
+    let shadows = ast.walk(predicate, true).any(|node| {
+        (ast.is(node, Kind::Table) || ast.is(node, Kind::TableAlias))
+            && read.iter().any(|name| name == ast.alias_or_name(node))
+    });
+    let unqualified = ast.find_all(predicate, &[Kind::Query], true).any(|query| {
+        ast.find_all(query, &[Kind::Column], true)
+            .any(|column| ast.text(column, "table").is_empty())
+    });
+    Ok(shadows || unqualified)
 }
 
 // py: optimizer/pushdown_predicates.py::_projections_allow_pushdown

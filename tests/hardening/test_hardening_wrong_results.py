@@ -201,3 +201,30 @@ def test_index_round_trip(sql):
 def test_bigquery_index_is_not_guessed():
     # sqlglot's test_duckdb.py::test_array_index pins it
     assert transpiled("SELECT x[1] FROM t", "bigquery", "duckdb") == "SELECT x[1] FROM t"
+
+
+
+JOINED = {"a": {"id": "INT"}, "b": {"k": "VARCHAR", "n": "INT"}, "c": {"id": "INT"}}
+
+
+@pytest.fixture(scope="module")
+def joined():
+    con = duckdb.connect()
+    con.execute("CREATE TABLE a (id INT); CREATE TABLE b (k VARCHAR, n INT); CREATE TABLE c (id INT)")
+    con.execute("INSERT INTO a VALUES (1), (2); INSERT INTO c VALUES (2), (20)")
+    con.execute("INSERT INTO b VALUES ('1', 2), ('01', 3)")
+    return con
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        # a subquery declaring the name again must not capture the pushed predicate (sqlglot #9712)
+        "SELECT y.id FROM (SELECT a.id + 1 AS id FROM a) AS y WHERE EXISTS (SELECT 1 FROM c AS y WHERE y.id = 2)",
+        "SELECT y.id FROM (SELECT a.id AS id FROM a) AS y WHERE EXISTS (WITH y AS (SELECT 1 AS id) SELECT 1 FROM y WHERE y.id = 1)",
+        "WITH q AS (SELECT a.id AS id FROM a) SELECT q.id FROM q WHERE EXISTS (SELECT 1 FROM a AS q WHERE q.id > 1)",
+    ],
+)
+def test_optimized_joins_and_predicates(joined, sql):
+    out = optimized(sql, JOINED)
+    assert sorted(joined.execute(out).fetchall(), key=repr) == sorted(joined.execute(sql).fetchall(), key=repr), out
