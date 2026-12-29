@@ -133,7 +133,8 @@ them unless said otherwise. No `FIXES` entry:
 - A constant moves across a comparison only for exact types: `f + 0.2 = 0.3` is not `f = 0.1`. With an integer or
   decimal type any constant moves; with an unknown type only integer constants do (sqlglot's tests pin `x + 1 = 3`),
   so an untyped float column can still be rounded differently. A float never moves, also in `WHERE`
-  (`pushdown_predicates` moves nothing: it runs before types are known). `dc / 3` of a decimal is a `DOUBLE`, so
+  (`pushdown_predicates` moves nothing: it runs before types are known). A literal with an exponent (`1e-2`) is a
+  float there as well. `dc / 3` of a decimal is a `DOUBLE`, so
   no decimal is trusted in a statement that divides.
 - Constants of a chain are not regrouped over a float (`d + 0.1 + 0.2`), or over an unknown type when one is not
   an integer. sqlglot types `DOUBLE * DECIMAL` as `DECIMAL`, engines as `DOUBLE`: a decimal in a statement with a

@@ -499,3 +499,16 @@ def test_swapped_sqlite_comparisons_stay_grouped() -> None:
     out = optimize(sql, schema={"t": {"a": "INT", "b": "INT", "c": "INT"}}, dialect="sqlite").sql("sqlite")
 
     assert db.execute(out).fetchall() == db.execute(sql).fetchall()
+
+
+@pytest.mark.parametrize(
+    "condition",
+    ["t.d * (5 * 1e-2) >= 0.4505", "t.i * (4 * 1e-1) > 0", "t.d * (5 * (1e-2 * 1)) >= 0.4505"],
+)
+def test_a_float_literal_keeps_its_group_where_nothing_is_typed(condition: str) -> None:
+    db = duckdb.connect()
+    db.execute("CREATE TABLE t(id INT, d DOUBLE, i INT); INSERT INTO t VALUES (1, 9.01, 2000000000)")
+    sql = f"SELECT t.id FROM t WHERE {condition}"
+    out = optimize(sql, schema={"t": {"id": "INT", "d": "DOUBLE", "i": "INT"}}, dialect="duckdb").sql("duckdb")
+
+    assert db.execute(out).fetchall() == db.execute(sql).fetchall()

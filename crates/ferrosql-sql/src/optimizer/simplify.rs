@@ -405,12 +405,21 @@ fn statement(ast: &Ast, id: NodeId) -> NodeId {
 /// anywhere in the statement (a CTE can hide it) a decimal is one.
 fn is_float(ast: &Ast, id: NodeId) -> bool {
     let float = |node| ast.is_type(node, &FLOAT_TYPES);
+    // Engines read `1E-7` as a float, also where nothing is typed yet (`WHERE`)
+    let literal = |node| {
+        ast.is(node, Kind::Literal) && ast.is_number(node) && ast.name(node).contains(['e', 'E'])
+    };
     // Where a float comes from: sqlglot types `0.3` as `DOUBLE` too, engines read a decimal
-    let source = |node| match ast.is(node, Kind::Literal) {
-        true => ast.is_number(node) && ast.name(node).contains(['e', 'E']),
-        false => float(node) && !ast.is_any(node, &[Kind::Binary, Kind::Unary, Kind::Paren]),
+    let source = |node| {
+        literal(node)
+            || float(node)
+                && !ast.is_any(
+                    node,
+                    &[Kind::Literal, Kind::Binary, Kind::Unary, Kind::Paren],
+                )
     };
     float(id)
+        || ast.walk(id, true).any(literal)
         || ast.is_type(id, &EXACT_DECIMAL_TYPES) && ast.walk(statement(ast, id), true).any(source)
 }
 
