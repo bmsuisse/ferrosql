@@ -319,3 +319,5 @@ reads differently. No `FIXES` entry.
 - Databricks generators read in `FROM` or `LATERAL` name their columns for DuckDB: `explode(a) AS t` is
   `UNNEST(a) AS t(col)` (a map: `key`, `value`); `explode_outer`, `inline` and `inline_outer` are unnested too.
   <https://docs.databricks.com/aws/en/sql/language-manual/functions/explode>
+
+sqlglot's tests pin the `TRUNC(x, 'DAY')` and the copied lambda index, so `tests/conformance/deviations.json` lists both.

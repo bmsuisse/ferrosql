@@ -48,5 +48,20 @@
       "sqlglot": "SELECT DATE_BIN('30 days', timestamp_col, (SELECT MIN(TIMESTAMP) FROM table)) FROM table",
       "ferrosql": "SELECT DATE_BIN('30 days', timestamp_col, (SELECT MIN(TIMESTAMP) FROM \"table\")) FROM \"table\"",
       "tree": "Select(\n  expressions=[\n    DateBin(\n      this=Literal(this='30 days', is_string=True),\n      expression=Column(\n        this=Identifier(this=timestamp_col, quoted=False)),\n      unit=Subquery(\n        this=Select(\n          expressions=[\n            Min(\n              this=Column(\n                this=Identifier(this=TIMESTAMP, quoted=False)))],\n          from_=From(\n            this=Table(\n              this=Identifier(this=table, quoted=False))))))],\n  from_=From(\n    this=Table(\n      this=Identifier(this=table, quoted=False))))"
+  },
+  {
+    "why": "Spark's TRUNC knows no day and is NULL there; a date truncated to a day is the date.",
+    "id": "tests.dialects.test_dialect.TestDialect.test_time:8bdb28d5c197",
+    "file": "tests/dialects/test_dialect.py",
+    "sqlglot": "TRUNC(x, 'DAY')\",\n                \"doris\"",
+    "ferrosql": "CAST(x AS DATE)\",\n                \"doris\"",
+    "tree": "DateTrunc(\n  unit=Literal(this='DAY', is_string=True),\n  this=Column(\n    this=Identifier(this=x, quoted=False)))"
+  },
+  {
+    "why": "Spark counts a lambda's index from 0 and DuckDB from 1, so `i` is `(i - 1)`; sqlglot copies it.",
+    "id": "tests.test_transpile.TestTranspile.test_annotated_array_calls_keep_positions:lambda-index",
+    "file": "tests/test_transpile.py",
+    "sqlglot": "LAMBDA x, i : x + i * 0)[1]",
+    "ferrosql": "LAMBDA x, i : x + (i - 1) * 0)[1]"
   }
 ]
