@@ -11,8 +11,13 @@
     `returning` and `Properties.from_dict(properties_dict=..)`.
   - Added public names of sqlglot: `optimizer.qualify_columns.Resolver`, `dialects.dialect.rename_func`,
     `transforms.preprocess`, the step classes of `planner` with their fields, `helper.first`, `ensure_list`,
-    `ensure_collection`, `subclasses` and `AutoName`, the type aliases of `expressions` and what
-    `lineage` re-exports.
+    `ensure_collection`, `subclasses` and `AutoName`, the type aliases of `expressions`, what
+    `lineage` re-exports and 31 short generator helpers of `dialects.dialect` (`if_sql`, `min_or_least`, ..).
+  - A string as an operand (`EQ(this=a, expression="b")`, `AND`, `UNION`, `LIMIT` and the like) was left out of
+    the SQL. It is now written, and a number there raises `ValueError`, as with sqlglot.
+  - A custom dialect no longer slows the built in ones (`parse`, `.sql()` and `transpile` were 1.2 to 1.5 times
+    slower once one was defined).
+  - A cycle through a tuple now raises `RecursionError` instead of exhausting the memory.
   - Builders keep the node passed to them, as sqlglot does: `from_`, `select`, `join`, `order_by`, `limit`,
     `returning` and the like copy only the query they are called on. A later change of the argument shows. An
     argument which is in a tree already is still copied.

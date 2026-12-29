@@ -1351,6 +1351,7 @@ impl Generator {
 
     // py: generator.py::Generator.limit_sql
     fn limit_sql_base(&mut self, id: NodeId, top: bool) -> Sql {
+        self.text_operands(id, &["expression", "offset"])?;
         let kw = if top { "TOP" } else { "LIMIT" };
         let mut out = String::with_capacity(10);
         if let Some(child) = self.ast.child(id, "this") {
@@ -1424,6 +1425,7 @@ impl Generator {
     // py: generator.py::Generator.offset_sql
     pub fn offset_sql(&mut self, id: NodeId) -> Sql {
         self.reach("offset_sql");
+        self.text_operands(id, &["expression"])?;
         let this = self.sql_key(id, "this")?;
         let value = match self.ast.child(id, "expression") {
             Some(node) => {
@@ -1557,6 +1559,7 @@ impl Generator {
                     sqls.push(format!("{}{sql}", std::mem::take(&mut open_parens)));
                 }
                 Step::Node(node) if self.ast.is(node, Kind::SetOperation) => {
+                    self.text_operands(node, &["this", "expression"])?;
                     // a missing operand is an empty string, joined like any other
                     let operand = |child: Option<NodeId>| match child {
                         Some(child) => Step::Node(child),

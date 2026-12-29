@@ -1,9 +1,11 @@
 """`ferrosql.serde`, `jsonpath`, `diff` and `helper`, over the functions of `ferrosql.expressions`."""
 
 import enum
+import functools
 import inspect
 import logging
 import sys
+import threading
 import typing as t
 import types
 from dataclasses import dataclass
@@ -85,6 +87,212 @@ _REEXPORTS = {
 }
 
 
+# py: dialects/dialect.py::approx_count_distinct_sql
+def approx_count_distinct_sql(self, expression):
+    return self.func("APPROX_COUNT_DISTINCT", expression.this)
+
+
+# py: dialects/dialect.py::if_sql
+def if_sql(name="IF", false_value=None):
+    return lambda self, expression: self.func(
+        name, expression.this, expression.args.get("true"), expression.args.get("false") or false_value
+    )
+
+
+# py: dialects/dialect.py::arg_max_or_min_no_count
+def arg_max_or_min_no_count(name):
+    return lambda self, expression: self.func(name, expression.this, expression.expression)
+
+
+# py: dialects/dialect.py::no_ilike_sql
+def no_ilike_sql(self, expression):
+    this, pattern = exp.Lower(this=expression.this), exp.Lower(this=expression.expression)
+    return self.like_sql(exp.Like(this=this, expression=pattern, negate=expression.args.get("negate")))
+
+
+# py: dialects/dialect.py::no_paren_current_date_sql
+def no_paren_current_date_sql(self, expression):
+    zone = self.sql(expression, "this")
+    return f"CURRENT_DATE AT TIME ZONE {zone}" if zone else "CURRENT_DATE"
+
+
+# py: dialects/dialect.py::no_recursive_cte_sql
+def no_recursive_cte_sql(self, expression):
+    if expression.args.get("recursive"):
+        self.unsupported("Recursive CTEs are unsupported")
+        expression.set("recursive", False)
+    return self.with_sql(expression)
+
+
+# py: dialects/dialect.py::no_tablesample_sql
+def no_tablesample_sql(self, expression):
+    self.unsupported('TABLESAMPLE unsupported')
+    return self.sql(expression.this)
+
+
+# py: dialects/dialect.py::no_pivot_sql
+def no_pivot_sql(self, expression):
+    self.unsupported('PIVOT unsupported')
+    return ""
+
+
+# py: dialects/dialect.py::no_trycast_sql
+def no_trycast_sql(self, expression):
+    self.unsupported('TRY_CAST is unsupported. CAST may not return NULL on conversion failure.')
+    return self.cast_sql(expression)
+
+
+# py: dialects/dialect.py::no_comment_column_constraint_sql
+def no_comment_column_constraint_sql(self, expression):
+    self.unsupported('CommentColumnConstraint unsupported')
+    return ""
+
+
+# py: dialects/dialect.py::no_map_from_entries_sql
+def no_map_from_entries_sql(self, expression):
+    self.unsupported('MAP_FROM_ENTRIES unsupported')
+    return ""
+
+
+# py: dialects/dialect.py::struct_extract_sql
+def struct_extract_sql(self, expression):
+    return f"{self.sql(expression, 'this')}.{self.sql(exp.to_identifier(expression.expression.name))}"
+
+
+# py: dialects/dialect.py::any_value_to_max_sql
+def any_value_to_max_sql(self, expression):
+    return self.func("MAX", expression.this)
+
+
+# py: dialects/dialect.py::left_to_substring_sql
+def left_to_substring_sql(self, expression):
+    return self.sql(exp.Substring(this=expression.this, start=exp.Literal.number(1), length=expression.expression))
+
+
+# py: dialects/dialect.py::right_to_substring_sql
+def right_to_substring_sql(self, expression):
+    start = exp.Length(this=expression.this) - exp.paren(expression.expression - 1)
+    return self.sql(exp.Substring(this=expression.this, start=start))
+
+
+# py: dialects/dialect.py::datestrtodate_sql
+def datestrtodate_sql(self, expression):
+    return self.sql(exp.cast(expression.this, exp.DType.DATE))
+
+
+# py: dialects/dialect.py::min_or_least
+def min_or_least(self, expression):
+    return rename_func("LEAST" if expression.expressions else "MIN")(self, expression)
+
+
+# py: dialects/dialect.py::max_or_greatest
+def max_or_greatest(self, expression):
+    return rename_func("GREATEST" if expression.expressions else "MAX")(self, expression)
+
+
+# py: dialects/dialect.py::concat_ws_to_dpipe_sql
+def concat_ws_to_dpipe_sql(self, expression):
+    delim, *rest = expression.expressions
+    joined = functools.reduce(lambda x, y: exp.DPipe(this=x, expression=exp.DPipe(this=delim, expression=y)), rest)
+    return self.sql(joined)
+
+
+# py: dialects/dialect.py::regexp_replace_sql
+def regexp_replace_sql(self, expression):
+    replacement = expression.args.get("replacement") or exp.Literal.string("")
+    return self.func("REGEXP_REPLACE", expression.this, expression.expression, replacement)
+
+
+# py: dialects/dialect.py::sha256_sql
+def sha256_sql(self, expression):
+    return self.func(f"SHA{expression.text('length') or '256'}", expression.this)
+
+
+# py: dialects/dialect.py::sha2_digest_sql
+def sha2_digest_sql(self, expression):
+    return sha256_sql(self, expression)
+
+
+# py: dialects/dialect.py::timestampdiff_sql
+def timestampdiff_sql(self, expression):
+    return self.func("TIMESTAMPDIFF", expression.unit, expression.expression, expression.this)
+
+
+# py: dialects/dialect.py::length_or_char_length_sql
+def length_or_char_length_sql(self, expression):
+    return self.func("LENGTH" if expression.args.get("binary") else "CHAR_LENGTH", expression.this)
+
+
+# py: dialects/dialect.py::to_number_with_nls_param
+def to_number_with_nls_param(self, expression):
+    return self.func("TO_NUMBER", expression.this, expression.args.get("format"), expression.args.get("nlsparam"))
+
+
+# py: dialects/dialect.py::binary_from_function
+def binary_from_function(expr_type):
+    return lambda args: expr_type(this=exp.seq_get(args, 0), expression=exp.seq_get(args, 1))
+
+
+# py: dialects/dialect.py::build_timestamp_trunc
+def build_timestamp_trunc(args):
+    return exp.TimestampTrunc(this=exp.seq_get(args, 1), unit=exp.seq_get(args, 0), zone=exp.seq_get(args, 2))
+
+
+# py: dialects/dialect.py::build_dayofweek_zero_based
+def build_dayofweek_zero_based(args):
+    return exp.DayOfWeek(this=exp.seq_get(args, 0), zero_based=True)
+
+
+# py: dialects/dialect.py::build_replace_with_optional_replacement
+def build_replace_with_optional_replacement(args):
+    replacement = exp.seq_get(args, 2) or exp.Literal.string("")
+    return exp.Replace(this=exp.seq_get(args, 0), expression=exp.seq_get(args, 1), replacement=replacement)
+
+
+# py: dialects/dialect.py::week_offset_to_dow
+def week_offset_to_dow(offset):
+    return offset % 7 + 1
+
+
+# py: dialects/dialect.py::is_parse_json
+def is_parse_json(expression):
+    return isinstance(expression, exp.ParseJSON) or (isinstance(expression, exp.Cast) and expression.is_type("json"))
+
+
+_DIALECT_HELPERS = (
+    approx_count_distinct_sql,
+    if_sql,
+    arg_max_or_min_no_count,
+    no_ilike_sql,
+    no_paren_current_date_sql,
+    no_recursive_cte_sql,
+    no_tablesample_sql,
+    no_pivot_sql,
+    no_trycast_sql,
+    no_comment_column_constraint_sql,
+    no_map_from_entries_sql,
+    struct_extract_sql,
+    any_value_to_max_sql,
+    left_to_substring_sql,
+    right_to_substring_sql,
+    datestrtodate_sql,
+    min_or_least,
+    max_or_greatest,
+    concat_ws_to_dpipe_sql,
+    regexp_replace_sql,
+    sha256_sql,
+    sha2_digest_sql,
+    timestampdiff_sql,
+    length_or_char_length_sql,
+    to_number_with_nls_param,
+    binary_from_function,
+    build_timestamp_trunc,
+    build_dayofweek_zero_based,
+    build_replace_with_optional_replacement,
+    week_offset_to_dow,
+    is_parse_json,
+)
+
 # py: dialects/dialect.py::UNESCAPED_SEQUENCES
 _UNESCAPED_SEQUENCES = {
     "\\a": "\a",
@@ -106,6 +314,7 @@ def rename_func(name):
 
 # The sqlglot release that is ported, `release` of upstream.json
 _SQLGLOT_VERSION = "30.41.0"
+_INSTALLING = threading.Lock()
 
 
 class _Sqlglot(types.ModuleType):
@@ -139,22 +348,26 @@ def install_as_sqlglot():
     Raises:
         ImportError: sqlglot is imported already, whose classes would not mix with ferrosql's.
     """
-    found = sys.modules.get("sqlglot")
-    if isinstance(found, _Sqlglot):
-        return
-    if found is not None:
-        raise ImportError("sqlglot is imported already: call ferrosql.install_as_sqlglot() before that")
-    root = _Sqlglot("sqlglot")
-    # `find_spec("sqlglot")` refuses a module without one
-    root.__dict__["__spec__"] = ModuleSpec("sqlglot", None, is_package=True)
-    sys.modules["sqlglot"] = root
-    for name, module in list(sys.modules.items()):
-        package, _, path = name.partition(".")
-        if package == "ferrosql" and path and not path.startswith(("_", "ferrosql")):
-            sys.modules[f"sqlglot.{path}"] = module
-    # sqlglot's home of `Resolver`; not a `ferrosql` module, each of which has a type stub
-    resolver = sys.modules["ferrosql.optimizer.qualify_columns"]
-    sys.modules["sqlglot.optimizer.resolver"] = sys.modules["ferrosql.optimizer"].resolver = resolver
+    with _INSTALLING:
+        found = sys.modules.get("sqlglot")
+        if isinstance(found, _Sqlglot):
+            return
+        if found is not None:
+            raise ImportError("sqlglot is imported already: call ferrosql.install_as_sqlglot() before that")
+        root = _Sqlglot("sqlglot")
+        root.__dict__["__spec__"] = ModuleSpec("sqlglot", None, is_package=True)
+        for name, module in list(sys.modules.items()):
+            package, _, path = name.partition(".")
+            if package == "ferrosql" and path and not path.startswith(("_", "ferrosql")):
+                # `find_spec` refuses a module without one
+                if module.__spec__ is None:
+                    module.__spec__ = ModuleSpec(name, None)
+                sys.modules[f"sqlglot.{path}"] = module
+        # sqlglot's home of `Resolver`; not a `ferrosql` module, each of which has a type stub
+        resolver = sys.modules["ferrosql.optimizer.qualify_columns"]
+        sys.modules["sqlglot.optimizer.resolver"] = sys.modules["ferrosql.optimizer"].resolver = resolver
+        # Last: another thread which finds `sqlglot` imports from it at once
+        sys.modules["sqlglot"] = root
 
 
 # Import paths of sqlglot. Called once the whole package exists.
@@ -170,6 +383,7 @@ def _aliases():
     _module(
         "dialects.dialect",
         rename_func,
+        *_DIALECT_HELPERS,
         Dialect=dialects.Dialect,
         Dialects=dialects.Dialects,
         NormalizationStrategy=dialects.NormalizationStrategy,

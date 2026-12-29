@@ -290,8 +290,11 @@ class Expr(Node):
     def set(self, arg_key, value, index=None, overwrite=True):
         if index is None:
             _detach(self, arg_key, value)
-        elif type(self._get(arg_key)) is tuple:
-            raise TypeError("'tuple' object does not support item assignment")
+        elif type(found := self._get(arg_key)) is tuple:
+            # As sqlglot: an index without an entry changes nothing
+            if -len(found) <= index < len(found) and found[index] is not None:
+                raise TypeError("'tuple' object does not support item assignment")
+            return
         self._set(arg_key, value, index, overwrite)
 
     # py: expressions/core.py::Expression._set_parent
@@ -474,15 +477,6 @@ def _default_parser_mappings(cls):
     return {name: cls.from_arg_list for name in cls.sql_names()}
 
 
-# py: expressions/query.py::SetOperation.selects
-def _left_selects(self):
-    # A loop: a long chain of unions is nested in `this`
-    side = self.this.unnest()
-    while isinstance(side, SetOperation):
-        side = side.this.unnest()
-    return side.selects if isinstance(side, Selectable) else []
-
-
 def _finish():
     """Attaches what needs the generated classes to exist."""
     for cls in _CLASSES:
@@ -528,7 +522,7 @@ def _finish():
                 value = _unported(f"{name}.{member}")
             setattr(classes[name], member, value)
     # The list of the query itself, so that assigning into it changes the tree
-    SetOperation.selects = property(_left_selects)
+    SetOperation.selects = property(lambda self: side.selects if isinstance(side := self._leftmost(), Selectable) else [])
     DerivedTable.selects = property(lambda self: self.this.selects if isinstance(self.this, Query) else [])
     DDL.selects = property(lambda self: self.expression.selects if isinstance(self.expression, Query) else [])
     # `table` of an update is a method, unlike the accessor of a column

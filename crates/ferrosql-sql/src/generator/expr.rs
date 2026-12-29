@@ -1232,6 +1232,7 @@ impl Generator {
 
     // py: generator.py::Generator.binary
     pub fn binary(&mut self, expression: NodeId, op: &str) -> Sql {
+        self.text_operands(expression, &["this", "expression"])?;
         let kind = self.ast[expression].kind;
         let is_is = kind == Kind::Is && (op == "IS" || op == "IS NOT");
         let has_op_flag = self.flag(expression, "operator");
@@ -1308,6 +1309,7 @@ impl Generator {
                 sqls.push_str(&self.sql(node)?);
                 continue;
             }
+            self.text_operands(node, &["this", "expression"])?;
             if node != expression
                 && kind == Kind::Div
                 && let Some(sql) = self.prepare_division(node, self.flag(expression, "typed"))?
@@ -1362,6 +1364,7 @@ impl Generator {
                 _ => Cow::Owned(kind.info().key.to_uppercase()),
             }
         };
+        self.text_operands(id, &["this", "expression"])?;
         if !self.options.pretty && self.ast.is(id, Kind::Connector) {
             let left = self.ast.child(id, "this");
             let right = self.ast.child(id, "expression");
@@ -1402,6 +1405,7 @@ impl Generator {
                     }
                     Step::Node(node) if self.ast.is(node, Kind::Connector) => {
                         let mut op = connector_op(self.ast[node].kind);
+                        self.text_operands(node, &["this", "expression"])?;
                         if let Some(right) = self.ast.child(node, "expression") {
                             stack.push(Step::Node(right));
                         }
@@ -1437,6 +1441,7 @@ impl Generator {
                 Step::Op(op) => (true, op.into_owned()),
                 Step::Node(node) if self.ast.is(node, Kind::Connector) => {
                     let mut op = connector_op(self.ast[node].kind);
+                    self.text_operands(node, &["this", "expression"])?;
                     if let Some(right) = self.ast.child(node, "expression") {
                         stack.push(Step::Node(right));
                     }

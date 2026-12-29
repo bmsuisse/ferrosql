@@ -718,9 +718,9 @@ fn write(
 ) -> PyResult<()> {
     let mut handles = Vec::new();
     let value = input(value, space, &mut handles)?;
-    let written = handles.clone();
-    handle(node)?.with(&handles, |tree, id, ids| {
+    let written = handle(node)?.with(&handles, |tree, id, ids| {
         let value = value.resolve(ids);
+        tree.ast.mark_tupled(&value);
         // `replace` puts the value next to `id`, `set` and `append` under it.
         let parent = match place {
             Place::Under => Some(id),
@@ -735,9 +735,17 @@ fn write(
             return Err(PyRecursionError::new_err("a node cannot contain itself"));
         }
         fun(tree.ast, id, value);
-        Ok(())
+        Ok(parented_or_free(tree.ast, ids, &handles))
     })?;
     hold(node, &written)
+}
+
+/// The inputs which a tree holds: all but the nodes which only a tuple has, which get no parent
+/// and so keep no tree alive, as in sqlglot.
+fn parented_or_free(ast: &Ast, ids: &[NodeId], inputs: &[Handle]) -> Vec<Handle> {
+    let inputs = ids.iter().zip(inputs);
+    let held = inputs.filter(|&(&id, _)| !ast[id].in_tuple || ast[id].parent.is_some());
+    held.map(|(_, input)| input.clone()).collect()
 }
 
 /// The nodes of `inputs` are now part of the tree of `node`.
@@ -835,13 +843,17 @@ impl Node {
             let key = arg_key(key.extract()?);
             found.push((key, input(&value, Space::Args, &mut handles)?));
         }
-        handle(slf)?.with(&handles, |tree, id, ids| {
-            let args = found
+        let held = handle(slf)?.with(&handles, |tree, id, ids| {
+            let args: Vec<_> = found
                 .into_iter()
-                .map(|(key, value)| (key, value.resolve(ids)));
+                .map(|(key, value)| (key, value.resolve(ids)))
+                .collect();
+            args.iter()
+                .for_each(|(_, value)| tree.ast.mark_tupled(value));
             tree.ast.init(id, args);
+            parented_or_free(tree.ast, ids, &handles)
         });
-        hold(slf, &handles)
+        hold(slf, &held)
     }
 
     fn _keys(slf: &Bound<'_, Self>, space: Space) -> PyResult<Vec<String>> {
@@ -1282,6 +1294,19 @@ impl Node {
     }
 
     // py: expressions/core.py::Expression.unnest_operands
+    /// The query whose `selects` a set operation has: the leftmost. A loop, as a long chain of
+    /// unions is nested in `this`.
+    // py: expressions/query.py::SetOperation.selects
+    fn _leftmost<'py>(slf: &Bound<'py, Self>) -> PyResult<Option<Bound<'py, Node>>> {
+        one(slf, |ast, id| {
+            let mut side = ast.unnest(ast.child(id, "this")?);
+            while ast.is(side, Kind::SetOperation) {
+                side = ast.unnest(ast.child(side, "this")?);
+            }
+            Some(side)
+        })
+    }
+
     fn unnest_operands<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyTuple>> {
         let children = related(slf, |ast, id| ast.iter_expressions(id).collect())?;
         let found: PyResult<Vec<_>> = children.iter().map(Node::unnest).collect();
@@ -2010,6 +2035,7 @@ fn _build_data_type<'py>(
             tree.ast[id].subclass = subclass;
             for (key, value) in found {
                 let value = value.resolve(ids);
+                tree.ast.mark_tupled(&value);
                 tree.ast.set(id, key, value);
             }
         }

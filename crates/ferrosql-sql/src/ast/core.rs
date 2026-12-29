@@ -60,6 +60,7 @@ impl Ast {
             comments: Vec::new(),
             empty_comments: false,
             empty_meta: false,
+            in_tuple: false,
             subclass: None,
             dtype: None,
             meta: Meta::default(),

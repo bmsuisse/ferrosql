@@ -83,6 +83,7 @@ impl Ast {
                 let values = values.iter();
                 let copies = values.map(|value| self.value_from(source, value));
                 let copied = Value::Tuple(copies.collect());
+                self.mark_tupled(&copied);
                 copied
             }
             value => value.clone(),

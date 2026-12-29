@@ -6,6 +6,7 @@ use std::fmt;
 use std::slice;
 
 use super::{Ast, Key, Kind, NodeId, Value};
+use crate::trie::FastSet;
 
 /// Resumable traversal: a node's children are read only when the next node is asked for, so the tree may be edited between calls.
 #[derive(Clone, Debug)]
@@ -211,12 +212,64 @@ impl Ast {
 
     /// Whether putting `value` under `parent` would make a node its own descendant.
     pub fn closes_cycle(&self, parent: NodeId, value: &Value) -> bool {
+        let mut line = std::iter::once(parent).chain(self.ancestors(parent));
+        self.is_above(parent, value)
+            || (line.any(|id| self[id].in_tuple) && self.reaches(value, parent))
+    }
+
+    fn is_above(&self, parent: NodeId, value: &Value) -> bool {
         match value {
             Value::Node(id) => *id == parent || self.ancestors(parent).any(|above| above == *id),
             Value::List(values) | Value::Tuple(values) => {
-                values.iter().any(|v| self.closes_cycle(parent, v))
+                values.iter().any(|v| self.is_above(parent, v))
             }
             _ => false,
+        }
+    }
+
+    /// Whether `node` or an ancestor of it is somewhere in `value`. A tuple gives its nodes no
+    /// parent, so for those only this search down finds them.
+    fn reaches(&self, value: &Value, node: NodeId) -> bool {
+        let line: FastSet<_> = std::iter::once(node).chain(self.ancestors(node)).collect();
+        let mut seen = FastSet::default();
+        let mut stack = vec![value];
+        while let Some(value) = stack.pop() {
+            match value {
+                Value::Node(id) if line.contains(id) => return true,
+                Value::Node(id) if seen.insert(*id) => {
+                    stack.extend(self[*id].args.iter().map(|(_, value)| value));
+                }
+                Value::List(values) | Value::Tuple(values) => stack.extend(values),
+                _ => {}
+            }
+        }
+        false
+    }
+
+    /// Notes the nodes which tuples in `value` hold, so that [`Ast::closes_cycle`] looks for
+    /// them. Call it on a value which has tuples before the next edit.
+    ///
+    /// ```
+    /// use ferrosql_core::ast::{Ast, Kind, Value};
+    ///
+    /// let mut ast = Ast::new();
+    /// let (not, tuple) = (ast.push(Kind::Not), ast.push(Kind::Tuple));
+    /// let held = Value::Tuple(vec![Value::Node(not)]);
+    /// ast.mark_tupled(&held);
+    /// ast.set(tuple, "expressions", held);
+    /// assert!(ast.closes_cycle(not, &Value::Node(tuple)));
+    /// ```
+    pub fn mark_tupled(&mut self, value: &Value) {
+        self.mark_held(value, false);
+    }
+
+    #[recursive::recursive]
+    fn mark_held(&mut self, value: &Value, held: bool) {
+        match value {
+            Value::Node(id) if held => self[*id].in_tuple = true,
+            Value::List(values) => values.iter().for_each(|v| self.mark_held(v, held)),
+            Value::Tuple(values) => values.iter().for_each(|v| self.mark_held(v, true)),
+            _ => {}
         }
     }
 

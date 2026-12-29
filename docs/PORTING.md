@@ -148,6 +148,10 @@ in trees.
 
 ## Known differences from sqlglot
 
+- Text given where sqlglot takes a node is written for the operands of binary operators, `AND`/`OR`, set
+  operations, `LIMIT` and `OFFSET`. In some other places (`Extract`, the model functions, `ROLLBACK TO`, lists such as
+  `joins`) sqlglot writes the text and ferrosql leaves it out; build a node.
+- A cycle through a tuple raises `RecursionError` at once, where sqlglot raises it when the tree is used.
 - A node keeps no Python object for text or a number: a subclass of `str` or `int` (`str` enums too) reads back as
   `str` or `int`, a subclass of `list` as a list, and a tuple subclass, set, `dict.values()` or generator as a
   tuple, which also renders more than once. A tuple is dumped and pickled as a list.

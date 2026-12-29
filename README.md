@@ -414,8 +414,9 @@ import ferrosql
 ferrosql.install_as_sqlglot()
 ```
 
-This works for packages which use sqlglot's public names, not for those which change its parser or use private
-names, such as SQLMesh. [What works and what does not](https://bmsuisse.github.io/ferrosql/differences.html).
+All expression classes are there, but not all of sqlglot's other public names: most functions of its `parser`,
+`optimizer.simplify` and `dialects.dialect` modules are missing. Packages which change its parser or use private
+names, such as SQLMesh, do not work. [What works and what does not](https://bmsuisse.github.io/ferrosql/differences.html).
 
 ## Development
 

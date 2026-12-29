@@ -481,6 +481,8 @@ pub struct Node {
     pub meta: Meta,
     /// Distinguishes an empty `meta` from an absent one, which only `dump` can tell apart.
     pub empty_meta: bool,
+    /// A tuple holds the node; see [`Ast::mark_tupled`].
+    pub in_tuple: bool,
     /// Atomic so a tree can be shared between threads.
     hash: CachedHash,
 }

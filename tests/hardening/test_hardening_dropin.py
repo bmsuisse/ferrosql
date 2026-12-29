@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+import ferrosql
 from ferrosql import exp, from_, parse_one, select
 from ferrosql.dialects import DuckDB, Postgres
 from ferrosql.dialects.dialect import rename_func
@@ -439,3 +440,228 @@ def test_a_node_used_again_does_not_keep_the_later_trees():
     del second
     gc.collect()
     assert gone() is None
+
+
+def test_a_custom_dialect_changes_no_other_dialect():
+    run_python("""
+from ferrosql import exp, transpile
+from ferrosql.dialects import BigQuery, Dialect, Dialects, Hive
+from ferrosql.generator import Generator
+
+SQL = "select cast(b as text), cast(c as int), cast(d as varbinary), cast(e as date), cast(f as double) from t limit 2"
+names = [d.value for d in Dialects if d.value]
+def written():
+    return {name: transpile(SQL, write=name)[0] for name in names}
+
+before = written()
+mappings = [Dialect.get_or_raise(name).generator_class.TYPE_MAPPING for name in names]
+base = Generator.TYPE_MAPPING
+
+class Mine(Dialect):
+    class Generator(Generator):
+        TYPE_MAPPING = {**Generator.TYPE_MAPPING, exp.DType.INT: "INT64"}
+        LIMIT_FETCH = "FETCH"
+
+class Other(BigQuery):
+    class Generator(BigQuery.Generator):
+        TYPE_MAPPING = {**BigQuery.Generator.TYPE_MAPPING, exp.DType.TEXT: "T"}
+
+assert written() == before
+assert "INT64" in transpile(SQL, write=Mine)[0]
+assert "AS T)" in transpile(SQL, write=Other)[0]
+
+# A change of the base class's own dict reaches the dialects which have it from there
+base[exp.DType.DATE] = "DAY"
+after = written()
+assert "AS DAY)" in after["postgres"] and "AS DAY)" in after["bigquery"]
+assert "AS STRING)" in after["bigquery"] and "AS INT64)" in after["bigquery"]
+""")
+
+
+def test_a_custom_dialect_costs_the_built_in_ones_nothing():
+    run_python("""
+import ferrosql
+from ferrosql import transpile
+from ferrosql.dialects import Dialect, DuckDB
+
+class Mine(DuckDB):
+    NULL_ORDERING = "nulls_are_large"
+
+class Other(Dialect):
+    pass
+
+def python_dispatch(*_):
+    raise AssertionError("a built in dialect went through Python")
+
+ferrosql.dialects._flags = python_dispatch
+assert transpile("select 1", read="duckdb", write="bigquery") == ["SELECT 1"]
+try:
+    transpile("select 1", read="mine")
+except AssertionError:
+    pass
+else:
+    raise SystemExit("the custom dialect was not used")
+""")
+
+
+def test_an_override_with_the_value_sqlglot_has_is_accepted():
+    from ferrosql import dialects
+
+    for (spec, kind), found in dialects._SCALARS.items():
+        base = getattr(dialects.Dialect.get_or_raise(spec).__class__, kind)
+        for name, value in found.items():
+            type("Same", (base,), {name: value})
+    with pytest.raises(NotImplementedError):
+        type("Other", (dialects.Postgres.Parser,), {"STRICT_CAST": False})
+
+
+def test_a_cycle_through_a_tuple_is_refused():
+    node = exp.Not(this=exp.column("a"))
+    with pytest.raises(RecursionError):
+        node.set("this", exp.Tuple(expressions=(node,)))
+    assert node.sql() == "NOT a"
+
+    first, second = exp.Not(this=exp.column("a")), exp.Not(this=exp.column("b"))
+    first.set("this", exp.Tuple(expressions=(second,)))
+    with pytest.raises(RecursionError):
+        second.set("this", exp.Tuple(expressions=(first,)))
+
+    # Also below the node in the tuple, and in a copy
+    node = exp.Not(this=exp.Not(this=exp.column("a")))
+    holder = exp.Tuple(expressions=(node,)).copy()
+    held = holder.args["expressions"][0]
+    with pytest.raises(RecursionError):
+        held.this.set("this", holder)
+    assert holder.sql() == "(NOT NOT a)"
+
+
+def test_a_node_in_a_tuple_keeps_no_tree_alive():
+    column = exp.column("a")
+    built = exp.Tuple(expressions=(column,))
+    edited = exp.select("b")
+    edited.set("expressions", (column,))
+    gone = [weakref.ref(built), weakref.ref(edited)]
+    del built, edited
+    gc.collect()
+    assert [tree() for tree in gone] == [None, None]
+
+
+def test_text_as_an_operand_is_written():
+    a = exp.column("a")
+    assert exp.EQ(this=a, expression="b").sql() == "a = b"
+    assert exp.EQ(this="b", expression=a.copy()).sql() == "b = a"
+    assert exp.And(this=exp.And(this=a.copy(), expression="b"), expression="c").sql() == "a AND b AND c"
+    assert exp.Add(this=exp.Add(this=a.copy(), expression="b"), expression="c").sql() == "a + b + c"
+    assert exp.Union(this="b", expression=exp.column("a")).sql() == "b UNION a"
+    assert exp.Except(this=exp.column("a"), expression="b").sql() == "a EXCEPT b"
+    assert exp.select("x").limit(1).sql() == "SELECT x LIMIT 1"
+    assert exp.Limit(expression="5").sql() == "LIMIT 5"
+    assert exp.Offset(expression="5").sql() == "OFFSET 5"
+    for node in (exp.EQ(this=a.copy(), expression=1), exp.Limit(expression=5)):
+        with pytest.raises(ValueError, match="Unsupported expression type"):
+            node.sql()
+
+
+def test_set_with_an_index_a_tuple_lacks_changes_nothing():
+    node = exp.Tuple(expressions=(exp.column("a"),))
+    for index in (1, -2):
+        node.set("expressions", exp.column("z"), index=index)
+    assert node.sql() == "(a)"
+    with pytest.raises(TypeError):
+        node.set("expressions", exp.column("z"), index=0)
+
+
+def test_install_as_sqlglot_from_many_threads():
+    run_python("""
+import importlib.util, sys, threading
+import ferrosql
+
+sys.setswitchinterval(1e-6)
+errors, barrier = [], threading.Barrier(16)
+
+def start():
+    barrier.wait()
+    try:
+        ferrosql.install_as_sqlglot()
+        from sqlglot.optimizer.qualify import qualify
+        import sqlglot.optimizer.scope
+    except BaseException as error:
+        errors.append(error)
+
+threads = [threading.Thread(target=start) for _ in range(16)]
+[t.start() for t in threads]
+[t.join() for t in threads]
+assert not errors, errors[:3]
+for name in ("sqlglot", "sqlglot.expressions", "sqlglot.optimizer.scope", "sqlglot.optimizer.resolver"):
+    assert importlib.util.find_spec(name)
+""")
+
+
+def test_the_one_line_helpers_of_dialects_dialect():
+    from ferrosql.dialects import dialect as d
+    from ferrosql.generator import Generator as BaseGenerator
+
+    class Mine(d.Dialect):
+        class Generator(BaseGenerator):
+            TRANSFORMS = {
+                exp.ApproxDistinct: d.approx_count_distinct_sql,
+                exp.If: d.if_sql("IIF", "NULL"),
+                exp.ILike: d.no_ilike_sql,
+                exp.CurrentDate: d.no_paren_current_date_sql,
+                exp.With: d.no_recursive_cte_sql,
+                exp.TryCast: d.no_trycast_sql,
+                exp.StructExtract: d.struct_extract_sql,
+                exp.Left: d.left_to_substring_sql,
+                exp.Right: d.right_to_substring_sql,
+                exp.DateStrToDate: d.datestrtodate_sql,
+                exp.Min: d.min_or_least,
+                exp.Max: d.max_or_greatest,
+                exp.ConcatWs: d.concat_ws_to_dpipe_sql,
+                exp.RegexpReplace: d.regexp_replace_sql,
+                exp.AnyValue: d.any_value_to_max_sql,
+                exp.SHA2: d.sha256_sql,
+                exp.TimestampDiff: d.timestampdiff_sql,
+                exp.Length: d.length_or_char_length_sql,
+                exp.ToNumber: d.to_number_with_nls_param,
+                exp.ArgMax: d.arg_max_or_min_no_count("MAXBY"),
+                exp.TableSample: d.no_tablesample_sql,
+                exp.Pivot: d.no_pivot_sql,
+                exp.CommentColumnConstraint: d.no_comment_column_constraint_sql,
+                exp.MapFromEntries: d.no_map_from_entries_sql,
+            }
+
+    pairs = [
+        (
+            "SELECT APPROX_DISTINCT(a), IF(a, 1), a ILIKE 'x%', CURRENT_DATE, TRY_CAST(a AS INT)",
+            "SELECT APPROX_COUNT_DISTINCT(a), IIF(a, 1, NULL), LOWER(a) LIKE LOWER('x%'), CURRENT_DATE, CAST(a AS INT)",
+        ),
+        (
+            "WITH RECURSIVE t AS (SELECT 1) SELECT STRUCT_EXTRACT(s, 'f'), LEFT(a, 2), RIGHT(a, 2) FROM t",
+            'WITH t AS (SELECT 1) SELECT s.f, SUBSTRING(a, 1, 2), SUBSTRING(a, CHAR_LENGTH(a) - (2 - 1)) FROM t',
+        ),
+        (
+            "SELECT DATE_STR_TO_DATE(a), MIN(a), MIN(a, b), MAX(a), MAX(a, b), CONCAT_WS('-', a, b), REGEXP_REPLACE(a, 'x')",
+            "SELECT CAST(a AS DATE), MIN(a), LEAST(a, b), MAX(a), GREATEST(a, b), a || '-' || b, REGEXP_REPLACE(a, 'x', '')",
+        ),
+        (
+            "SELECT ANY_VALUE(a), SHA2(a), TIMESTAMPDIFF(a, b, DAY), LENGTH(a), TO_NUMBER(a, '9'), ARG_MAX(a, b), MAP_FROM_ENTRIES(a)",
+            "SELECT MAX(a), SHA256(a), TIMESTAMPDIFF(DAY, b, a), CHAR_LENGTH(a), TO_NUMBER(a, '9'), MAXBY(a, b),",
+        ),
+        (
+            "CREATE TABLE t (a INT COMMENT 'x')",
+            'CREATE TABLE t (a INT)',
+        ),
+        (
+            'SELECT * FROM t TABLESAMPLE (1 PERCENT)',
+            'SELECT * FROM t',
+        ),
+    ]
+    for sql, expected in pairs:
+        assert ferrosql.transpile(sql, write=Mine) == [expected]
+    a_b = [exp.column("a"), exp.column("b")]
+    assert d.binary_from_function(exp.Mod)(a_b).sql() == "a % b"
+    assert d.build_timestamp_trunc([exp.var("DAY"), exp.column("a")]).sql() == "TIMESTAMP_TRUNC(a, DAY)"
+    assert d.build_dayofweek_zero_based([exp.column("a")]).sql() == "(DAY_OF_WEEK(a) - 1)"
+    assert d.week_offset_to_dow(-1) == 7
+    assert d.is_parse_json(ferrosql.parse_one("CAST(a AS JSON)"))
+    assert d.build_replace_with_optional_replacement(a_b).sql() == "REPLACE(a, b, '')"

@@ -561,6 +561,30 @@ impl Generator {
         }
     }
 
+    /// Makes a node of a string given for an operand, which sqlglot writes as it is. Anything else
+    /// which is no node is refused, as writing the operands alone would drop it.
+    pub(crate) fn text_operands(
+        &mut self,
+        id: NodeId,
+        keys: &[&'static str],
+    ) -> Result<(), SqlglotError> {
+        for &key in keys {
+            match self.ast.get(id, key) {
+                Value::Str(text) if !text.is_empty() => {
+                    let text = text.clone();
+                    let var = self.ast.create(Kind::Var, [("this", Value::Str(text))]);
+                    self.ast.set(id, key, var);
+                }
+                Value::Node(_) => {}
+                other => {
+                    let other = other.clone();
+                    self.sql_value(&other)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn prefixed_key(&mut self, id: NodeId, prefix: &str, key: &str) -> Sql {
         Ok(prefixed(prefix, self.sql_key(id, key)?))
     }

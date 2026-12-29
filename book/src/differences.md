@@ -39,6 +39,22 @@ These test suites were run with that call and nothing else, next to sqlglot 30.4
 
 Apart from two Ibis tests of its Flink dialect, the same tests fail with both.
 
+The public names each module defines, as far as they are there:
+
+| `sqlglot.` module | names there |
+|---|---|
+| `expressions`, `planner`, `optimizer.scope`, `optimizer.qualify_columns`, `tokens`, `time`, `trie`, `serde` | all |
+| `transforms` | 30 of 31 |
+| `errors` | 9 of 11 |
+| `diff`, `lineage` | 6 of 7, 3 of 4 |
+| `helper` | 21 of 35 |
+| `dialects.dialect` | 35 of 110: the dialect classes and the generator helpers which are a line or two |
+| `schema` | 4 of 9 |
+| `optimizer.annotate_types`, `optimizer.simplify` | 2 of 4, 4 of 29 |
+| `generator`, `jsonpath`, `executor`, `parser` | 1 of 2, 1 of 2, 1 of 4, 1 of 33 |
+
+A missing name raises `AttributeError` or `ImportError`.
+
 What does not work:
 
 - SQLMesh: it replaces methods of the parser and generator, and uses private names.
