@@ -25,7 +25,6 @@ const WORD_READINGS: &[Readings] = &[
             "current_timestamp",
             "current_user",
             "localtime",
-            "localtimestamp",
             "session_user",
             "user",
         ],
@@ -195,7 +194,8 @@ impl Parser {
                 {
                     return true;
                 }
-                Kind::Create if arg == "expression" => {
+                // Spark reads the value before a parameter
+                Kind::Create if arg == "expression" && self.dialect.data.name == "duckdb" => {
                     let function = self.ast.child(parent, "this");
                     let named = function.is_some_and(|function| {
                         self.ast.expressions(function).iter().any(|parameter| {

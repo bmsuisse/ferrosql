@@ -193,7 +193,7 @@ def test_limit_all_is_not_a_column(read: str) -> None:
         ("INSERT INTO s (user) SELECT user FROM t", 'INSERT INTO s ("user") SELECT "user" FROM t'),
         (
             "CREATE FUNCTION f(user STRING) RETURNS STRING RETURN user",
-            'CREATE FUNCTION f("user" TEXT) RETURNS TEXT RETURN "user"',
+            'CREATE FUNCTION f("user" TEXT) RETURNS TEXT RETURN user',
         ),
         ("SELECT user.user FROM t AS user", 'SELECT "user".user FROM t AS "user"'),
         ("SELECT * FROM current_date", 'SELECT * FROM "current_date"'),
@@ -236,7 +236,7 @@ def test_what_cannot_be_written_is_reported(sql: str, read: str, write: str) -> 
         (
             "databricks",
             "CREATE FUNCTION f(localtime STRING) RETURNS STRING RETURN localtime",
-            'CREATE FUNCTION f("localtime" TEXT) RETURNS TEXT RETURN "localtime"',
+            'CREATE FUNCTION f("localtime" TEXT) RETURNS TEXT RETURN localtime',
         ),
         ("tsql", "SELECT localtime, current_schema FROM t", 'SELECT "localtime", "current_schema" FROM t'),
         ("snowflake", "SELECT session_user FROM t", 'SELECT "session_user" FROM t'),

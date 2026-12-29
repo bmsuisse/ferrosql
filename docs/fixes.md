@@ -218,9 +218,9 @@ sqlglot does the same as before these fixes in every case (`tests/hardening/test
   - A name to the source, as `localtime` to T-SQL or `session_user` to Snowflake: quoted.
   - A column first and otherwise the value, as `user` to Spark
     (<https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-name-resolution>) and DuckDB: quoted where a
-    column can have the name (a table is in scope, outer queries included, or a function parameter has it), else it
-    stays. PostgreSQL rejects the quoted form where no column has the name. Databricks and the newest Spark resolve the
-    value before a parameter of the same name, which is quoted all the same.
+    column can have the name (a table is in scope, outer queries included), else it stays. PostgreSQL rejects the
+    quoted form where no column has the name. A function parameter of the name wins in DuckDB, and is quoted, but not
+    in Spark, whose `f(user STRING) RETURN user` returns the current user (run on Spark 4.3).
   - Only a value, being reserved: stays. MySQL (<https://dev.mysql.com/doc/refman/8.4/en/keywords.html>), Snowflake
     (<https://docs.snowflake.com/en/sql-reference/reserved-keywords>), T-SQL
     (<https://learn.microsoft.com/en-us/sql/t-sql/language-elements/reserved-keywords-transact-sql>), Trino
