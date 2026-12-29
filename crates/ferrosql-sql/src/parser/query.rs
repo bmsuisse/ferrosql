@@ -2867,6 +2867,27 @@ impl Parser {
         Ok(this)
     }
 
+    /// An ordinal as a key of a pipe `AGGREGATE` counts the input's columns, not the SELECT list
+    /// which is built from the keys. `key` may carry an alias and a direction.
+    fn input_position(&mut self, key: NodeId) -> NodeId {
+        if self.ast.is(key, Kind::Ordered) || self.ast.is(key, Kind::Alias) {
+            if let Some(this) = self.ast.child(key, "this") {
+                let position = self.input_position(this);
+                if position != this {
+                    self.ast.set(key, "this", position);
+                }
+            }
+            return key;
+        }
+        let ordinal = self.ast.is(key, Kind::Literal)
+            && !self.ast.is_string(key)
+            && self.ast.name(key).bytes().all(|b| b.is_ascii_digit());
+        match ordinal {
+            true => make!(self.ast, Kind::PositionalColumn, this = key),
+            false => key,
+        }
+    }
+
     // py: parser.py::Parser._parse_pipe_syntax_aggregate_group_order_by
     fn parse_pipe_syntax_group_order_by(
         &mut self,
@@ -2874,8 +2895,13 @@ impl Parser {
         group_by_exists: bool,
         ordered: bool,
     ) -> Res<NodeId> {
-        let elements =
+        let mut elements =
             self.parse_csv(|parser| parser.parse_pipe_syntax_aggregate_fields(ordered))?;
+        if group_by_exists {
+            for element in &mut elements {
+                *element = self.input_position(*element);
+            }
+        }
         let (mut fields, mut orders) = (Vec::new(), Vec::new());
         for element in elements {
             let mut this = element;

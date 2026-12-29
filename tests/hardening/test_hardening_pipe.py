@@ -127,6 +127,26 @@ def test_call_passes_the_input_to_the_table_function() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("pipe", "plain"),
+    [
+        ("FROM t |> AGGREGATE COUNT(*) AS n GROUP BY 1", "SELECT a, COUNT(*) FROM t GROUP BY a"),
+        ("FROM t | AGGREGATE COUNT(*) AS n GROUP BY 1", "SELECT a, COUNT(*) FROM t GROUP BY a"),
+        ("FROM t |> AGGREGATE SUM(a) AS s GROUP BY 2 AS k |> WHERE k > 10",
+         "SELECT b, SUM(a) FROM t WHERE b > 10 GROUP BY b"),
+        ("FROM t |> WHERE a > 1 |> AGGREGATE COUNT(*) GROUP AND ORDER BY 3 DESC",
+         "SELECT c, COUNT(*) FROM t WHERE a > 1 GROUP BY c ORDER BY c DESC"),
+        ("FROM t |> JOIN u ON a = k |> AGGREGATE COUNT(*) GROUP BY 4, 1 |> WHERE k > 0",
+         "SELECT k, a, COUNT(*) FROM t JOIN u ON a = k GROUP BY k, a"),
+    ],
+)
+def test_an_ordinal_of_a_pipe_aggregate_counts_input_columns(con, pipe: str, plain: str) -> None:
+    out = ferrosql.transpile(pipe, read="databricks", write="duckdb")[0]
+    assert sorted(con.execute(out).fetchall()) == sorted(con.execute(plain).fetchall())
+    with pytest.raises(UnsupportedError):
+        ferrosql.transpile(pipe, read="databricks", write="databricks", unsupported_level=ErrorLevel.RAISE)
+
+
 def step(r, cols, ordered, n, join):
     """(pipe text, reference SQL with {p} for the previous query, columns, ordered)"""
     x, y = r.choice(cols), r.choice(cols)

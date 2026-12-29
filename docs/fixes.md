@@ -312,6 +312,9 @@ aggregate of ordered or distinct rows, before `UNPIVOT` of filtered rows. Also k
 `SELECT`, `GROUP BY ALL`, the order of `GROUP AND ORDER BY`, and the parentheses of a set operand with its
 own `ORDER BY` or `LIMIT`. Kept as in sqlglot, whose tests expect it: `PIVOT` after a `JOIN` pivots the
 first table only.
+A `GROUP BY` ordinal of a pipe `AGGREGATE` counts the input's columns
+(<https://spark.apache.org/docs/latest/sql-pipe-syntax.html>), so it is DuckDB's `#1`, reported as unsupported
+elsewhere. sqlglot groups by the constant.
 
 Statements which sqlglot changes without a word, kept by ferrosql:
 
@@ -328,7 +331,9 @@ Statements which sqlglot changes without a word, kept by ferrosql:
   either, `GETDATE()` is kept and the arithmetic reported as unsupported.
 - Fabric `CLUSTER BY` of a table stays inside `WITH (..)`.
 - Databricks keeps `CREATE TEMPORARY TABLE`, also `AS SELECT`, and adds no `USING`, which it rejects there
-  (<https://docs.databricks.com/aws/en/tables/temporary-tables>). Spark gets a temporary view as before.
+  (<https://docs.databricks.com/aws/en/tables/temporary-tables>). `ON COMMIT PRESERVE ROWS` is what it does anyway and
+  is left out; `IF NOT EXISTS` is left out and `ON COMMIT DELETE ROWS` kept, both reported as unsupported. Spark gets
+  a temporary view as before.
 - Databricks `INSERT .. REPLACE ON <condition>` (also `(query) [AS] alias`) and `INSERT WITH SCHEMA EVOLUTION`
   (<https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-syntax-dml-insert-into>). To DuckDB and
   PostgreSQL, `REPLACE ON | USING | WHERE` and `INSERT OVERWRITE` are reported as unsupported.

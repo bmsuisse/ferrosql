@@ -88,7 +88,7 @@ def test_ctes_of_one_name_stay_in_their_queries() -> None:
         ("spark", "spark", "CREATE TEMP TABLE IF NOT EXISTS x AS SELECT 1 AS a",
          "CREATE TEMPORARY VIEW x AS SELECT 1 AS a"),
         ("databricks", "databricks", "CREATE TEMP TABLE IF NOT EXISTS x AS SELECT 1 AS a",
-         "CREATE TEMPORARY TABLE IF NOT EXISTS x AS SELECT 1 AS a"),
+         "CREATE TEMPORARY TABLE x AS SELECT 1 AS a"),
         ("duckdb", "databricks", "CREATE TEMP TABLE t (a INT)", "CREATE TEMPORARY TABLE t (a INT)"),
         ("duckdb", "spark", "CREATE TEMP TABLE t (a INT)", "CREATE TEMPORARY TABLE t (a INT) USING PARQUET"),
         ("databricks", "spark", "SELECT PARSE_JSON(x):a FROM t", "SELECT GET_JSON_OBJECT(x, '$.a') FROM t"),

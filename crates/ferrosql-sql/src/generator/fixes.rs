@@ -146,6 +146,16 @@ impl Generator {
             ("databricks", Kind::Transaction) if self.ast.get(id, "modes").items().is_empty() => {
                 return Some(Ok("BEGIN TRANSACTION".to_owned()));
             }
+            ("databricks", Kind::Create) => {
+                if let Err(error) = self.fit_temporary_table(id) {
+                    return Some(Err(error));
+                }
+            }
+            (name, Kind::PositionalColumn) if name != "duckdb" => {
+                if let Err(error) = self.unsupported("Columns by position are not supported") {
+                    return Some(Err(error));
+                }
+            }
             // PostgreSQL 19 has it for window functions
             ("postgres", Kind::IgnoreNulls) if self.skips_nulls_in_window(id) => {
                 return Some(
@@ -236,6 +246,37 @@ impl Generator {
                 })
             }),
         }
+    }
+
+    /// Databricks has no `IF NOT EXISTS` or `ON COMMIT` on a temporary table, which keeps its rows.
+    fn fit_temporary_table(&mut self, id: NodeId) -> Result<(), SqlglotError> {
+        if !self.ast.text(id, "kind").eq_ignore_ascii_case("TABLE") {
+            return Ok(());
+        }
+        let Some(properties) = self.ast.child(id, "properties") else {
+            return Ok(());
+        };
+        let properties = self.nodes(properties, "expressions");
+        let temporary = |&property| self.ast.is(property, Kind::TemporaryProperty);
+        if !properties.iter().any(temporary) {
+            return Ok(());
+        }
+        if self.flag(id, "exists") {
+            self.ast.set(id, "exists", Value::None);
+            self.unsupported("IF NOT EXISTS on a temporary table")?;
+        }
+        for property in properties {
+            if !self.ast.is(property, Kind::OnCommitProperty) {
+                continue;
+            }
+            match self.flag(property, "delete") {
+                true => self.unsupported("ON COMMIT DELETE ROWS")?,
+                false => {
+                    self.ast.pop(property);
+                }
+            }
+        }
+        Ok(())
     }
 
     /// `+` or `-` with `CURRENT_DATE` for SQL Server. `None` to write it as it stands.

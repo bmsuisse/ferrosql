@@ -453,3 +453,28 @@ def test_system_sampling_is_written_only_for_databricks_input(sql: str) -> None:
 def test_system_sampling_of_a_databricks_pipe() -> None:
     sql = "FROM t |> TABLESAMPLE SYSTEM (10 PERCENT)"
     assert "TABLESAMPLE SYSTEM" in one(sql, "databricks", "databricks")
+
+
+@pytest.mark.parametrize(
+    ("sql", "out"),
+    [
+        ("CREATE TEMP TABLE t ON COMMIT PRESERVE ROWS AS SELECT 1 AS a", "CREATE TEMPORARY TABLE t AS SELECT 1 AS a"),
+        ("CREATE TEMP TABLE t (a INT) ON COMMIT PRESERVE ROWS", "CREATE TEMPORARY TABLE t (a INT)"),
+    ],
+)
+def test_databricks_keeps_temporary_rows_without_being_told(sql: str, out: str) -> None:
+    assert ferrosql.transpile(sql, read="postgres", write="databricks", unsupported_level=ErrorLevel.RAISE) == [out]
+
+
+@pytest.mark.parametrize(
+    ("sql", "out"),
+    [
+        ("CREATE TEMP TABLE IF NOT EXISTS t (a INT)", "CREATE TEMPORARY TABLE t (a INT)"),
+        ("CREATE TEMP TABLE IF NOT EXISTS t AS SELECT 1 AS a", "CREATE TEMPORARY TABLE t AS SELECT 1 AS a"),
+        ("CREATE TEMP TABLE t (a INT) ON COMMIT DELETE ROWS", "CREATE TEMPORARY TABLE t (a INT) ON COMMIT DELETE ROWS"),
+    ],
+)
+def test_what_databricks_temporary_tables_lack_is_reported(sql: str, out: str) -> None:
+    assert one(sql, "postgres", "databricks") == out
+    with pytest.raises(SqlglotError):
+        ferrosql.transpile(sql, read="postgres", write="databricks", unsupported_level=ErrorLevel.RAISE)
