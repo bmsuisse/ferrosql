@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.6.2
+
+- **Faster**, measured against 0.6.1: a script of the TPC queries from DuckDB to Databricks takes 65 % less time,
+  `import ferrosql` 43 %, lineage from Python 19 %, and `generate` 14 %.
+  A long script with a syntax error near its end can take up to twice as long to fail.
+- **Fixed:**
+  - A comment next to `UNION`, `EXCEPT` or `INTERSECT` is kept (#16).
+  - Databricks to PostgreSQL: parentheses around a field or an index of a call, routine clauses such as
+    `READS SQL DATA`, and no gap in the `SELECT` list for `MAP_FROM_ENTRIES` (#17).
+  - Databricks to DuckDB: time travel is `AT (VERSION => 3)`, and `s.col.*` over a struct is `UNNEST(s.col)` (#18).
+  - Databricks to DuckDB: `ROUND(x, 2, 'HALF_TO_EVEN')` is `ROUND_EVEN(x, 2)` in short queries too.
+  - Lineage MCP server: `tables`, `search`, `duplicates`, `summary`, `impact`, `lineage` and `sql` answer `next_offset`
+    while there is more, and take it as `offset` (#19).
+- **Rust API:** `compact::transpile` returns one string per statement (`Option<Vec<String>>`), and
+  `LineageGraph::search` takes an `offset`.
+
 ## 0.6.1
 
 - **Wrong results fixed** (sqlglot shares most of them; details in `docs/fixes.md`):
