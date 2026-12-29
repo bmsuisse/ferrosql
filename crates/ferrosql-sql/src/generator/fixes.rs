@@ -784,6 +784,21 @@ impl Generator {
             Kind::ArgMax => self.with_count(id, "MAX_BY"),
             Kind::ArgMin => self.with_count(id, "MIN_BY"),
             Kind::Anonymous => self.renamed_function(id),
+            // Spark has no `EPOCH` field, so it is written like DuckDB's `epoch`
+            Kind::Extract
+                if !self.ast[id].meta.get(FROM_SPARK).truthy()
+                    && self.ast.child(id, "this").is_some_and(|field| {
+                        self.ast.name(field).eq_ignore_ascii_case("EPOCH")
+                    }) =>
+            {
+                let Some(value) = self.ast.child(id, "expression") else {
+                    return Ok(None);
+                };
+                let epoch = self.ast.create(Kind::TimeToUnix, [("this", value.into())]);
+                self.ast[epoch].meta.insert(FROM_DUCKDB.into(), true);
+                self.ast.replace(id, epoch);
+                self.sql(epoch).map(Some)
+            }
             Kind::Log => self.log10(id),
             Kind::Dayname => self.full_name(id, "EEEE"),
             Kind::Monthname => self.full_name(id, "MMMM"),
@@ -876,6 +891,15 @@ impl Generator {
             }
             Kind::Cast | Kind::TryCast => {
                 self.unquote_variant_string(id);
+                Ok(None)
+            }
+            Kind::DateTrunc | Kind::TimestampTrunc if self.ast[id].meta.get(FROM_SPARK).truthy() => {
+                self.spell_unit(id);
+                Ok(None)
+            }
+            Kind::IgnoreNulls => self.last_value_of_all(id),
+            Kind::TimeToStr if !marked(id) => {
+                self.day_names(id)?;
                 Ok(None)
             }
             Kind::Extract | Kind::Anonymous if self.ast[id].meta.get(FROM_SPARK).truthy() => {
@@ -1320,6 +1344,61 @@ impl Generator {
                 self.ast[call].meta.insert(source.into(), false);
             }
         }
+    }
+
+    /// Databricks' short unit names which DuckDB does not know.
+    fn spell_unit(&mut self, id: NodeId) {
+        let Some(unit) = self.ast.child(id, "unit") else {
+            return;
+        };
+        let full = match self.ast.name(unit).to_ascii_uppercase().as_str() {
+            "YY" | "YYYY" => "YEAR",
+            "MM" | "MON" => "MONTH",
+            "DD" => "DAY",
+            _ => return,
+        };
+        self.ast.set(unit, "this", full);
+    }
+
+    /// Spark's `last(x, true)` outside a window: DuckDB's `last` takes no `IGNORE NULLS`.
+    fn last_value_of_all(&mut self, id: NodeId) -> Result<Option<String>, super::SqlglotError> {
+        let windowed = self.ast[id]
+            .parent
+            .is_some_and(|parent| self.ast.is_any(parent, &[Kind::Window, Kind::Filter]));
+        let last = self.ast.child(id, "this");
+        let Some(last) = last.filter(|&last| !windowed && self.ast.is(last, Kind::Last)) else {
+            return Ok(None);
+        };
+        let Some(value) = self.ast.child(last, "this") else {
+            return Ok(None);
+        };
+        if self.volatile(value)? {
+            return Ok(None);
+        }
+        let (all, value) = (self.sql(last)?, self.operand(value)?);
+        Ok(Some(format!("{all} FILTER(WHERE NOT {value} IS NULL)")))
+    }
+
+    /// PostgreSQL's `Day` and `Dy` arrive as `%u` (its `D`) followed by the other letters.
+    fn day_names(&mut self, id: NodeId) -> Result<(), super::SqlglotError> {
+        let Some(format) = self.ast.child(id, "format") else {
+            return Ok(());
+        };
+        let written = self.ast.name(format);
+        if !written.contains("%u") {
+            return Ok(());
+        }
+        // `FM` asks for no padding, `%A` never pads.
+        let mut names = written.replace("FM%uay", "%A").replace("%uy", "%a");
+        if ["%uay", "%uAY", "%uY"].iter().any(|name| names.contains(name)) {
+            self.unsupported("Day names are neither padded with blanks nor upper case")?;
+            names = names
+                .replace("%uay", "%A")
+                .replace("%uAY", "%A")
+                .replace("%uY", "%a");
+        }
+        self.ast.set(format, "this", names);
+        Ok(())
     }
 
     /// Spark's `date_part` and `EXTRACT` where DuckDB reads the field otherwise or not at all.

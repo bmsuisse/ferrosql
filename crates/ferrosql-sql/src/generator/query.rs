@@ -1,6 +1,6 @@
 use super::{Expressions, Generator, GeneratorOptions, Sql, csv, is_space};
 use super::{prefixed, push_prefixed, push_spaced, spaced};
-use crate::ast::{Ast, Kind, NodeId, Value};
+use crate::ast::{ORDINALITY, Ast, Kind, NodeId, Value};
 use crate::dialects::Dialect;
 use crate::dialects::helpers::{boolean, is_outer_generator};
 use crate::errors::SqlglotError;
@@ -1726,6 +1726,9 @@ impl Generator {
             None => String::new(),
         };
         let alias = prefixed(" AS ", alias);
+        if !self.flags.unnest_with_ordinality && self.ast[id].meta.get(ORDINALITY).truthy() {
+            self.unsupported("WITH OFFSET counts from 0, WITH ORDINALITY from 1")?;
+        }
         let suffix = if self.flags.unnest_with_ordinality {
             match offset.truthy() {
                 true => format!(" WITH ORDINALITY{alias}"),

@@ -136,13 +136,14 @@ impl Parser {
             Kind::Left,
             Kind::Right,
             Kind::Substring,
+            Kind::TimeToStr,
         ];
         if self.dialect.data.name == "duckdb" && self.ast.is_any(call, &meaning) {
             self.ast[call].meta.insert(FROM_DUCKDB.into(), true);
         }
         if self
             .ast
-            .is_any(call, &[Kind::StrPosition, Kind::Quantile, Kind::Reduce, Kind::DateTrunc, Kind::ArrayFilter, Kind::Transform])
+            .is_any(call, &[Kind::StrPosition, Kind::Quantile, Kind::Reduce, Kind::DateTrunc, Kind::TimestampTrunc, Kind::ArrayFilter, Kind::Transform])
         {
             self.note_spark(call);
         }

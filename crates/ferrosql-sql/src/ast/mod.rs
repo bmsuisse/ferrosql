@@ -80,6 +80,8 @@ pub const FROM_DUCKDB: &str = "from_duckdb";
 
 /// The same for a call or type written in Spark or Databricks.
 pub const FROM_SPARK: &str = "from_spark";
+/// On an `Unnest` written `WITH ORDINALITY`, which counts from 1.
+pub const ORDINALITY: &str = "ordinality";
 
 /// The meta key of an unquoted name which PostgreSQL reads as a value: `true` where the source
 /// reads a name, `false` where that is not known (docs/fixes.md).

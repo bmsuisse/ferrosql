@@ -3,7 +3,7 @@
 use super::statement::SelectArgs;
 use super::{Parser, ParserOptions, Res, create_compact, upper_is, upper_text, with_upper};
 use crate::ast::nodes;
-use crate::ast::{Ast, Kind, NodeId, Value};
+use crate::ast::{ORDINALITY, Ast, Kind, NodeId, Value};
 use crate::dialects::{Dialect, Entry, ParserClass, TokenSet};
 use crate::errors::{ParseError, SqlglotError};
 use crate::expressions::{JoinOptions, Name, PyScalar};
@@ -1563,6 +1563,7 @@ impl Parser {
             }
         }
 
+        let ordinality = offset.truthy();
         if !offset.truthy() && self.match_pair(TokenType::WITH, TokenType::OFFSET) {
             offset_base = Some(0i64);
             self.match_(TokenType::ALIAS);
@@ -1574,7 +1575,11 @@ impl Parser {
             offset = name.into();
         }
 
-        node!(self, Kind::Unnest, expressions, alias, offset, offset_base).map(Some)
+        let unnest = node!(self, Kind::Unnest, expressions, alias, offset, offset_base)?;
+        if ordinality {
+            self.ast[unnest].meta.insert(ORDINALITY.into(), true);
+        }
+        Ok(Some(unnest))
     }
 
     // py: parser.py::Parser._parse_derived_table_values

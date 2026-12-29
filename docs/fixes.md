@@ -312,3 +312,7 @@ reads differently. No `FIXES` entry.
   <https://docs.databricks.com/aws/en/sql/language-manual/functions/transform>
 - DuckDB `left(s, -n)` and `right(s, -n)` drop `n` characters (Spark: empty), and `substring(s, 0, n)` takes `n - 1`,
   as position 0 is before the string. Literal arguments only. <https://duckdb.org/docs/current/sql/functions/text>
+- Smaller ones: `WITH ORDINALITY` towards BigQuery is reported (`WITH OFFSET` counts from 0); PostgreSQL `TO_CHAR`
+  `Day` and `Dy` become `%A` and `%a` towards DuckDB (blank padding and upper case are reported); Databricks
+  `last(x, true)` becomes `LAST(x) FILTER(WHERE NOT x IS NULL)`, its units `MM` and `yy` are spelled out for DuckDB;
+  `EXTRACT(EPOCH FROM ts)` is written like `epoch(ts)` for Databricks, which has no such field.

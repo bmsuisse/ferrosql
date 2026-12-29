@@ -157,3 +157,37 @@ def test_duckdb_string_bounds(sql, expected, value):
 
 def test_substring_from_zero_in_spark_stays():
     assert spark("SELECT substring('hello', 0, 3)", "databricks") == "SELECT SUBSTRING('hello', 0, 3)"
+
+
+def duck(sql, read="databricks"):
+    return ferrosql.transpile(sql, read=read, write="duckdb")[0]
+
+
+@pytest.mark.parametrize("unit", ["MM", "mon", "yy", "yyyy"])
+@pytest.mark.parametrize("call", ["trunc(d, '{}')", "date_trunc('{}', d)"])
+def test_databricks_short_units_to_duckdb(call, unit):
+    out = duck(f"SELECT {call.format(unit)} FROM (SELECT DATE '2024-05-15' AS d) AS t")
+    assert str(duckdb.sql(out).fetchall()[0][0]).startswith("2024-05-01" if unit.lower().startswith("m") else "2024-01-01")
+
+
+def test_last_ignoring_nulls_to_duckdb():
+    out = duck("SELECT last(x, true) FROM (SELECT unnest([1, NULL]) AS x) AS t")
+    assert duckdb.sql(out).fetchall() == [(1,)]
+
+
+@pytest.mark.parametrize("fmt,value", [("FMDay", "Sunday"), ("Dy", "Sun")])
+def test_postgres_day_names_to_duckdb(fmt, value):
+    out = duck(f"SELECT TO_CHAR(DATE '2024-03-03', '{fmt}')", "postgres")
+    assert duckdb.sql(out).fetchall() == [(value,)]
+
+
+@pytest.mark.parametrize("read", ["duckdb", "postgres"])
+def test_extract_epoch_to_databricks(read):
+    out = ferrosql.transpile("SELECT EXTRACT(EPOCH FROM ts)", read=read, write="databricks")[0]
+    assert out == "SELECT UNIX_MICROS(CAST(ts AS TIMESTAMP)) / 1000000"
+
+
+def test_ordinality_to_bigquery_is_reported(caplog):
+    with caplog.at_level(logging.WARNING, "sqlglot"):
+        ferrosql.transpile("SELECT * FROM UNNEST([10, 20]) WITH ORDINALITY AS t(x, n)", read="duckdb", write="bigquery")
+    assert "WITH OFFSET counts from 0" in caplog.text
