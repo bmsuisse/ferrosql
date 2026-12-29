@@ -1,7 +1,7 @@
 use super::hive::{formatted_time, parse_distinct_arg_function};
-use super::{ColumnOperatorFn, FunctionFn, Key, ParseFn, ParserPort, Table};
-use crate::ast::{Kind, NodeId};
-use crate::dialects::helpers;
+use super::{ColumnOperatorFn, FunctionFn, Key, ParseFn, ParserPort, Table, duckdb};
+use crate::ast::{Kind, NodeId, Value};
+use crate::dialects::{TokenSet, helpers};
 use crate::errors::SqlglotError;
 use crate::expressions::Name;
 use crate::parser::{Parser, ParserHooks, Res};
@@ -24,6 +24,33 @@ fn hooks(hooks: &mut ParserHooks) {
     hooks.ddl.parse_constraint = parse_constraint;
     hooks.ddl.parse_create = parse_create;
     hooks.primary.parse_column_constraint = parse_column_constraint;
+    hooks.query.parse_join = parse_join;
+    hooks.statement.parse_table_alias = parse_table_alias;
+}
+
+fn parse_table_alias(p: &mut Parser, alias_tokens: Option<TokenSet>) -> Res {
+    if duckdb::opens_nearest(p) {
+        return Ok(None);
+    }
+    p.parse_table_alias_base(alias_tokens)
+}
+
+/// A join, with Databricks' `NEAREST .. BY` ranking.
+fn parse_join(
+    p: &mut Parser,
+    skip_join_token: bool,
+    parse_bracket: bool,
+    alias_tokens: Option<TokenSet>,
+) -> Res {
+    let join = p.parse_join_base(skip_join_token, parse_bracket, alias_tokens)?;
+    if let Some(join) = join
+        && duckdb::opens_nearest(p)
+    {
+        duckdb::parse_nearest(p, join)?;
+        // the `ON TRUE` given to a join without a condition
+        p.ast.set(join, "on", Value::None);
+    }
+    Ok(join)
 }
 
 /// `MASK f [USING COLUMNS (..)]` of a column, kept as its text.

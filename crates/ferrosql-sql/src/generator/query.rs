@@ -2168,11 +2168,22 @@ impl Generator {
 
     // py: generator.py::Generator.nearest_sql
     pub fn nearest_sql(&mut self, id: NodeId) -> Sql {
-        if !self.flags.supports_nearest_join {
+        let databricks = self.dialect.data.name == "databricks";
+        if !self.flags.supports_nearest_join && !databricks {
             self.unsupported("NEAREST joins are not supported")?;
         }
+        if databricks
+            && let Some(join) = self.ast[id].parent
+            && !(matches!(self.ast.text(join, "side"), "" | "LEFT")
+                && matches!(self.ast.text(join, "kind"), "" | "INNER" | "OUTER"))
+        {
+            self.unsupported("NEAREST joins are only INNER or LEFT")?;
+        }
+        // Databricks requires one of the two
         let approximate = if self.flag(id, "approximate") {
             "APPROX "
+        } else if databricks {
+            "EXACT "
         } else {
             ""
         };

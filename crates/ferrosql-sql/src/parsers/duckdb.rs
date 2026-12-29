@@ -7,10 +7,11 @@ use super::{
 };
 use crate::ast::{Ast, DType, FROM_DUCKDB, Kind, NodeId, Value};
 use crate::dialects::{Dialect, TokenSet, helpers};
+use crate::errors::SqlglotError;
 use crate::generator::{Generator, GeneratorOptions};
 use crate::helper::is_int;
 use crate::parser::query::TableArgs;
-use crate::parser::{Parser, ParserHooks, Res};
+use crate::parser::{Parser, ParserHooks, Res, upper_is};
 use crate::tokens::TokenType;
 
 pub const PORT: ParserPort = ParserPort {
@@ -561,12 +562,46 @@ fn parse_table(p: &mut Parser, args: TableArgs) -> Res {
 
 // py: parsers/duckdb.py::DuckDBParser._parse_table_alias
 fn parse_table_alias(p: &mut Parser, alias_tokens: Option<TokenSet>) -> Res {
-    if (p.peek_text_seq(&["NEAREST"]) && p.next_type() == TokenType::NUMBER)
-        || p.peek_text_seq(&["APPROX", "NEAREST"])
+    // DuckDB's `NEAREST` also goes without `APPROX` / `EXACT`
+    if opens_nearest(p)
+        || p.peek_text_seq(&["NEAREST"])
+            && (p.next_type() == TokenType::NUMBER || upper_is(&p.next_token().text, "BY"))
     {
         return Ok(None);
     }
     p.parse_table_alias_base(alias_tokens)
+}
+
+/// `APPROX NEAREST` or `EXACT NEAREST`, which is not the alias of the table before it.
+pub(super) fn opens_nearest(p: &mut Parser) -> bool {
+    (p.peek_text_seq(&["APPROX"]) || p.peek_text_seq(&["EXACT"]))
+        && upper_is(&p.next_token().text, "NEAREST")
+}
+
+/// `[APPROX | EXACT] NEAREST [n] BY DISTANCE | SIMILARITY expr` after a joined table.
+pub(super) fn parse_nearest(p: &mut Parser, join: NodeId) -> Result<(), SqlglotError> {
+    let approximate = p.match_text_seq(&["APPROX", "NEAREST"]);
+    if !(approximate || p.match_text_seq(&["EXACT", "NEAREST"]) || p.match_text_seq(&["NEAREST"])) {
+        return Ok(());
+    }
+    if p.ast.text(join, "kind").eq_ignore_ascii_case("CROSS") {
+        p.ast.set(join, "kind", Value::None);
+    }
+    let count = match p.parse_number()? {
+        Some(count) => count,
+        None => make!(p.ast, Kind::Literal, this = "1", is_string = false),
+    };
+    if !p.match_text_seq(&["BY"]) {
+        p.raise_error("Expected BY after NEAREST count")?;
+    }
+    if !p.match_texts(&["DISTANCE", "SIMILARITY"]) {
+        p.raise_error("Expected DISTANCE or SIMILARITY after BY")?;
+    }
+    let similarity = p.prev_upper() == "SIMILARITY";
+    let this = p.parse_disjunction()?;
+    let nearest = node!(p, Kind::Nearest, this, count, approximate, similarity)?;
+    p.ast.set(join, "nearest", nearest);
+    Ok(())
 }
 
 // py: parsers/duckdb.py::DuckDBParser._parse_join
@@ -601,23 +636,7 @@ fn parse_join(
         p.ast.set(join, "kind", (!kind.is_empty()).then_some(kind));
     }
 
-    let approximate = p.match_text_seq(&["APPROX", "NEAREST"]);
-    if approximate || p.match_text_seq(&["NEAREST"]) {
-        if p.ast.text(join, "kind").eq_ignore_ascii_case("CROSS") {
-            p.ast.set(join, "kind", Value::None);
-        }
-        let count = p.parse_number()?;
-        if !p.match_text_seq(&["BY"]) {
-            p.raise_error("Expected BY after NEAREST count")?;
-        }
-        if !p.match_texts(&["DISTANCE", "SIMILARITY"]) {
-            p.raise_error("Expected DISTANCE or SIMILARITY after BY")?;
-        }
-        let similarity = p.prev_upper() == "SIMILARITY";
-        let this = p.parse_disjunction()?;
-        let nearest = node!(p, Kind::Nearest, this, count, approximate, similarity)?;
-        p.ast.set(join, "nearest", nearest);
-    }
+    parse_nearest(p, join)?;
     Ok(Some(join))
 }
 

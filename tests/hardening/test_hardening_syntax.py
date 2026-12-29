@@ -349,3 +349,28 @@ def test_recursion_level_elsewhere() -> None:
     assert duckdb.sql(one(sql, "databricks", "duckdb")).fetchall() == [(1,), (2,), (3,)]
     with pytest.raises(SqlglotError):
         ferrosql.transpile(sql, read="databricks", write="duckdb", unsupported_level=ErrorLevel.RAISE)
+
+
+@pytest.mark.parametrize(
+    "join",
+    [
+        "JOIN p EXACT NEAREST 2 BY DISTANCE ABS(q.v - p.w)",
+        "JOIN p AS t APPROX NEAREST 1 BY DISTANCE ABS(q.v - t.w)",
+        "LEFT JOIN p AS nearest EXACT NEAREST 1 BY SIMILARITY -ABS(q.v - nearest.w)",
+    ],
+)
+def test_databricks_nearest_join(join: str) -> None:
+    sql = f"SELECT i, j FROM q {join}"
+    assert one(sql, "databricks", "databricks") == sql
+    con = duckdb.connect()
+    con.execute("CREATE TABLE q AS SELECT * FROM (VALUES (1, 1), (2, 9)) AS v(i, v)")
+    con.execute("CREATE TABLE p AS SELECT * FROM (VALUES (10, 0), (11, 2), (12, 8), (13, 20)) AS v(j, w)")
+    # DuckDB takes the Databricks text as it is
+    want = sorted(con.execute(sql).fetchall())
+    assert sorted(con.execute(one(sql, "databricks", "duckdb")).fetchall()) == want
+
+
+@pytest.mark.parametrize("join", ["EXACT NEAREST BY DISTANCE ABS(q.v - p.w)", "NEAREST BY DISTANCE ABS(q.v - p.w)"])
+def test_duckdb_nearest_join_without_a_count(join: str) -> None:
+    out = one(f"SELECT i, j FROM q JOIN p {join}", "duckdb", "databricks")
+    assert out == "SELECT i, j FROM q JOIN p EXACT NEAREST 1 BY DISTANCE ABS(q.v - p.w)"

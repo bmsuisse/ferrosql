@@ -332,3 +332,5 @@ Statements which sqlglot changes without a word, kept by ferrosql:
   rejects it rather than showing what it hides, and reported as unsupported.
 - Databricks `v:a?::INT`, `GEOMETRY(ANY)` / `GEOGRAPHY(ANY)` and a CTE's `MAX RECURSION LEVEL n` parse. Elsewhere the
   level is dropped with an unsupported warning: exceeding it is an error, not a shorter result.
+- The `NEAREST .. BY` join is read for Databricks, and for DuckDB also with `EXACT` and without a count (1 in both).
+  Written to Databricks it names `EXACT` or `APPROX`, as Databricks requires.
