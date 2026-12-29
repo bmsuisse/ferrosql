@@ -1,7 +1,6 @@
 //! Batch, cached and async entry points over `ferrosql_core::batch` and `ferrosql_core::tokio`.
 
 use std::borrow::Borrow;
-use std::ffi::CString;
 use std::sync::{Arc, LazyLock};
 
 use ferrosql_core::ast::{Ast, NodeId};
@@ -15,6 +14,7 @@ use pyo3::pybacked::PyBackedStr;
 use pyo3::types::{PyDict, PyList, PyString, PyTuple};
 
 use crate::api::{emit_logs, generator_options, parser_options, resolve, transpile_settings};
+use crate::code;
 use crate::errors::to_py;
 use crate::expressions::{with_schema, wrap_roots};
 
@@ -336,8 +336,7 @@ pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     for name in ["transpile", "parse", "parse_one"] {
         module.add(name, parent.getattr(name)?)?;
     }
-    let code = CString::new(include_str!("batch.py"))?;
-    py.run(&code, Some(&module.dict()), None)?;
+    code::run(py, code::python_file!("batch"), &module.dict())?;
     for name in module.getattr("__all__")?.try_iter()? {
         let name: String = name?.extract()?;
         parent.add(name.as_str(), module.getattr(name.as_str())?)?;

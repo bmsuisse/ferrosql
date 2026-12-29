@@ -1,7 +1,6 @@
 //! `serde`, `jsonpath`, `diff` and `helper` of `ferrosql-core`: Python values in and out.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::CString;
 use std::sync::Arc;
 
 use ferrosql_core::ast::{Ast, Handle, Meta, NodeId, Value};
@@ -16,6 +15,7 @@ use pyo3::types::{PyBytes, PyDict, PyInt, PyIterator, PyList, PySet, PyString};
 
 use super::{Input, Nesting, Node, Output, Space, class_of, handle, host, input, object, wrap};
 use crate::api::{resolve, to_py_attached};
+use crate::code::{self, python_file};
 use crate::errors::{TokenError, to_py};
 
 type Object<'py> = Bound<'py, PyAny>;
@@ -639,18 +639,18 @@ fn _in_trie<'py>(trie: Object<'py>, key: &Object<'py>) -> PyResult<(u8, Object<'
 
 /// The first wrapper defines `_module`, which the later ones add their modules with.
 const WRAPPERS: [(&str, &str); 5] = [
-    ("modules", include_str!("modules.py")),
-    ("optimizer", include_str!("optimizer.py")),
-    ("executor", include_str!("executor.py")),
-    ("lineage", include_str!("lineage.py")),
-    ("transforms", include_str!("transforms.py")),
+    python_file!("modules"),
+    python_file!("optimizer"),
+    python_file!("executor"),
+    python_file!("lineage"),
+    python_file!("transforms"),
 ];
 
 pub(super) fn install(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = parent.py();
     let modules = py.import("sys")?.getattr("modules")?;
     let mut define: Option<Bound<'_, PyAny>> = None;
-    for (name, code) in WRAPPERS {
+    for (name, text) in WRAPPERS {
         let full = format!("ferrosql._wrappers_{name}");
         let wrappers = PyModule::new(py, &full)?;
         wrappers.add("_parent", parent)?;
@@ -658,7 +658,7 @@ pub(super) fn install(parent: &Bound<'_, PyModule>) -> PyResult<()> {
             wrappers.add("_module", define)?;
         }
         modules.set_item(&full, &wrappers)?;
-        py.run(&CString::new(code)?, Some(&wrappers.dict()), None)?;
+        code::run(py, (name, text), &wrappers.dict())?;
         if define.is_none() {
             define = Some(wrappers.getattr("_module")?);
         }

@@ -1,7 +1,6 @@
 //! Dialect resolution and the parse, transpile and generate entry points over `ferrosql-core`.
 
 use std::collections::BTreeSet;
-use std::ffi::CString;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use ferrosql_core::ast::{Ast, Kind, NodeId};
@@ -21,6 +20,7 @@ use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyBool, PyDict, PyList, PyString, PyTuple, PyType};
 
+use crate::code;
 use crate::errors::{self, level, to_py};
 use crate::expressions::overrides;
 use crate::expressions::{with_schema, wrap_fresh_root, wrap_roots};
@@ -566,9 +566,8 @@ fn install_dialects(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     ] {
         module.add(name, parent.getattr(name)?)?;
     }
-    let code = CString::new(include_str!("dialects.py"))?;
     module.add("_BaseTokenizer", parent.getattr("Tokenizer")?)?;
-    py.run(&code, Some(&module.dict()), None)?;
+    code::run(py, code::python_file!("dialects"), &module.dict())?;
     let modules = py.import("sys")?.getattr("modules")?;
     modules.set_item("ferrosql.dialects", &module)?;
     parent.add("Dialect", module.getattr("Dialect")?)?;

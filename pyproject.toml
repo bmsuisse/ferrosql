@@ -46,6 +46,8 @@ Changelog = "https://github.com/bmsuisse/ferrosql/releases"
 
 [tool.maturin]
 manifest-path = "crates/ferrosql-python/Cargo.toml"
+# The package's Python files, installed beside the extension so that Python keeps them compiled
+data = "crates/ferrosql-python/data"
 # The submodules are made at run time, so type checkers need a stub for each (PEP 561)
 include = [{ path = "ferrosql-stubs/**/*.pyi", format = ["sdist", "wheel"] }]
 # Used by `maturin build --release --pgo`, which needs rustup's llvm-tools

@@ -21,6 +21,12 @@ class Installed(unittest.TestCase):
     def test_comes_from_the_venv(self):
         self.assertTrue(pathlib.Path(ferrosql.__file__).is_relative_to(sys.prefix))
 
+    def test_python_files_come_compiled(self):
+        # from the installed files, not the text built into the extension
+        method = next(value for value in vars(exp.Expr).values() if hasattr(value, "__code__"))
+        file = pathlib.Path(method.__code__.co_filename)
+        self.assertEqual(file, pathlib.Path(ferrosql.__file__).parent / "_code" / "expressions.py")
+
     def test_no_sqlglot(self):
         self.assertIsNone(importlib.util.find_spec("sqlglot"))
         top = {path.parts[0] for path in importlib.metadata.files("ferrosql")}

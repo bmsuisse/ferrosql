@@ -6,7 +6,6 @@ use std::any::Any;
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::ffi::CString;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use ferrosql_core::ast::{
@@ -33,6 +32,7 @@ use pyo3::types::{
 use pyo3::{PyTraverseError, PyVisit};
 
 use crate::api::{emit_logs, generator_options, parser_options, resolve, to_py_attached};
+use crate::code;
 
 #[path = "builders.rs"]
 mod builders;
@@ -2043,11 +2043,10 @@ pub fn install(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let unittest = modules.contains("unittest")? || modules.contains("pytest")?;
     module.add("UNITTEST", unittest)?;
 
-    let code = concat!(
-        include_str!("expressions.py"),
-        include_str!("expressions_classes.py")
-    );
-    py.run(&CString::new(code)?, Some(&module.dict()), None)?;
+    // One namespace: the generated classes come after what they build on
+    code::run(py, code::python_file!("expressions"), &module.dict())?;
+    let classes = code::python_file!("expressions_classes");
+    code::run(py, classes, &module.dict())?;
 
     let members = module.getattr("DType")?.try_iter()?;
     let members = members
