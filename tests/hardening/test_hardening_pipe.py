@@ -96,7 +96,9 @@ def test_star_modifiers_which_databricks_lacks_are_reported(pipe: str) -> None:
         ferrosql.transpile(pipe, read="databricks", write="databricks", unsupported_level=ErrorLevel.RAISE)
 
 
-@pytest.mark.parametrize("pipe", ["FROM t |> SET s.a = 1", "FROM t |> DROP", "FROM t |> RENAME a"])
+@pytest.mark.parametrize(
+    "pipe", ["FROM t |> SET s.a = 1", "FROM t |> DROP", "FROM t |> RENAME a", "FROM t |> OFFSET -1 |> OFFSET 1"]
+)
 def test_incomplete_operators_raise(pipe: str) -> None:
     with pytest.raises(ParseError):
         translate(pipe)

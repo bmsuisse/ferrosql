@@ -3145,7 +3145,10 @@ impl Parser {
     /// The operators of BigQuery and Databricks which sqlglot does not have; `None` for others.
     fn parse_pipe_syntax_more(&mut self, query: NodeId) -> Res {
         Ok(Some(match self.curr_type() {
-            TokenType::OFFSET => self.parse_pipe_syntax_limit(query)?,
+            // Only a plain count: the sum of `-1` and `1` would hide what the engine rejects
+            TokenType::OFFSET if self.next_token().text.bytes().all(|b| b.is_ascii_digit()) => {
+                self.parse_pipe_syntax_limit(query)?
+            }
             TokenType::SET => {
                 self.advance();
                 let replaced = self.parse_csv(|p| {

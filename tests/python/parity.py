@@ -87,13 +87,14 @@ WRONG_RESULTS = (
 )
 
 
-# Parts of an input, read as any dialect. Pipe operators apply in turn (test_hardening_pipe.py), and
+# Parts of an input, read as any dialect. Pipe operators apply in turn and more of them are read
+# (test_hardening_pipe.py), and
 # T-SQL's CURRENT_DATE is a date (test_hardening_syntax.py)
 ANYWHERE = (
     "GROUP AND ORDER BY", "GROUP BY b ASC", "LIMIT ALL OFFSET 1", "OFFSET 99999999999999999999 |>",
     "OFFSET 170141183460469231731687303715884105727", "|> UNION DISTINCT BY NAME (SELECT 1 ORDER BY",
     "|> UNION ALL (SELECT 1 UNION SELECT 2)", "SELECT CURDATE()", "CURDATE (FORMAT", "ADD_MONTHS(CURRENT_DATE, 1)",
-    "AND CURRENT_DATE",
+    "AND CURRENT_DATE", "|> SET ", "|> DROP ", "|> OFFSET 1", "|> OFFSET 999", "|> WINDOW ",
 )
 
 
