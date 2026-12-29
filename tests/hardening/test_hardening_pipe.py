@@ -169,6 +169,25 @@ def test_values_alias_and_bar_after_a_join_condition(con, sql: str, plain: str) 
     assert sorted(con.execute(out).fetchall()) == sorted(con.execute(plain).fetchall())
 
 
+@pytest.mark.parametrize(
+    ("sql", "plain"),
+    [
+        (
+            "FROM t |> JOIN u ON t.a = u.k |> PIVOT (SUM(b) FOR c IN (1 AS x, 3 AS y))",
+            "SELECT * FROM (SELECT * FROM t JOIN u ON a = k) PIVOT (SUM(b) FOR c IN (1 AS x, 3 AS y))",
+        ),
+        (
+            "FROM t |> FULL JOIN u ON t.a = u.k |> UNPIVOT (v FOR n IN (b, c))",
+            "SELECT * FROM (SELECT * FROM t FULL JOIN u ON a = k) UNPIVOT (v FOR n IN (b, c))",
+        ),
+    ],
+)
+def test_a_pivot_after_a_join_takes_the_joined_rows(con, sql: str, plain: str) -> None:
+    out = ferrosql.transpile(sql, read="databricks", write="duckdb")[0]
+    key = lambda row: [str(v) for v in row]
+    assert sorted(con.execute(out).fetchall(), key=key) == sorted(con.execute(plain).fetchall(), key=key)
+
+
 def step(r, cols, ordered, n, join):
     """(pipe text, reference SQL with {p} for the previous query, columns, ordered)"""
     x, y = r.choice(cols), r.choice(cols)

@@ -310,8 +310,8 @@ Pipe syntax operators apply in turn, checked against DuckDB with random chains
 it at another place, so ferrosql starts a CTE there: after `LIMIT`, after a computed `SELECT`, before an
 aggregate of ordered or distinct rows, before `UNPIVOT` of filtered rows. Also kept: `GROUP BY` of a pipe
 `SELECT`, `GROUP BY ALL`, the order of `GROUP AND ORDER BY`, and the parentheses of a set operand with its
-own `ORDER BY` or `LIMIT`. Kept as in sqlglot, whose tests expect it: `PIVOT` after a `JOIN` pivots the
-first table only.
+own `ORDER BY` or `LIMIT`. `PIVOT` and `UNPIVOT` after a `JOIN` take the joined rows; sqlglot pivots the
+first table (two deviations).
 A `GROUP BY` ordinal of a pipe `AGGREGATE` counts the input's columns
 (<https://spark.apache.org/docs/latest/sql-pipe-syntax.html>), so it is DuckDB's `#1`, reported as unsupported
 elsewhere. sqlglot groups by the constant.

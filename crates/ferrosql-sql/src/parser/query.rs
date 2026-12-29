@@ -3068,10 +3068,11 @@ impl Parser {
         let Some(pivots) = self.parse_pivots()? else {
             return Ok(query);
         };
-        // The pivot belongs to the table, so it would run before these. Not "joins": sqlglot's
-        // tests expect the pivot of the first table there.
+        // The pivot belongs to the table, so it would run before these. sqlglot pivots the first
+        // table of a join.
         let held = [
-            "where", "group", "having", "qualify", "distinct", "order", "limit", "offset", "sample",
+            "joins", "laterals", "where", "group", "having", "qualify", "distinct", "order",
+            "limit", "offset", "sample",
         ];
         let mut query = self.pipe_cut(query, &held, false)?;
         if self
