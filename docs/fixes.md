@@ -294,3 +294,11 @@ Other dialects:
   MySQL `%` format in `FROM_UNIXTIME(x, format)` is applied. <https://dev.mysql.com/doc/refman/8.4/en/date-and-time-functions.html>
 - PostgreSQL 17 `random(min, max)` keeps both bounds; DuckDB rejects it instead of reading a seed.
   <https://www.postgresql.org/docs/current/functions-math.html>
+
+## Functions and indexes
+
+Found by running DuckDB and Spark 4.3 (`tests/hardening/test_hardening_functions.py`); sqlglot writes what an engine
+reads differently. No `FIXES` entry.
+
+- A date truncated to a day or finer is the date: Spark's `TRUNC(d, 'DAY')` is NULL. `ISOWEEK` is `WEEK`; decades and
+  coarser are reported as unsupported. <https://docs.databricks.com/aws/en/sql/language-manual/functions/trunc>

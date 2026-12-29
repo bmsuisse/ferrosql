@@ -2,7 +2,7 @@ use super::GeneratorPort;
 use super::func_of;
 use super::hive::{self};
 use super::value;
-use crate::ast::{DType, Kind, NodeId, Value};
+use crate::ast::{DType, FROM_SPARK, Kind, NodeId, Value};
 use crate::dialects::helpers;
 use crate::generator::{Expressions, Generator, GeneratorHooks, Sql, SqlFn};
 use crate::transforms;
@@ -183,6 +183,35 @@ pub(super) fn temporary_storage_provider(
     Ok(id)
 }
 
+/// Spark's `TRUNC` knows years, quarters, months and weeks, and is NULL for any other unit.
+// py: generators/spark2.py::Spark2Generator.TRANSFORMS
+fn date_trunc_sql(g: &mut Generator, id: NodeId) -> Sql {
+    let mut unit = helpers::weekstart_unit_to_str(g, id, "DAY", false)?;
+    let this = value(g, id, "this");
+    // what Spark itself wrote stays NULL
+    if !g.ast[id].meta.get(FROM_SPARK).truthy()
+        && let Some(written) = unit.filter(|&unit| g.ast.is_string(unit))
+        && let Some(operand) = g.ast.child(id, "this")
+    {
+        match g.ast.name(written).to_ascii_uppercase().as_str() {
+            "DAY" => {
+                let date = helpers::cast(&mut g.ast, operand, DType::DATE)?;
+                return g.sql(date);
+            }
+            "HOUR" | "MINUTE" | "SECOND" | "MILLISECOND" | "MICROSECOND" => {
+                return match g.ast.is_type(operand, &[DType::DATE]) {
+                    true => g.sql(operand),
+                    false => g.func("DATE_TRUNC", &[written.into(), this]),
+                };
+            }
+            "ISOWEEK" => unit = Some(g.ast.string("WEEK")),
+            "YEAR" | "YYYY" | "YY" | "QUARTER" | "MONTH" | "MM" | "MON" | "WEEK" => {}
+            name => g.unsupported(&format!("Spark cannot truncate a date to {name}"))?,
+        }
+    }
+    g.func("TRUNC", &[this, unit.into()])
+}
+
 fn or_default(g: &mut Generator, id: NodeId, key: &str, number: &str) -> Value {
     match g.ast.child(id, key) {
         Some(node) => node.into(),
@@ -226,11 +255,7 @@ fn transform(kind: Kind) -> Option<SqlFn> {
             ];
             transforms::preprocess(g, id, &steps, None)
         },
-        Kind::DateTrunc => |g, id| {
-            let unit = helpers::weekstart_unit_to_str(g, id, "DAY", false)?;
-            let this = value(g, id, "this");
-            g.func("TRUNC", &[this, unit.into()])
-        },
+        Kind::DateTrunc => date_trunc_sql,
         // DAYOFWEEK starts at Sunday = 1, ISO starts at Monday = 1.
         Kind::DayOfWeekIso => |g, id| {
             let day = func_of(g, id, "DAYOFWEEK", &["this"])?;

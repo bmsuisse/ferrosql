@@ -270,9 +270,12 @@ class Compare(unittest.TestCase):
             theirs = sql.replace("EXTRACT(dow FROM a)", "DAY_OF_WEEK(a)")
             for read in dialects:
                 for write in dialects + ["", "hive", "spark"]:
+                    # docs/fixes.md: the day of a date is the date, which sqlglot writes as a NULL `TRUNC`
+                    day = write == "spark" and sql == "SELECT date_trunc('day', CAST(d AS DATE))"
+                    expected = "SELECT CAST(d AS DATE)" if day else theirs
                     for options in ({}, {"pretty": True}):
                         compared += self.check(
-                            lambda m: m.transpile(theirs if m is sqlglot else sql, read=read, write=write, **options),
+                            lambda m: m.transpile(expected if m is sqlglot else sql, read=read, write=write, **options),
                             (sql, read, write, options),
                         )
         self.assertGreater(compared, len(PRESTO_SQL) * 20)

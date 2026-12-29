@@ -136,9 +136,13 @@ impl Parser {
         }
         if self
             .ast
-            .is_any(call, &[Kind::StrPosition, Kind::Quantile, Kind::Reduce])
+            .is_any(call, &[Kind::StrPosition, Kind::Quantile, Kind::Reduce, Kind::DateTrunc])
         {
             self.note_spark(call);
+        }
+        // spark2 too, whose `TRUNC` is as NULL as theirs
+        if self.ast.is(call, Kind::DateTrunc) && self.dialect.data.name == "spark2" {
+            self.ast[call].meta.insert(FROM_SPARK.into(), true);
         }
         if !self.ast.is(call, Kind::RegexpReplace) {
             return;
