@@ -1,6 +1,7 @@
 """Silent wrong results, most of them shared with sqlglot (`docs/fixes.md`). DuckDB decides."""
 
 import logging
+import re
 import sqlite3
 import time
 
@@ -512,3 +513,29 @@ def test_a_float_literal_keeps_its_group_where_nothing_is_typed(condition: str) 
     out = optimize(sql, schema={"t": {"id": "INT", "d": "DOUBLE", "i": "INT"}}, dialect="duckdb").sql("duckdb")
 
     assert db.execute(out).fetchall() == db.execute(sql).fetchall()
+
+
+@pytest.mark.parametrize("write", ["tsql", "fabric", "trino", "postgres", "mysql"])
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT * FROM t QUALIFY row_number() OVER (PARTITION BY j ORDER BY id) = 1 ORDER BY t.id LIMIT 9",
+        "SELECT * FROM t AS s QUALIFY row_number() OVER (PARTITION BY j ORDER BY id) = 1 ORDER BY s.i + 0 LIMIT 9",
+        "SELECT * FROM t JOIN u ON t.j = u.j QUALIFY row_number() OVER (PARTITION BY t.j ORDER BY t.id) = 1 "
+        "ORDER BY u.id LIMIT 9",
+        "SELECT * FROM t QUALIFY row_number() OVER (PARTITION BY j ORDER BY id) = 1 ORDER BY sum(i) OVER () LIMIT 9",
+        "SELECT DISTINCT ON (j) * FROM t ORDER BY j, t.id LIMIT 2",
+    ],
+)
+def test_an_order_stays_with_its_limit(sql: str, write: str) -> None:
+    [out] = ferrosql.transpile(sql, read="duckdb", write=write)
+    if "DISTINCT ON" in out:  # written as it is
+        return
+    head, rest = out.split("FROM (", 1)
+    inside, tail = rest.rsplit(") AS _t ", 1)
+    outside = head + tail
+    limited = lambda part: any(word in part for word in (" LIMIT ", " TOP ", " FETCH "))
+    ordered = lambda part: " ORDER BY " in re.sub(r"OVER \([^()]*(?:\([^()]*\)[^()]*)*\)", "", part)
+
+    assert ordered(inside) == limited(inside), out
+    assert ordered(outside) == limited(outside), out

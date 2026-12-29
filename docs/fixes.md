@@ -169,6 +169,8 @@ them unless said otherwise. No `FIXES` entry:
   not an output column (an aggregate, a window, a column an alias hides) is computed inside as a helper column and
   sorted by outside, and `DISTINCT ON` with `QUALIFY` filters before it picks the first rows. Without a limit the
   order is only repeated outside if every key is an output column; sqlglot's tests pin the other outputs.
+  With a limit the order goes outside also under `SELECT *`: a key which cannot be written there (a column of one
+  side of a join, an aggregate, a window) is a helper column. T-SQL rejects an `ORDER BY` left inside.
   Where alias column names move into a query (SQLite), a sort or `DISTINCT ON` key naming an old column follows.
 - [#9605](https://github.com/tobymao/sqlglot/issues/9605): `lineage` follows a column of `UNION BY NAME` by its
   name, and knows the columns only the right operand has, also below other set operations. It still raises, as

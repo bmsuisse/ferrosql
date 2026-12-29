@@ -632,13 +632,15 @@ fn order_outside(
     outputs: &[NodeId],
     mut must: bool,
 ) -> Result<bool, SqlglotError> {
+    let mut cut = false;
     for key in ["limit", "offset"] {
-        if let Some(cut) = ast.child(inner, key) {
-            ast.pop(cut);
-            ast.set(outer, key, cut);
-            must = true;
+        if let Some(node) = ast.child(inner, key) {
+            ast.pop(node);
+            ast.set(outer, key, node);
+            cut = true;
         }
     }
+    must |= cut;
     let distinct = ast.child(outer, "distinct");
     let on = distinct.and_then(|distinct| ast.child(distinct, "on"));
     for key in on.map_or_else(Vec::new, |on| nodes(ast, on, "expressions")) {
@@ -658,12 +660,18 @@ fn order_outside(
         let Some(key) = ast.child(ordered, "this") else {
             return Ok(false);
         };
-        let found = output_column(ast, key, outputs).or_else(|| {
+        let mut found = output_column(ast, key, outputs);
+        if found.is_none() && returns_all(ast, inner, outputs, must) {
             let bare = ast.is(key, Kind::Column) && ast.text(key, "table").is_empty();
-            (bare && returns_all(ast, inner, outputs, must)).then(|| ast.copy(key))
-        });
-        // A helper would show under `*`, and cannot read a name which may be an alias alone
-        let helper = !star && !may_read_alias(ast, key, outputs);
+            found = match bare {
+                true => Some(ast.copy(key)),
+                false if must => unqualified(ast, inner, key),
+                false => None,
+            };
+        }
+        // A helper would show under `*`: only where a limit needs the order outside, as
+        // T-SQL rejects an `ORDER BY` left behind. It cannot read a name which may be an alias alone
+        let helper = (!star || cut && distinct.is_none()) && !may_read_alias(ast, key, outputs);
         if found.is_none() && (!must || (!helper && distinct.is_none())) {
             return Ok(false);
         }
@@ -693,6 +701,35 @@ fn order_outside(
     let order = make!(ast, Kind::Order, expressions = ordered_outside);
     ast.set(outer, "order", order);
     Ok(true)
+}
+
+/// `key` without its qualifiers, where `*` of the only source of `inner` shows what it reads.
+fn unqualified(ast: &mut Ast, inner: NodeId, key: NodeId) -> Option<NodeId> {
+    if ast.get(inner, "joins").truthy() || ast.get(inner, "laterals").truthy() {
+        return None;
+    }
+    let source = ast
+        .child(inner, "from_")
+        .and_then(|from| ast.child(from, "this"))?;
+    let name = ast.alias_or_name(source);
+    let kinds = [Kind::AggFunc, Kind::Window, Kind::Query];
+    let elsewhere = |column: NodeId| {
+        let table = ast.text(column, "table");
+        !table.is_empty() && !table.eq_ignore_ascii_case(name)
+    };
+    if ast.find(key, &kinds, true).is_some()
+        || ast.find_all(key, &[Kind::Column], true).any(elsewhere)
+    {
+        return None;
+    }
+    let copy = ast.copy(key);
+    let columns: Vec<_> = ast.find_all(copy, &[Kind::Column], true).collect();
+    for column in columns {
+        for part in ["table", "db", "catalog"] {
+            ast.set(column, part, Value::None);
+        }
+    }
+    Some(copy)
 }
 
 /// `key` as a query around the one selecting `outputs` reads it, where it is one of them: a
