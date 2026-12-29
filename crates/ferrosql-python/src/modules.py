@@ -152,6 +152,9 @@ def install_as_sqlglot():
         package, _, path = name.partition(".")
         if package == "ferrosql" and path and not path.startswith(("_", "ferrosql")):
             sys.modules[f"sqlglot.{path}"] = module
+    # sqlglot's home of `Resolver`; not a `ferrosql` module, each of which has a type stub
+    resolver = sys.modules["ferrosql.optimizer.qualify_columns"]
+    sys.modules["sqlglot.optimizer.resolver"] = sys.modules["ferrosql.optimizer"].resolver = resolver
 
 
 # Import paths of sqlglot. Called once the whole package exists.

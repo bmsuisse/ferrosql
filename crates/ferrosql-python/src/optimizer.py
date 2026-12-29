@@ -1219,7 +1219,6 @@ class Simplifier:
 
 
 _module("optimizer.qualify_columns", Resolver=Resolver)
-_module("optimizer.resolver", Resolver=Resolver)
 _module("optimizer.optimize_joins", _is_reorderable)
 _module("optimizer.simplify", Simplifier=Simplifier)
 _module("schema", exp.nested_set)

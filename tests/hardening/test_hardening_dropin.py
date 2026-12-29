@@ -383,6 +383,9 @@ from sqlglot.errors import ParseError
 from sqlglot.expressions import Select
 from sqlglot.lineage import lineage
 from sqlglot.optimizer.qualify import qualify
+from sqlglot.optimizer import resolver
+from sqlglot.optimizer.resolver import Resolver
+assert resolver.Resolver is Resolver
 
 assert short is sqlglot.expressions is ferrosql.expressions
 assert DuckDB is ferrosql.dialects.DuckDB and ParseError is ferrosql.ParseError
