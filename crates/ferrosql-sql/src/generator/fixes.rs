@@ -136,6 +136,12 @@ impl Generator {
             ("tsql" | "fabric", Kind::CurrentDate) if self.ast.child(id, "this").is_none() => {
                 return Some(Ok("CAST(GETDATE() AS DATE)".to_owned()));
             }
+            // SQL Server has no `+` or `-` on a date
+            ("tsql" | "fabric", Kind::Add | Kind::Sub) => {
+                if let Some(sql) = self.current_date_arithmetic(id).transpose() {
+                    return Some(sql);
+                }
+            }
             // Bare `BEGIN` opens a compound statement in Databricks
             ("databricks", Kind::Transaction) if self.ast.get(id, "modes").items().is_empty() => {
                 return Some(Ok("BEGIN TRANSACTION".to_owned()));
@@ -230,6 +236,104 @@ impl Generator {
                 })
             }),
         }
+    }
+
+    /// `+` or `-` with `CURRENT_DATE` for SQL Server. `None` to write it as it stands.
+    fn current_date_arithmetic(&mut self, id: NodeId) -> Result<Option<String>, SqlglotError> {
+        let (Some(left), Some(right)) =
+            (self.ast.child(id, "this"), self.ast.child(id, "expression"))
+        else {
+            return Ok(None);
+        };
+        let add = self.ast.is(id, Kind::Add);
+        let from_left = self.yields_current_date(left);
+        if !from_left && !self.yields_current_date(right) {
+            return Ok(None);
+        }
+        let (date, days) = match from_left {
+            true => (left, right),
+            false => (right, left),
+        };
+        if (add || from_left) && self.counts_days(days, add) {
+            let mut count = self.sql(days)?;
+            if !add {
+                count = match self.ast[days].kind {
+                    Kind::Literal | Kind::Paren => format!("-{count}"),
+                    _ => format!("-({count})"),
+                };
+            }
+            let date = self.sql(date)?;
+            return Ok(Some(format!("DATEADD(DAY, {count}, {date})")));
+        }
+        if !add && self.is_date(left) && self.is_date(right) {
+            let (left, right) = (self.sql(left)?, self.sql(right)?);
+            return Ok(Some(format!("DATEDIFF(DAY, {right}, {left})")));
+        }
+        // The other operand may be anything: keep `GETDATE()`, which has both operators
+        self.unsupported("Arithmetic on CURRENT_DATE")?;
+        let mut spine = vec![left, right];
+        while let Some(node) = spine.pop() {
+            match self.ast[node].kind {
+                Kind::CurrentDate if self.ast.child(node, "this").is_none() => {
+                    let now = self.ast.create(Kind::CurrentTimestamp, []);
+                    self.ast.replace(node, now);
+                }
+                Kind::Paren | Kind::Add | Kind::Sub => spine.extend(
+                    ["this", "expression"]
+                        .iter()
+                        .filter_map(|key| self.ast.child(node, key)),
+                ),
+                _ => {}
+            }
+        }
+        Ok(None)
+    }
+
+    fn yields_current_date(&self, id: NodeId) -> bool {
+        let sides = || {
+            Some((
+                self.ast.child(id, "this")?,
+                self.ast.child(id, "expression")?,
+            ))
+        };
+        match self.ast[id].kind {
+            Kind::CurrentDate => self.ast.child(id, "this").is_none(),
+            Kind::Paren => self
+                .ast
+                .child(id, "this")
+                .is_some_and(|this| self.yields_current_date(this)),
+            Kind::Add => sides().is_some_and(|(left, right)| {
+                self.yields_current_date(left) && self.counts_days(right, true)
+                    || self.yields_current_date(right) && self.counts_days(left, true)
+            }),
+            Kind::Sub => sides().is_some_and(|(left, right)| {
+                self.yields_current_date(left) && self.counts_days(right, false)
+            }),
+            _ => false,
+        }
+    }
+
+    /// A number of days. A column is one when added, as two dates cannot be.
+    fn counts_days(&self, id: NodeId, added: bool) -> bool {
+        match self.ast[id].kind {
+            Kind::Literal => {
+                !self.ast.is_string(id) && self.ast.name(id).bytes().all(|b| b.is_ascii_digit())
+            }
+            Kind::Placeholder | Kind::Parameter => true,
+            Kind::Column => added,
+            Kind::Neg | Kind::Paren | Kind::Add | Kind::Sub | Kind::Mul => ["this", "expression"]
+                .iter()
+                .filter_map(|key| self.ast.child(id, key))
+                .all(|child| self.counts_days(child, added)),
+            _ => false,
+        }
+    }
+
+    fn is_date(&self, id: NodeId) -> bool {
+        let to = |cast| self.ast.child(cast, "to");
+        self.yields_current_date(id)
+            || self.ast.is(id, Kind::Cast)
+                && to(id).is_some_and(|to| self.ast.get(to, "this").as_dtype() == Some(DType::DATE))
     }
 
     fn skips_nulls_in_window(&self, id: NodeId) -> bool {

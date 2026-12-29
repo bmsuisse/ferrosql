@@ -404,3 +404,39 @@ def test_a_rewritten_create_keeps_or_reports_masks_and_row_filters(sql: str) -> 
         if not all(clause in out for clause in clauses):
             with pytest.raises(SqlglotError):
                 ferrosql.transpile(sql, read="databricks", write=write, unsupported_level=ErrorLevel.RAISE)
+
+
+@pytest.mark.parametrize(
+    ("sql", "out"),
+    [
+        ("SELECT CURRENT_DATE - 1", "SELECT DATEADD(DAY, -1, CAST(GETDATE() AS DATE))"),
+        ("SELECT CURRENT_DATE + 1", "SELECT DATEADD(DAY, 1, CAST(GETDATE() AS DATE))"),
+        ("SELECT 1 + CURRENT_DATE", "SELECT DATEADD(DAY, 1, CAST(GETDATE() AS DATE))"),
+        ("SELECT CURRENT_DATE + n FROM t", "SELECT DATEADD(DAY, n, CAST(GETDATE() AS DATE)) FROM t"),
+        ("SELECT CURRENT_DATE - 1 - 2", "SELECT DATEADD(DAY, -2, DATEADD(DAY, -1, CAST(GETDATE() AS DATE)))"),
+        ("SELECT CURRENT_DATE - (1 + 2)", "SELECT DATEADD(DAY, -(1 + 2), CAST(GETDATE() AS DATE))"),
+        ("SELECT CURRENT_DATE - DATE '2024-01-01'",
+         "SELECT DATEDIFF(DAY, CAST('2024-01-01' AS DATE), CAST(GETDATE() AS DATE))"),
+        ("SELECT DATE '2024-01-01' - CURRENT_DATE",
+         "SELECT DATEDIFF(DAY, CAST(GETDATE() AS DATE), CAST('2024-01-01' AS DATE))"),
+    ],
+)
+def test_arithmetic_on_the_tsql_current_date(sql: str, out: str) -> None:
+    for write in ("tsql", "fabric"):
+        assert one(sql, "postgres", write) == out
+
+
+@pytest.mark.parametrize(
+    ("sql", "out"),
+    [
+        # a column may be a date or a number of days: as before, on the datetime
+        ("SELECT CURRENT_DATE - d FROM t", "SELECT GETDATE() - d FROM t"),
+        ("SELECT d - CURRENT_DATE FROM t", "SELECT d - GETDATE() FROM t"),
+        ("SELECT CURRENT_DATE - 1 - d FROM t", "SELECT GETDATE() - 1 - d FROM t"),
+        ("SELECT CURRENT_DATE - INTERVAL '1 day'", "SELECT GETDATE() - INTERVAL '1' DAY"),
+    ],
+)
+def test_unknown_arithmetic_on_the_tsql_current_date_is_reported(sql: str, out: str) -> None:
+    assert one(sql, "postgres", "tsql") == out
+    with pytest.raises(SqlglotError):
+        ferrosql.transpile(sql, read="postgres", write="tsql", unsupported_level=ErrorLevel.RAISE)
