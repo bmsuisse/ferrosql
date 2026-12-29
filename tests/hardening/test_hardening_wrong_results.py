@@ -484,3 +484,13 @@ def test_using_after_a_comma_reads_the_tables_after_it(sql: str) -> None:
     out = optimize(sql, schema=schema, dialect="duckdb").sql("duckdb")
 
     assert db.execute(out).fetchall() == db.execute(sql).fetchall()
+
+
+def test_swapped_sqlite_comparisons_stay_grouped() -> None:
+    db = sqlite3.connect(":memory:")
+    db.execute("CREATE TABLE t(a INT, b INT, c INT)")
+    db.executemany("INSERT INTO t VALUES (?, ?, ?)", [(1, 1, 0), (2, 3, 0), (1, 1, 1)])
+    sql = "SELECT a = b <> c FROM t"
+    out = optimize(sql, schema={"t": {"a": "INT", "b": "INT", "c": "INT"}}, dialect="sqlite").sql("sqlite")
+
+    assert db.execute(out).fetchall() == db.execute(sql).fetchall()

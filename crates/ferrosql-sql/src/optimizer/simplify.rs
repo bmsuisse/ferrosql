@@ -2007,21 +2007,20 @@ impl<'a> Simplifier<'a> {
             } else {
                 return Ok(eval_boolean(ast, expression, &num_a, &num_b));
             };
+            let folded = ast.literal_number(&result.to_string());
             // Engines read `1E-7` as a float; operands without an exponent are decimals
             let digits = |ast: &Ast, id| match ast.child(id, "this") {
                 Some(literal) if ast.is(id, Kind::Neg) => literal,
                 _ => id,
             };
-            // A float folded in decimal arithmetic would round differently and become an integer
-            if [a, b]
-                .iter()
-                .any(|&id| ast.name(digits(ast, id)).contains(['e', 'E']))
-            {
-                return Ok(None);
-            }
-            let folded = ast.literal_number(&result.to_string());
+            let exponent = |ast: &Ast, id| ast.name(digits(ast, id)).contains(['e', 'E']);
             let digits = digits(ast, folded);
-            if let Some(plain) = positional(ast.name(digits)) {
+            if exponent(ast, a) || exponent(ast, b) {
+                // `1e0 * 2` must not become the integer `2`, which overflows where a float does not
+                if !ast.is(expression, Kind::Div) && !ast.name(digits).contains(['.', 'e', 'E']) {
+                    return Ok(None);
+                }
+            } else if let Some(plain) = positional(ast.name(digits)) {
                 ast.set(digits, "this", plain);
             }
             return Ok(Some(folded));

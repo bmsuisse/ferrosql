@@ -84,6 +84,10 @@ WRONG_RESULTS = (
     "SELECT y.x[1] FROM (SELECT [1] AS x) AS s",
     ("1.5 / 0.5", "duckdb"),
     ("6.0 / 2", "duckdb"),
+    # sqlglot writes `c <> a = b` for `c <> (a = b)`, which reads as `(c <> a) = b`
+    "F(1 + 1, a % b, a || b, a = b <> c, -a, +a, ~a, NOT a) + 0",
+    # a `USING` after a comma reads the table after it, sqlglot reads the one before
+    ("qualify_columns", "SELECT zz FROM x, y JOIN unknown USING (b)"),
 )
 
 # test_hardening_wrong_results.py: ORDER BY and LIMIT stay outside the DISTINCT ON emulation
