@@ -5,6 +5,7 @@ mod anonymize;
 mod api;
 mod batch;
 mod check;
+mod code;
 mod errors;
 mod expressions;
 mod facts;

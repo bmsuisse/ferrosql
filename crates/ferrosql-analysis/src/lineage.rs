@@ -151,11 +151,40 @@ pub fn lineage_of(
 pub fn lineage_in(
     column: Option<&str>,
     ast: &mut Ast,
-    mut expression: NodeId,
+    expression: NodeId,
     schema: &mut MappingSchema,
     dialect: &Dialect,
     options: Options<'_>,
 ) -> Res<Graph> {
+    let found = build(column, ast, expression, schema, dialect, options, None);
+    Ok(found?.0)
+}
+
+/// [`lineage_in`] without the copies of `trim_selects`, for a caller which lets nobody at the tree
+/// before it has made them: each node listed still has its whole query as `source`, and needs
+/// [`trim_source`] of it and `expression`, in the order given.
+#[doc(hidden)]
+pub fn lineage_deferred(
+    column: Option<&str>,
+    ast: &mut Ast,
+    expression: NodeId,
+    schema: &mut MappingSchema,
+    dialect: &Dialect,
+    options: Options<'_>,
+) -> Res<(Graph, Vec<usize>)> {
+    let deferred = Some(Vec::new());
+    build(column, ast, expression, schema, dialect, options, deferred)
+}
+
+fn build(
+    column: Option<&str>,
+    ast: &mut Ast,
+    mut expression: NodeId,
+    schema: &mut MappingSchema,
+    dialect: &Dialect,
+    options: Options<'_>,
+    deferred: Option<Vec<usize>>,
+) -> Res<(Graph, Vec<usize>)> {
     if !options.sources.is_empty() {
         let mut sources = Vec::new();
         for &(name, query) in options.sources {
@@ -175,12 +204,12 @@ pub fn lineage_in(
     if !options.qualified {
         expression = qualify(ast, expression, dialect, schema, options.qualify)?;
     }
-    let build = |message: &str| SqlglotError::Other(message.to_owned());
+    let fail = |message: &str| SqlglotError::Other(message.to_owned());
     let (scopes, root) = build_scope(ast, expression)?
-        .ok_or_else(|| build("Cannot build lineage, sql must be SELECT"))?;
+        .ok_or_else(|| fail("Cannot build lineage, sql must be SELECT"))?;
     let selectable = scopes[root].expression;
     if !ast.is(selectable, Kind::Selectable) {
-        return Err(build("Cannot build lineage, sql must be a query"));
+        return Err(fail("Cannot build lineage, sql must be a query"));
     }
     let projections = output_projections(ast, selectable)?;
     let names: Vec<String> = match column {
@@ -222,6 +251,7 @@ pub fn lineage_in(
         nodes: Vec::new(),
         finished: Vec::new(),
         cache: HashMap::new(),
+        deferred,
     };
     let mut roots = Vec::new();
     for name in names {
@@ -232,11 +262,12 @@ pub fn lineage_in(
             None => roots.push((name, node)),
         }
     }
-    Ok(Graph {
+    let graph = Graph {
         nodes: builder.nodes,
         roots,
         finished: builder.finished,
-    })
+    };
+    Ok((graph, builder.deferred.unwrap_or_default()))
 }
 
 /// The case normalized name of a table, without quotes.
@@ -401,6 +432,8 @@ struct Builder<'a> {
     nodes: Vec<Node>,
     finished: Vec<usize>,
     cache: HashMap<CacheKey, usize>,
+    /// See [`lineage_deferred`]; `None` copies at once.
+    deferred: Option<Vec<usize>>,
 }
 
 /// What the columns of one select are followed through.
@@ -425,6 +458,15 @@ impl Builder<'_> {
             reference_node_name: step.reference_node_name.clone().unwrap_or_default(),
         });
         self.nodes.len() - 1
+    }
+
+    /// Makes the deferred copies, before something they must not show.
+    fn flush(&mut self) -> Res<()> {
+        for node in self.deferred.iter_mut().flat_map(|nodes| nodes.drain(..)) {
+            let node = &mut self.nodes[node];
+            node.source = trim_source(self.ast, node.source, node.expression)?;
+        }
+        Ok(())
     }
 
     fn link(&mut self, from: Option<usize>, to: usize) {
@@ -651,6 +693,7 @@ impl Builder<'_> {
                         .ast
                         .to_identifier(Name::Str(&table), None, true)
                         .map_err(expr_error)?;
+                    self.flush()?;
                     self.ast.set(column, "table", identifier);
                 }
             }
@@ -1023,18 +1066,12 @@ fn to_node(builder: &mut Builder<'_>, mut step: Step) -> Res<usize> {
         return builder.set_operation(step, key, select);
     }
 
-    let source = if builder.trim_selects && builder.ast.is(query, Kind::Select) {
-        // Only the followed column is projected in the copy. Its projections are moved out first,
-        // since copying them at every step is quadratic in the width of the select.
-        let projections = take_expressions(builder.ast, query);
-        let source = builder.ast.copy(query);
-        if let Some(Value::List(list)) = builder.ast[query].args.get_mut("expressions") {
-            *list = projections;
-        }
-        builder
-            .ast
-            .query_select(source, &[select], false, false)
-            .map_err(expr_error)?
+    let trim = builder.trim_selects && builder.ast.is(query, Kind::Select);
+    // A select which is the query itself ends up inside its copy, which therefore can't wait
+    let defer = trim && builder.deferred.is_some() && select != query;
+    let source = if trim && !defer {
+        builder.flush()?;
+        trim_source(builder.ast, query, select)?
     } else {
         query
     };
@@ -1043,6 +1080,9 @@ fn to_node(builder: &mut Builder<'_>, mut step: Step) -> Res<usize> {
         _ => step.column.to_string(),
     };
     let node = builder.push(name, select, source, &step);
+    if defer && let Some(nodes) = &mut builder.deferred {
+        nodes.push(node);
+    }
     builder.link(step.upstream, node);
     builder.follow_subqueries(node, step.scope, select)?;
 
@@ -1064,6 +1104,20 @@ fn to_node(builder: &mut Builder<'_>, mut step: Step) -> Res<usize> {
     builder.cache.insert(key, node);
     builder.finished.push(node);
     Ok(node)
+}
+
+/// The `source` of a step through the select `query`: a copy of it which projects `select` alone.
+#[doc(hidden)]
+pub fn trim_source(ast: &mut Ast, query: NodeId, select: NodeId) -> Res<NodeId> {
+    // The projections are moved out first, since copying them at every step is quadratic in the
+    // width of the select.
+    let projections = take_expressions(ast, query);
+    let source = ast.copy(query);
+    if let Some(Value::List(list)) = ast[query].args.get_mut("expressions") {
+        *list = projections;
+    }
+    let trimmed = ast.query_select(source, &[select], false, false);
+    trimmed.map_err(expr_error)
 }
 
 /// Empties the `expressions` list of `query`, keeping its position among the args.

@@ -36,12 +36,14 @@ impl Ast {
     pub fn copy_from(&mut self, source: &Ast, id: NodeId) -> NodeId {
         let node = &source[id];
         let copy = self.push(node.kind);
-        self[copy].subclass = node.subclass;
-        self[copy].comments = node.comments.clone();
-        self[copy].dtype = node.dtype.map(|dtype| self.copy_from(source, dtype));
+        self.node_mut(copy).subclass = node.subclass;
+        self.node_mut(copy).comments = node.comments.clone();
+        self.node_mut(copy).dtype = node.dtype.map(|dtype| self.copy_from(source, dtype));
         for (key, value) in node.meta.iter() {
             let value = self.value_from(source, value);
-            self[copy].meta.insert(key.to_owned().into(), value);
+            self.node_mut(copy)
+                .meta
+                .insert(key.to_owned().into(), value);
         }
         for (key, value) in &node.args.0 {
             match value {
@@ -50,13 +52,15 @@ impl Ast {
                     self.set(copy, key.clone(), child);
                 }
                 Value::List(values) => {
-                    self[copy].args.insert(key.clone(), Value::List(Vec::new()));
+                    self.node_mut(copy)
+                        .args
+                        .insert(key.clone(), Value::List(Vec::new()));
                     for value in values {
                         let value = self.value_from(source, value);
                         self.append(copy, key.clone(), value);
                     }
                 }
-                value => self[copy].args.insert(key.clone(), value.clone()),
+                value => self.node_mut(copy).args.insert(key.clone(), value.clone()),
             }
         }
         copy
