@@ -381,7 +381,11 @@ def test_a_deterministic_function_which_reads_a_table_is_stable():
         ("SELECT CAST(a AS ARRAY<INT>)[0] FROM t", "SELECT (CAST(a AS INT[]))[1] FROM t"),
         ("SELECT SPLIT(a, ',')[0] FROM t", "SELECT (REGEXP_SPLIT_TO_ARRAY(a, ','))[1] FROM t"),
         ("SELECT SPLIT(a, ',', -1) FROM t", "SELECT REGEXP_SPLIT_TO_ARRAY(a, ',') FROM t"),
-        ("SELECT a.b.c, xs[0].y, (a + 1)[0] FROM t", "SELECT a.b.c, xs[1].y, (a + 1)[0] FROM t"),
+        ("SELECT a.b.c, xs[0].y FROM t", "SELECT a.b.c, xs[1].y FROM t"),
+        (
+            "SELECT COLLECT_LIST(n)[0] FROM t",
+            "SELECT (ARRAY_AGG(n) FILTER(WHERE n IS NOT NULL))[1] FROM t",
+        ),
     ],
 )
 def test_a_field_or_index_of_an_expression_is_parenthesized_for_postgres(sql, expected):
@@ -394,6 +398,10 @@ def test_a_field_or_index_of_an_expression_is_parenthesized_for_postgres(sql, ex
         "SELECT MAP('a', 1) FROM t",
         "SELECT MAP('a', 1)[b] FROM t",
         "SELECT MAP_KEYS(m) FROM t",
+        "SELECT COALESCE(xs, ys)[0] FROM t",
+        "SELECT CASE WHEN a THEN xs ELSE ys END[0] FROM t",
+        "SELECT f(a)[i] FROM t",
+        "SELECT (SELECT xs FROM t)[0]",
         "SELECT MAP_VALUES(m) FROM t",
         "SELECT STR_TO_MAP(a) FROM t",
         "SELECT MAP_CONTAINS_KEY(m, 1) FROM t",
@@ -451,6 +459,18 @@ def test_time_travel_between_databricks_and_duckdb(databricks, duck):
     assert " AT (" not in back
 
 
+def test_a_comment_after_time_travel_is_kept():
+    for read, write, clause in [("databricks", "duckdb", "@v3"), ("duckdb", "databricks", " AT (VERSION => 3)")]:
+        assert "/* why */" in ferrosql.transpile(f"SELECT * FROM t{clause} -- why", read=read, write=write)[0]
+
+
+def test_postgres_keeps_a_number_and_its_own_index():
+    assert ferrosql.transpile("SELECT @1.5", read="duckdb", write="postgres") == ["SELECT ABS(1.5)"]
+    sql = "SELECT (F(a))[1], (F(a))[i] FROM t"
+    level = ferrosql.ErrorLevel.RAISE
+    assert ferrosql.transpile(sql, read="postgres", write="postgres", unsupported_level=level) == [sql]
+
+
 def test_an_at_sign_elsewhere_is_no_version():
     for sql in ["SELECT * FROM t @ v3", "SELECT * FROM t@w"]:
         assert "VERSION" not in ferrosql.transpile(sql, read="databricks", write="databricks")[0]
@@ -474,7 +494,7 @@ def test_a_star_over_a_struct_runs_in_duckdb(sql, rows):
     assert _rows(TABLE, _to(sql, "duckdb")) == rows
 
 
-@pytest.mark.parametrize("sql", ["SELECT col.y.* FROM t", "SELECT a.b.* FROM t AS s"])
+@pytest.mark.parametrize("sql", ["SELECT col.y.* FROM t", "SELECT a.b.* FROM t AS s", "SELECT s.col.* EXCEPT (x) FROM t AS s"])
 def test_a_star_over_a_struct_of_an_unknown_relation_is_unsupported(sql):
     with pytest.raises(UnsupportedError):
         _to(sql, "duckdb")

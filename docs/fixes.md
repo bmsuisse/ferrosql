@@ -208,8 +208,10 @@ sqlglot does the same as before these fixes in every case (`tests/hardening/test
   (<https://docs.snowflake.com/en/sql-reference/constructs/join>); MySQL and Databricks document it
   (<https://dev.mysql.com/doc/refman/8.4/en/join.html>).
 - PostgreSQL takes a field or an index only of a name or of parentheses, so `f(a).b` is `(F(a)).b` and an index of a
-  call or cast is `(..)[1]` (<https://www.postgresql.org/docs/current/sql-expressions.html#FIELD-SELECTION>). Spark's
-  `SPLIT` by a regular expression is `REGEXP_SPLIT_TO_ARRAY`, with a limit unsupported. Map functions are unsupported.
+  call or cast is `(..)[1]` (<https://www.postgresql.org/docs/current/sql-expressions.html#FIELD-SELECTION>). Where
+  the index is not known to be of a list, it stays and is unsupported: PostgreSQL would answer `NULL` for `(f(a))[0]`.
+  Spark's `SPLIT` by a regular expression is `REGEXP_SPLIT_TO_ARRAY`, with a limit unsupported. Map functions are
+  unsupported.
 - PostgreSQL functions and procedures: `READS SQL DATA`, `MODIFIES SQL DATA`, `CONTAINS SQL` and `NO SQL` only
   describe the body and are dropped, `SQL SECURITY x` is `SECURITY x`, and Spark's `DETERMINISTIC` of a function which
   reads a table is `STABLE`, not `IMMUTABLE`. `LANGUAGE PYTHON|SCALA|JAVA|R` is unsupported.

@@ -523,6 +523,8 @@ impl Generator {
                 .ast
                 .child(base, "expression")
                 .is_none_or(|field| !self.ast.is(field, Kind::Func)),
+            // `@1.5` is read as `1` and `.5`
+            Kind::Literal => !self.ast.is_string(base),
             kind => matches!(
                 kind,
                 Kind::Column
@@ -597,6 +599,8 @@ impl Generator {
                 kind = "AS OF"
             ),
         };
+        let comments = self.ast.pop_comments(clause);
+        self.ast.add_comments(travel, &comments, false);
         self.ast.pop(clause);
         self.ast.set(table, to, travel);
         Ok(())
@@ -623,7 +627,7 @@ impl Generator {
                 continue;
             }
             let plain = self.ast.child(projection, "this").is_some_and(|star| {
-                ["except", "replace", "rename"]
+                ["except_", "replace", "rename"]
                     .iter()
                     .all(|key| !self.flag(star, key))
             });
@@ -704,11 +708,11 @@ impl Generator {
                     let data = self.ast.name(property).starts_with("READS");
                     self.ast.pop(property);
                     if data {
-                        self.stable_if_immutable(properties);
+                        self.stable_if_immutable(properties, false);
                     }
                 }
                 // Spark's `DETERMINISTIC` may read tables, PostgreSQL's `IMMUTABLE` may not
-                Kind::StabilityProperty if reads => self.stable_if_immutable(properties),
+                Kind::StabilityProperty if reads => self.stable_if_immutable(properties, true),
                 Kind::LanguageProperty => {
                     let language = self.ast.child(property, "this");
                     let language = language.map_or("", |name| self.ast.name(name));
@@ -726,13 +730,13 @@ impl Generator {
         Ok(())
     }
 
-    fn stable_if_immutable(&mut self, properties: NodeId) {
+    fn stable_if_immutable(&mut self, properties: NodeId, only_spark: bool) {
         let immutable = self
             .nodes(properties, "expressions")
             .into_iter()
             .find(|&property| {
                 self.ast.is(property, Kind::StabilityProperty)
-                    && self.ast[property].meta.get(FROM_SPARK).truthy()
+                    && (!only_spark || self.ast[property].meta.get(FROM_SPARK).truthy())
                     && self.ast.name(property) == "IMMUTABLE"
             });
         if let Some(property) = immutable {
