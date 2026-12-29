@@ -155,7 +155,7 @@ pub(super) fn is_comma(ast: &Ast, join: NodeId) -> bool {
 }
 
 /// Whether a RIGHT or FULL join comes after `join` in the same list (sqlglot #9006).
-fn is_followed_by_right_or_full(ast: &Ast, join: NodeId) -> bool {
+pub(super) fn is_followed_by_right_or_full(ast: &Ast, join: NodeId) -> bool {
     let (Some(parent), Some(index)) = (ast[join].parent, ast[join].index) else {
         return false;
     };

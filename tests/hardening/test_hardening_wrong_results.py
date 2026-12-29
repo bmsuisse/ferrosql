@@ -339,3 +339,13 @@ def test_right_operand_keeps_its_parentheses(sql):
 def test_negated_constant_sort_key_is_no_position(con, sql):
     out = optimized(sql)
     assert con.execute(out).fetchall() == con.execute(sql).fetchall(), out
+
+
+def test_filtered_comma_source_before_a_right_join_stays_a_subquery():
+    con = duckdb.connect()
+    con.execute("CREATE TABLE a(x INT); INSERT INTO a VALUES (1), (2)")
+    con.execute("CREATE TABLE b(y INT); INSERT INTO b VALUES (10), (20)")
+    con.execute("CREATE TABLE c(z INT); INSERT INTO c VALUES (10), (20), (30)")
+    sql = "SELECT a.x, s.y, c.z FROM a, (SELECT b.y AS y FROM b WHERE b.y > 10) AS s RIGHT JOIN c ON s.y = c.z"
+    out = optimized(sql)
+    assert sorted(con.execute(out).fetchall(), key=repr) == sorted(con.execute(sql).fetchall(), key=repr), out

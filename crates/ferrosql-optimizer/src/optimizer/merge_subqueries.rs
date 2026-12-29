@@ -4,7 +4,7 @@ use ferrosql_sql::ast::nodes;
 use ferrosql_sql::trie::{FastMap as HashMap, FastSet as HashSet};
 
 use super::helpers::{has_implicit_grouping, is_implicit_group_by_all, projection_has_aggregate};
-use super::optimize_joins::is_comma;
+use super::optimize_joins::{is_comma, is_followed_by_right_or_full};
 use super::scope::{
     Dict, ScopeId, ScopeType, Scopes, Source, expr_error, find_new_name, traverse_scope,
     walk_in_scope,
@@ -465,7 +465,10 @@ fn mergeable(
     if is_join
         && (!joins.is_empty()
             || (where_.is_some()
-                && ["FULL", "LEFT", "RIGHT"].contains(&ast.side(from_or_join).as_str())))
+                && (["FULL", "LEFT", "RIGHT"].contains(&ast.side(from_or_join).as_str())
+                    // the filter would turn the comma into a JOIN, which binds tighter
+                    || (is_comma(ast, from_or_join)
+                        && is_followed_by_right_or_full(ast, from_or_join)))))
     {
         return Ok(false);
     }

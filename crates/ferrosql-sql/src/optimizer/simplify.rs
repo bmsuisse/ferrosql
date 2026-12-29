@@ -334,6 +334,14 @@ fn simplify_parens(ast: &mut Ast, expression: NodeId, dialect: &Dialect) -> Rule
     Ok(expression)
 }
 
+/// `1.5E-7` written `0.00000015`.
+fn positional(number: &str) -> Option<String> {
+    let (mantissa, power) = number.split_once("E-")?;
+    let zeros = "0".repeat(power.parse::<usize>().ok()?.saturating_sub(1));
+    let digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
+    Some(format!("0.{zeros}{digits}"))
+}
+
 /// `a * (b * c)` is `a * b * c` only where all three have one integer type: another type rounds
 /// differently, or overflows in `a * b`.
 fn regroups_exactly(ast: &Ast, parent: NodeId, this: NodeId) -> bool {
@@ -1950,7 +1958,16 @@ impl<'a> Simplifier<'a> {
             } else {
                 return Ok(eval_boolean(ast, expression, &num_a, &num_b));
             };
-            return Ok(Some(ast.literal_number(&result.to_string())));
+            let folded = ast.literal_number(&result.to_string());
+            // Engines read `1E-7` as a float, the operands as decimals
+            let digits = match ast.is(folded, Kind::Neg) {
+                true => ast.child(folded, "this").unwrap_or(folded),
+                false => folded,
+            };
+            if let Some(plain) = positional(ast.name(digits)) {
+                ast.set(digits, "this", plain);
+            }
+            return Ok(Some(folded));
         }
         if ast.is_string(a) && ast.is_string(b) {
             let (a, b) = (ast.name(a).to_owned(), ast.name(b).to_owned());
