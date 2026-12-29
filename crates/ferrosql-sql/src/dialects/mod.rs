@@ -645,7 +645,7 @@ impl Dialect {
         generator: &GeneratorOptions,
     ) -> Result<Vec<String>, Error> {
         if let Some(found) = crate::compact::transpile(sql, self, write, &parser, generator) {
-            return Ok(vec![found]);
+            return Ok(found);
         }
         let (mut ast, statements) = self.parse(sql, parser)?;
         write.generate_all(&mut ast, &statements, generator)

@@ -28,7 +28,7 @@ Each step reports:
 - `file`: relative SQL file path (omitted for external source tables).
 - `clauses`: the JOIN, WHERE, GROUP BY, HAVING and QUALIFY which apply; `branches`: each operand of a set operation with its source tables and clauses; `counts_rows_of`: what a `COUNT(*)` counts.
 
-`used_by` (in `trace` and `lineage`) lists where other files read a column outside their output (WHERE, JOIN, GROUP BY, window, unused CTE columns and so on); `used_by_unknown` lists what cannot be determined. It is computed on demand (`src/usage.rs`) and capped at `MAX_USES = 64` (then `truncated` is true). Every column reference of every statement of a file which names the table is either attributed or listed in `used_by_unknown`.
+`used_by` (in `trace` and `lineage`) lists where other files read a column outside their output (WHERE, JOIN, GROUP BY, window, unused CTE columns and so on); `used_by_unknown` lists what cannot be determined. It is computed on demand (`src/usage.rs`) and capped at `MAX_USES = 64` in `trace` and `lineage` (then `truncated` is true); `impact` pages through all of it. Every column reference of every statement of a file which names the table is either attributed or listed in `used_by_unknown`.
 
 Safety limits (`crates/ferrosql-lineage/src/trace.rs`):
 - `MAX_EXPR_BYTES = 512` (UTF-8-safe truncation)
@@ -44,11 +44,13 @@ Cycle detection is enforced both across tables and within each file's lineage gr
 
 - HTTP:
   - `GET /api/health` returns `{ status, version, files, tables, columns, unresolved, errors }`.
-  - `GET /api/summary` returns codebase counts, `ambiguous_names` (if any) and machine-readable `coverage` (`parse_errors`, `write_gaps`, `hook_files`, `ambiguous_names`, `complete`).
-  - `GET /api/impact?table=<id>[&column=<name>][&depth=<1..32>][&offset=N][&limit=<1..500>]` returns transitive downstream impact, `total_tables`, `total_columns`, `next_offset` (absent when nothing is left) and `coverage` (`complete` is true only when `parse_errors == 0 && write_gaps == 0 && hook_files == 0 && ambiguous_names == 0` and the queried item has no `unresolved` or `used_by_unknown` entries).
+  - `GET /api/summary` returns codebase counts, every table with errors, `ambiguous_names` (if any) and machine-readable `coverage` (`parse_errors`, `write_gaps`, `hook_files`, `ambiguous_names`, `complete`).
+  - `GET /api/impact?table=<id>[&column=<name>][&depth=<1..32>][&offset=N][&limit=<1..500>]` returns transitive downstream impact, `total_tables`, `total_columns`, `total_used_by`, `total_used_by_unknown`, `next_offset` (absent when nothing is left) and `coverage` (`complete` is true only when `parse_errors == 0 && write_gaps == 0 && hook_files == 0 && ambiguous_names == 0` and the queried item has no `unresolved` or `used_by_unknown` entries).
+  - `GET /api/search?q=<text>[&offset=N][&limit=<1..100>]` returns matching tables, columns and SQL lines, `total_tables`, `total_columns`, `total_sql` and `next_offset`.
   - `GET /api/trace?table=<id>&column=<name>` returns `{ table, column, steps, consumers, used_by, used_by_unknown, truncated }` (404 if table/column is missing).
   - `POST /api/reload` rescans the folder using the configured dialect (returns `409 Conflict` if a reload is already in progress).
   - Like every `/api` route, these require the session token and a local `Host`. Request bodies are capped at 256 KiB of SQL (+ 16 KiB JSON framing); `/api/sql` rejects files larger than 1 MiB with `413 Payload Too Large`.
+- MCP: `tables`, `search`, `duplicates`, `summary`, `impact`, `lineage` and `sql` answer `next_offset` while entries are left; pass it as `offset`.
 - MCP: tools `summary` and `impact` include the same `coverage` metadata; `trace(table, column)` returns the same JSON payload, bounded by the MCP response size cap. Passing `--dialect <name>` sets the default dialect for analysis, `check`, `optimize`, `transpile`, and `duplicates`.
 
 ## Web UI
