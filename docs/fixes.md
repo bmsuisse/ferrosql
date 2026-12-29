@@ -194,13 +194,37 @@ must not lose one.
 
 sqlglot does the same as before these fixes in every case (`tests/hardening/test_hardening_transpile.py`).
 
-- A comment on the `(` of a CTE, `IN`, `EXISTS`, `ALL`, `ARRAY` or `WITH` query moves to the query's first word instead
-  of being lost. Still lost before `VALUES` and a `FROM` first query.
+- A comment on the `(` of a CTE, `IN`, `EXISTS`, `ARRAY`, `WITH` or set operation query moves to the query's first word
+  instead of being lost. Still lost before `VALUES` and a `FROM` first query.
+- A comment after a word of a set operator (`UNION ALL`, `EXCEPT DISTINCT`, `UNION BY NAME`) stays: after `ALL` or
+  `BY NAME` it goes to the following `SELECT`, otherwise before the operator. On one line, the comment of the query
+  after a bare or `DISTINCT` operator goes before the operator too, where the next read would put it.
+- Other comments right after a keyword can still be lost, as in sqlglot: the second word of most phrases (`IS NOT`,
+  `OR REPLACE`, `IF EXISTS`, `WITH ORDINALITY`), `AS`, `ON`, `THEN`, `ORDER BY` and similar words which make no node,
+  and many brackets and commas.
 - `CROSS JOIN .. ON|USING` is written as `JOIN .. ON|USING`, the same rows everywhere. It stays for MySQL, SQLite, Hive,
   Spark, Databricks, the default dialect and with Snowflake's `DIRECTED`. PostgreSQL 18 and DuckDB 2.0.1 reject it
   (<https://www.postgresql.org/docs/current/sql-select.html>), as does Snowflake
   (<https://docs.snowflake.com/en/sql-reference/constructs/join>); MySQL and Databricks document it
   (<https://dev.mysql.com/doc/refman/8.4/en/join.html>).
+- PostgreSQL takes a field or an index only of a name or of parentheses, so `f(a).b` is `(F(a)).b` and an index of a
+  call or cast is `(..)[1]` (<https://www.postgresql.org/docs/current/sql-expressions.html#FIELD-SELECTION>). Spark's
+  `SPLIT` by a regular expression is `REGEXP_SPLIT_TO_ARRAY`, with a limit unsupported. Map functions are unsupported.
+- PostgreSQL functions and procedures: `READS SQL DATA`, `MODIFIES SQL DATA`, `CONTAINS SQL` and `NO SQL` only
+  describe the body and are dropped, `SQL SECURITY x` is `SECURITY x`, and Spark's `DETERMINISTIC` of a function which
+  reads a table is `STABLE`, not `IMMUTABLE`. `LANGUAGE PYTHON|SCALA|JAVA|R` is unsupported.
+  <https://www.postgresql.org/docs/current/sql-createfunction.html>,
+  <https://www.postgresql.org/docs/current/xfunc-volatility.html>
+- Time travel: Spark's `[FOR] VERSION|TIMESTAMP AS OF`, `FOR SYSTEM_VERSION|SYSTEM_TIME AS OF`, `t@v3` and
+  `t@yyyyMMddHHmmssSSS` are DuckDB's `AT (VERSION|TIMESTAMP => ..)`, after the alias, and back
+  (<https://docs.databricks.com/aws/en/delta/history>,
+  <https://duckdb.org/docs/current/core_extensions/iceberg/iceberg_rest_catalogs#time-travel>). Other clauses, and any
+  in PostgreSQL, are unsupported. The numbers of versions belong to the catalog, so a Delta version is not one of
+  DuckLake.
+- DuckDB: a star of a struct's field after a relation, `s.col.*`, is `UNNEST(s.col)`, unsupported where the name before
+  the field is no source of the query (<https://duckdb.org/docs/current/sql/query_syntax/unnest>).
+- A function the target cannot write stays a call, after the warning, instead of leaving a gap in the list around it.
+  So do `a!b`, and a byte string, written `BYTE_STRING('..')` so that it fails.
 - DuckDB: a SQL function parameter default is `:=`, and a `RETURN` query is parenthesized
   (<https://duckdb.org/docs/current/sql/statements/create_macro>).
 - DuckDB: `EXPLODE(map) AS (k, v)`, `INLINE`, `INLINE_OUTER`, `EXPLODE_OUTER` of a map and `POSEXPLODE` of a map unnest
