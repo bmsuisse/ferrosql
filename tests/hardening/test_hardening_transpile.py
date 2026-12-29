@@ -302,3 +302,41 @@ def test_value_words_by_source(read: str, sql: str, written: str | None) -> None
 def test_a_part_of_a_query_reads_user_as_a_column() -> None:
     query = ferrosql.select("a").from_("t").where("user = 'x'", dialect="databricks")
     assert query.sql("postgres") == "SELECT a FROM t WHERE \"user\" = 'x'"
+
+
+SET_OPERATIONS = [
+    "UNION", "UNION ALL", "UNION DISTINCT", "EXCEPT", "EXCEPT ALL", "EXCEPT DISTINCT",
+    "INTERSECT", "INTERSECT ALL", "MINUS", "UNION BY NAME", "UNION ALL BY NAME",
+]
+SET_QUERIES = [
+    "SELECT 1 {} SELECT 2",
+    "SELECT 1 {} (SELECT 2)",
+    "(SELECT 1) {} (SELECT 2)",
+    "WITH a AS (SELECT 1 {} SELECT 2) SELECT * FROM a",
+    "SELECT * FROM (SELECT 1 {} SELECT 2) AS t",
+]
+
+
+@pytest.mark.parametrize("dialect", ["", "databricks", "spark", "duckdb", "postgres", "snowflake", "bigquery", "tsql"])
+def test_a_comment_next_to_a_set_operator_stays(dialect):
+    sqlglot = ferrosql
+    failed = []
+    for operation in SET_OPERATIONS:
+        words = operation.split()
+        for query in SET_QUERIES:
+            left, right = query.split("{}")
+            try:
+                sqlglot.transpile(left + operation + right, read=dialect, write=dialect)
+            except (sqlglot.errors.ParseError, sqlglot.errors.TokenError):
+                continue
+            # a comment before the operator, after each of its words
+            pieces = [left.rstrip(), *words, right.lstrip()]
+            for gap in range(1, len(pieces)):
+                for comment in (" /* c */ ", "\n-- c\n"):
+                    sql = " ".join(pieces[:gap]) + comment + " ".join(pieces[gap:])
+                    for pretty in (False, True):
+                        once = sqlglot.transpile(sql, read=dialect, write=dialect, pretty=pretty)[0]
+                        twice = sqlglot.transpile(once, read=dialect, write=dialect, pretty=pretty)[0]
+                        if once.count("/* c */") != 1 or twice != once:
+                            failed.append((sql, pretty, once, twice))
+    assert not failed, f"{len(failed)} of them, first: {failed[:3]}"

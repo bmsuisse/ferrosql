@@ -194,8 +194,14 @@ must not lose one.
 
 sqlglot does the same as before these fixes in every case (`tests/hardening/test_hardening_transpile.py`).
 
-- A comment on the `(` of a CTE, `IN`, `EXISTS`, `ALL`, `ARRAY` or `WITH` query moves to the query's first word instead
-  of being lost. Still lost before `VALUES` and a `FROM` first query.
+- A comment on the `(` of a CTE, `IN`, `EXISTS`, `ARRAY`, `WITH` or set operation query moves to the query's first word
+  instead of being lost. Still lost before `VALUES` and a `FROM` first query.
+- A comment after a word of a set operator (`UNION ALL`, `EXCEPT DISTINCT`, `UNION BY NAME`) stays: after `ALL` or
+  `BY NAME` it goes to the following `SELECT`, otherwise before the operator. On one line, the comment of the query
+  after a bare or `DISTINCT` operator goes before the operator too, where the next read would put it.
+- Other comments right after a keyword can still be lost, as in sqlglot: the second word of most phrases (`IS NOT`,
+  `OR REPLACE`, `IF EXISTS`, `WITH ORDINALITY`), `AS`, `ON`, `THEN`, `ORDER BY` and similar words which make no node,
+  and many brackets and commas.
 - `CROSS JOIN .. ON|USING` is written as `JOIN .. ON|USING`, the same rows everywhere. It stays for MySQL, SQLite, Hive,
   Spark, Databricks, the default dialect and with Snowflake's `DIRECTED`. PostgreSQL 18 and DuckDB 2.0.1 reject it
   (<https://www.postgresql.org/docs/current/sql-select.html>), as does Snowflake
