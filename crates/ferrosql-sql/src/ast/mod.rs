@@ -82,6 +82,8 @@ pub const FROM_DUCKDB: &str = "from_duckdb";
 pub const FROM_SPARK: &str = "from_spark";
 /// A `TABLESAMPLE SYSTEM` which Databricks read, where it means blocks and not rows.
 pub const BLOCK_SAMPLE: &str = "block_sample";
+/// The `MASK f` of a column, which hides what it holds.
+pub const MASK_CLAUSE: &str = "mask_clause";
 
 /// The meta key of an unquoted name which PostgreSQL reads as a value: `true` where the source
 /// reads a name, `false` where that is not known (docs/fixes.md).

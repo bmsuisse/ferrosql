@@ -220,6 +220,8 @@ pub struct Generator {
     pub(crate) escaped_identifier_end: Cow<'static, str>,
     next_name: usize,
     depth: usize,
+    /// Whether the ancestors of `CURRENT_DATE` are marked, which only T-SQL asks for.
+    pub(super) dates_marked: bool,
     unported: Unported<GeneratorClass>,
     /// Where an [`Overrides`](crate::overrides::Overrides) keeps what it derived from the tree.
     pub shown: Option<Box<dyn std::any::Any + Send>>,
@@ -292,6 +294,7 @@ impl Generator {
             escaped_identifier_end,
             next_name: 0,
             depth: 0,
+            dates_marked: false,
             unported: Unported::of(table.missing.clone()),
         })
     }
@@ -311,6 +314,7 @@ impl Generator {
             true => COPIES_PER_DEEP_NODE,
             false => COPIES_PER_NODE,
         };
+        self.dates_marked = false;
         let budget = nodes
             .saturating_mul(per_node + 1)
             .saturating_add(COPY_BUDGET);

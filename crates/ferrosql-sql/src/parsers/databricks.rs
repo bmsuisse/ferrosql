@@ -1,6 +1,6 @@
 use super::hive::{formatted_time, parse_distinct_arg_function};
 use super::{ColumnOperatorFn, FunctionFn, Key, ParseFn, ParserPort, Table, duckdb};
-use crate::ast::{BLOCK_SAMPLE, Kind, NodeId, Value};
+use crate::ast::{BLOCK_SAMPLE, Kind, MASK_CLAUSE, NodeId, Value};
 use crate::dialects::{TokenSet, helpers};
 use crate::errors::SqlglotError;
 use crate::expressions::Name;
@@ -79,6 +79,7 @@ fn parse_column_constraint(p: &mut Parser) -> Res {
         }
         let text = p.find_sql(&start, p.prev());
         let mask = p.ast.var(Name::Str(&text))?;
+        p.ast[mask].meta.insert(MASK_CLAUSE.into(), true);
         return node!(p, Kind::ColumnConstraint, kind = mask).map(Some);
     }
     p.retreat(index);

@@ -1,12 +1,18 @@
 use crate::ast::{
-    DType, FROM_DUCKDB, FROM_SPARK, GROUP_SYNTAX, GROUPED, GroupSyntax, Kind, NodeId, VALUE_WORD,
-    VALUE_WORDS, Value, nodes,
+    DType, FROM_DUCKDB, FROM_SPARK, GROUP_SYNTAX, GROUPED, GroupSyntax, Kind, MASK_CLAUSE, NodeId,
+    VALUE_WORD, VALUE_WORDS, Value, nodes,
 };
 use crate::dialects::GeneratorClass;
 
 use super::{Generator, Sql};
 use crate::dialects::PropertiesLocation;
 use crate::errors::SqlglotError;
+use crate::optimizer::annotate_types::{TEMPORAL_TYPES, inferred_type};
+use crate::tokens::TokenType;
+
+/// Meta keys of T-SQL date arithmetic: `CURRENT_DATE` is below, and the node is a date.
+const HOLDS_DATE: &str = "holds_current_date";
+const IS_DATE: &str = "is_tsql_date";
 
 /// `pg_get_keywords()` of PostgreSQL 18, categories R and T: no plain name (docs/fixes.md).
 const POSTGRES_RESERVED: &[&str] = &[
@@ -113,11 +119,6 @@ const POSTGRES_RESERVED: &[&str] = &[
     "with",
 ];
 
-/// Without white space, which pretty printing changes.
-fn squeezed(sql: &str) -> String {
-    sql.split_whitespace().collect()
-}
-
 impl Generator {
     pub(super) fn fixed_sql(&mut self, id: NodeId) -> Option<Sql> {
         if self.ast.is(id, Kind::RegexpReplace)
@@ -134,7 +135,12 @@ impl Generator {
         match (self.dialect.data.name, self.ast[id].kind) {
             // `CURRENT_DATE` needs SQL Server 2025, and `GETDATE()` is a datetime
             ("tsql" | "fabric", Kind::CurrentDate) if self.ast.child(id, "this").is_none() => {
-                return Some(Ok("CAST(GETDATE() AS DATE)".to_owned()));
+                let date = "CAST(GETDATE() AS DATE)";
+                return Some(Ok(match self.counts_time(id) {
+                    // `DATEADD` and `DATETRUNC` take no hours on a date
+                    true => format!("CAST({date} AS DATETIME2)"),
+                    false => date.to_owned(),
+                }));
             }
             // SQL Server has no `+` or `-` on a date
             ("tsql" | "fabric", Kind::Add | Kind::Sub) => {
@@ -210,18 +216,24 @@ impl Generator {
     /// Some dialects rewrite a CREATE (`SELECT INTO`, a temporary view, no column list) and leave
     /// Databricks clauses out on the way. Without a mask or a row filter a table shows what it hid.
     pub(super) fn create_reporting_dropped(&mut self, id: NodeId) -> Sql {
-        let clauses: Vec<String> = ["this", "properties"]
+        let clauses: Vec<NodeId> = ["this", "properties"]
             .iter()
             .filter_map(|key| self.ast.child(id, key))
             .flat_map(|child| self.ast.find_all(child, &[Kind::Var], true))
             .filter(|&var| self.is_databricks_only(var))
-            .map(|var| squeezed(self.ast.name(var)))
             .collect();
         let sql = self.dispatch_node(id)?;
         if !clauses.is_empty() {
-            let written = squeezed(&sql);
+            let written = self.words(&sql);
             for clause in clauses {
-                if !written.contains(&clause) {
+                let clause = self.words(self.ast.name(clause));
+                let kept = written
+                    .as_ref()
+                    .zip(clause)
+                    .is_some_and(|(written, clause)| {
+                        written.windows(clause.len()).any(|words| words == clause)
+                    });
+                if !kept {
                     self.unsupported(
                         "A Databricks clause, a mask or row filter among them, is dropped",
                     )?;
@@ -231,13 +243,24 @@ impl Generator {
         Ok(sql)
     }
 
+    /// The tokens of `sql`, so that white space does not count and a comment is no code.
+    fn words(&self, sql: &str) -> Option<Vec<(TokenType, String)>> {
+        let tokens = self.dialect.tokenize(sql).ok()?;
+        Some(
+            tokens
+                .into_iter()
+                .map(|token| (token.token_type, token.text.to_string()))
+                .collect(),
+        )
+    }
+
     fn is_databricks_only(&self, id: NodeId) -> bool {
         match self.ast[id].kind {
             Kind::Create => self.ast.text(id, "kind") == "FLOW",
             Kind::Var => self.ast[id].parent.is_some_and(|parent| {
                 self.ast.is(parent, Kind::Properties)
                     || self.ast.is(parent, Kind::ColumnConstraint)
-                        && self.ast.name(id).to_ascii_uppercase().starts_with("MASK ")
+                        && self.ast[id].meta.get(MASK_CLAUSE).truthy()
             }),
             _ => self.ast.expressions(id).iter().any(|item| {
                 item.as_node().is_some_and(|item| {
@@ -286,72 +309,165 @@ impl Generator {
         else {
             return Ok(None);
         };
-        let add = self.ast.is(id, Kind::Add);
-        let from_left = self.yields_current_date(left);
-        if !from_left && !self.yields_current_date(right) {
+        if !self.holds_current_date(id) {
             return Ok(None);
         }
-        let (date, days) = match from_left {
-            true => (left, right),
-            false => (right, left),
-        };
-        if (add || from_left) && self.counts_days(days, add) {
-            let mut count = self.sql(days)?;
-            if !add {
-                count = match self.ast[days].kind {
-                    Kind::Literal | Kind::Paren => format!("-{count}"),
-                    _ => format!("-({count})"),
-                };
-            }
-            let date = self.sql(date)?;
-            return Ok(Some(format!("DATEADD(DAY, {count}, {date})")));
-        }
-        if !add && self.is_date(left) && self.is_date(right) {
-            let (left, right) = (self.sql(left)?, self.sql(right)?);
-            return Ok(Some(format!("DATEDIFF(DAY, {right}, {left})")));
-        }
-        // The other operand may be anything: keep `GETDATE()`, which has both operators
-        self.unsupported("Arithmetic on CURRENT_DATE")?;
-        let mut spine = vec![left, right];
-        while let Some(node) = spine.pop() {
-            match self.ast[node].kind {
-                Kind::CurrentDate if self.ast.child(node, "this").is_none() => {
-                    let now = self.ast.create(Kind::CurrentTimestamp, []);
-                    self.ast.replace(node, now);
+        let add = self.ast.is(id, Kind::Add);
+        let (date_left, date_right) = (self.is_date(left)?, self.is_date(right)?);
+        if date_left || date_right {
+            let (date, days) = match date_left {
+                true => (left, right),
+                false => (right, left),
+            };
+            if (add || date_left) && self.counts_days(days, add) {
+                let mut count = self.sql(days)?;
+                if !add {
+                    count = match self.ast[days].kind {
+                        Kind::Literal | Kind::Paren => format!("-{count}"),
+                        _ => format!("-({count})"),
+                    };
                 }
-                Kind::Paren | Kind::Add | Kind::Sub => spine.extend(
-                    ["this", "expression"]
-                        .iter()
-                        .filter_map(|key| self.ast.child(node, key)),
-                ),
-                _ => {}
+                let date = self.sql(date)?;
+                return Ok(Some(format!("DATEADD(DAY, {count}, {date})")));
             }
+            if !add && date_left && date_right {
+                let (left, right) = (self.sql(left)?, self.sql(right)?);
+                return Ok(Some(format!("DATEDIFF(DAY, {right}, {left})")));
+            }
+        }
+        // An operand of unknown type may be anything: keep `GETDATE()`, which has both operators
+        let mut dates = Vec::new();
+        for side in [left, right] {
+            if self.may_be_a_date(side)? {
+                dates.extend(self.ast.find_all(side, &[Kind::CurrentDate], true));
+            }
+        }
+        // one which is compared stays a date
+        dates.retain(|&date| {
+            self.ast.child(date, "this").is_none()
+                && !self.ast[date]
+                    .parent
+                    .is_some_and(|parent| self.ast.is(parent, Kind::Predicate))
+        });
+        if dates.is_empty() {
+            // the generator writes a chain of one operator without asking for its links
+            if matches!(self.ast[left].kind, Kind::Add | Kind::Sub) {
+                let operator = if add { "+" } else { "-" };
+                let (left, right) = (self.sql(left)?, self.sql(right)?);
+                return Ok(Some(format!("{left} {operator} {right}")));
+            }
+            return Ok(None);
+        }
+        self.unsupported("Arithmetic on CURRENT_DATE")?;
+        for date in dates {
+            let now = self.ast.create(Kind::CurrentTimestamp, []);
+            self.ast.replace(date, now);
         }
         Ok(None)
     }
 
-    fn yields_current_date(&self, id: NodeId) -> bool {
-        let sides = || {
-            Some((
-                self.ast.child(id, "this")?,
-                self.ast.child(id, "expression")?,
-            ))
-        };
-        match self.ast[id].kind {
-            Kind::CurrentDate => self.ast.child(id, "this").is_none(),
-            Kind::Paren => self
+    fn holds_current_date(&mut self, id: NodeId) -> bool {
+        if !std::mem::replace(&mut self.dates_marked, true) {
+            let mut root = id;
+            while let Some(parent) = self.ast[root].parent {
+                root = parent;
+            }
+            let dates: Vec<NodeId> = self
                 .ast
-                .child(id, "this")
-                .is_some_and(|this| self.yields_current_date(this)),
-            Kind::Add => sides().is_some_and(|(left, right)| {
-                self.yields_current_date(left) && self.counts_days(right, true)
-                    || self.yields_current_date(right) && self.counts_days(left, true)
-            }),
-            Kind::Sub => sides().is_some_and(|(left, right)| {
-                self.yields_current_date(left) && self.counts_days(right, false)
-            }),
-            _ => false,
+                .find_all(root, &[Kind::CurrentDate], true)
+                .collect();
+            for date in dates {
+                let mut node = Some(date);
+                while let Some(id) = node.filter(|&id| !self.marked(id, HOLDS_DATE)) {
+                    self.ast[id].meta.insert(HOLDS_DATE.into(), true);
+                    node = self.ast[id].parent;
+                }
+            }
         }
+        self.marked(id, HOLDS_DATE)
+    }
+
+    fn marked(&self, id: NodeId, key: &str) -> bool {
+        self.ast[id].meta.get(key).truthy()
+    }
+
+    /// Whether T-SQL gives `id` the type `date`, so far as it is known. Kept on the node, as
+    /// every level of a chain of sums asks again.
+    fn is_date(&mut self, id: NodeId) -> Result<bool, SqlglotError> {
+        let cached = self.ast[id].meta.get(IS_DATE);
+        if *cached != Value::None {
+            return Ok(cached.truthy());
+        }
+        let known = self.date_typed(id)?;
+        self.ast[id].meta.insert(IS_DATE.into(), known);
+        Ok(known)
+    }
+
+    fn date_typed(&mut self, id: NodeId) -> Result<bool, SqlglotError> {
+        let this = self.ast.child(id, "this");
+        let other = self.ast.child(id, "expression");
+        Ok(match (self.ast[id].kind, this, other) {
+            (Kind::CurrentDate, this, _) => this.is_none(),
+            // `DATETRUNC` and `DATEADD` keep the type, whatever the source makes of them
+            (
+                Kind::Paren
+                | Kind::TimestampTrunc
+                | Kind::DateTrunc
+                | Kind::DateAdd
+                | Kind::DateSub,
+                Some(this),
+                _,
+            ) => self.is_date(this)?,
+            // written around a cast to a date
+            (Kind::TsOrDsAdd, ..) => true,
+            (Kind::Add, Some(left), Some(right)) => {
+                self.is_date(left)? && self.counts_days(right, true)
+                    || self.is_date(right)? && self.counts_days(left, true)
+            }
+            (Kind::Sub, Some(left), Some(right)) => {
+                self.is_date(left)? && self.counts_days(right, false)
+            }
+            _ => self.type_in_target(id)? == DType::DATE,
+        })
+    }
+
+    /// A date or a time, or unknown, and not the days between two dates.
+    fn may_be_a_date(&mut self, id: NodeId) -> Result<bool, SqlglotError> {
+        let this = self.ast.child(id, "this");
+        let other = self.ast.child(id, "expression");
+        Ok(match (self.ast[id].kind, this, other) {
+            (Kind::Paren, Some(this), _) => self.may_be_a_date(this)?,
+            (Kind::Sub, Some(left), Some(right))
+                if self.is_date(left)? && self.is_date(right)? =>
+            {
+                false
+            }
+            (Kind::Add | Kind::Sub, ..) => true,
+            _ => {
+                let dtype = self.type_in_target(id)?;
+                dtype == DType::UNKNOWN || TEMPORAL_TYPES.contains(&dtype)
+            }
+        })
+    }
+
+    /// Annotates a copy: a type left on the node could change how it is written.
+    fn type_in_target(&mut self, id: NodeId) -> Result<DType, SqlglotError> {
+        let id = match self.ast.type_of(id) {
+            Some(_) => id,
+            None => self.ast.copy(id),
+        };
+        inferred_type(&mut self.ast, id, &self.dialect)
+    }
+
+    fn counts_time(&self, date: NodeId) -> bool {
+        const TIME: [&str; 5] = ["HOUR", "MINUTE", "SECOND", "MILLISECOND", "MICROSECOND"];
+        self.ast[date].parent.is_some_and(|parent| {
+            !self.ast.is(parent, Kind::DateDiff)
+                && self.ast.child(parent, "unit").is_some_and(|unit| {
+                    let unit = self.ast.name(unit);
+                    TIME.iter().any(|time| unit.eq_ignore_ascii_case(time))
+                })
+        })
     }
 
     /// A number of days. A column is one when added, as two dates cannot be.
@@ -368,13 +484,6 @@ impl Generator {
                 .all(|child| self.counts_days(child, added)),
             _ => false,
         }
-    }
-
-    fn is_date(&self, id: NodeId) -> bool {
-        let to = |cast| self.ast.child(cast, "to");
-        self.yields_current_date(id)
-            || self.ast.is(id, Kind::Cast)
-                && to(id).is_some_and(|to| self.ast.get(to, "this").as_dtype() == Some(DType::DATE))
     }
 
     fn skips_nulls_in_window(&self, id: NodeId) -> bool {
