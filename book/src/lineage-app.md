@@ -111,7 +111,7 @@ Any other MCP client: run `uvx ferrosql@0.4.0 lineage mcp /path/to/sql` as a std
 | `check(sql, read?)` | Check SQL against the folder's tables and columns (defaults to the configured `--dialect`) |
 | `transpile(sql, write, read?)` | Translate SQL to another dialect (defaults to the configured `--dialect`) |
 | `summary()` | Codebase counts, hubs, parse errors, and static-analysis `coverage` |
-| `impact(table, column?, max_depth?)` | Transitive downstream impact, `used_by` / `used_by_unknown`, and `coverage`. |
+| `impact(table, column?, max_depth?, offset?, limit?)` | Transitive downstream impact, `used_by` / `used_by_unknown`, and `coverage`. At most 500 tables and columns per call: `total_tables` and `total_columns` count all, `next_offset` is the `offset` of the next page |
 
 Questions to try on `examples/lineage/jaffle_shop`:
 
@@ -206,7 +206,8 @@ nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and a compati
   `write_gaps == 0`, `hook_files == 0`, `ambiguous_names == 0`, and (on `impact`) the queried item
   has no `unresolved` or `used_by_unknown` entries.
 - Query bounds: `/api/neighborhood` clamps `up` and `down` to `0..=16`; `/api/impact` clamps `depth`
-  to `1..=32`.
+  to `1..=32`. `/api/impact` also takes `offset` and `limit` (default and max 500) and answers
+  `total_tables`, `total_columns` and `next_offset`.
 - Size limits: POST JSON bodies are limited to 256 KiB of SQL (+ 16 KiB framing) and `/api/sql`
   rejects files over 1 MiB with `413 Payload Too Large`.
 - `POST /api/reload` rescans the folder with the configured dialect and returns `409 Conflict` if a

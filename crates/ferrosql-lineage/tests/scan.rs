@@ -1025,3 +1025,60 @@ fn a_function_file_which_may_read_unseen_is_still_an_error() {
         assert_eq!(graph.coverage().parse_errors, 1, "{body}");
     }
 }
+
+#[test]
+fn expressions_keep_the_spelling_of_names() {
+    let (_dir, graph) = scan(
+        "spelling",
+        &[
+            (
+                "t.sql",
+                "with c as (select struct(id as `itemId`) as `myStruct` from raw.items) \
+                 select myStruct as `Out` from c",
+            ),
+            ("u.sql", "select Ärger as ÄRGER from raw.items"),
+        ],
+    );
+    let out = graph.trace("t", "out").unwrap();
+    assert_eq!(out.steps[0].expression, "myStruct AS `Out`");
+    assert!(
+        out.steps[0]
+            .inner_steps
+            .iter()
+            .any(|s| s.expression == "STRUCT(id AS `itemId`) AS `myStruct`")
+    );
+    assert_eq!(
+        graph.trace("u", "ärger").unwrap().steps[0].kind,
+        ferrosql_lineage::trace::TransformKind::Copy
+    );
+}
+
+#[test]
+fn a_page_of_impact_has_the_total_and_the_next_offset() {
+    let dir = TempDir::new("ferrosql-lineage-paging");
+    dir.write("base/hub.sql", "select id from raw.big");
+    for i in 0..521 {
+        dir.write(&format!("base/c{i:03}.sql"), "select id from hub");
+    }
+    let (graph, _) = analyze(&dir.0).unwrap();
+    let all = graph.impact("hub", Some("id"), 8).unwrap();
+    assert_eq!((all.total_tables, all.affected_tables.len()), (521, 521));
+    assert!(!all.truncated);
+
+    let mut first = all.clone();
+    first.page(0, 500);
+    assert_eq!((first.total_tables, first.total_columns), (521, 521));
+    assert_eq!(
+        (first.affected_tables.len(), first.next_offset),
+        (500, Some(500))
+    );
+    assert!(first.truncated);
+
+    let mut last = all;
+    last.page(500, 500);
+    assert_eq!(last.affected_tables.len(), 21);
+    assert_eq!(last.affected_tables[0].id, "c500");
+    assert_eq!(last.next_offset, None);
+    // a page is never the whole answer
+    assert!(last.truncated);
+}

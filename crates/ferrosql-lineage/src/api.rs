@@ -118,6 +118,10 @@ struct ImpactQuery {
     column: Option<String>,
     #[serde(default = "default_impact_depth")]
     depth: usize,
+    #[serde(default)]
+    offset: usize,
+    #[serde(default)]
+    limit: Option<usize>,
 }
 
 fn default_impact_depth() -> usize {
@@ -365,7 +369,12 @@ async fn impact(State(state): State<Arc<RouterState>>, Query(q): Query<ImpactQue
     let cache = state.current_cache();
     let depth = q.depth.clamp(1, MAX_IMPACT_DEPTH);
     let res = tokio::task::spawn_blocking(move || {
-        cache.graph.impact(&q.table, q.column.as_deref(), depth)
+        let mut found = cache.graph.impact(&q.table, q.column.as_deref(), depth)?;
+        found.page(
+            q.offset,
+            q.limit.unwrap_or(crate::index::MAX_IMPACT_ENTRIES),
+        );
+        Some(found)
     })
     .await;
     match res {

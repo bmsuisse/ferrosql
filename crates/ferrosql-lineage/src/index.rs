@@ -78,12 +78,56 @@ pub struct ImpactResponse {
     pub affected_tables: Vec<ImpactTable>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub affected_columns: Vec<ImpactColumn>,
+    /// All affected tables and columns, of which the lists may hold only a page.
+    pub total_tables: usize,
+    pub total_columns: usize,
+    pub offset: usize,
+    /// Where the next page starts, if the lists do not reach the totals.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_offset: Option<usize>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub used_by: Vec<UsedBy>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub used_by_unknown: Vec<UsedByUnknown>,
     pub truncated: bool,
     pub coverage: Coverage,
+}
+
+pub const MAX_IMPACT_ENTRIES: usize = 500;
+
+impl ImpactResponse {
+    /// Keeps `limit` (1 to [`MAX_IMPACT_ENTRIES`]) tables and columns from `offset` on.
+    pub fn page(&mut self, offset: usize, limit: usize) {
+        let limit = limit.clamp(1, MAX_IMPACT_ENTRIES);
+        self.offset = offset;
+        self.affected_tables = std::mem::take(&mut self.affected_tables)
+            .into_iter()
+            .skip(offset)
+            .take(limit)
+            .collect();
+        self.affected_columns = std::mem::take(&mut self.affected_columns)
+            .into_iter()
+            .skip(offset)
+            .take(limit)
+            .collect();
+        self.mark_page();
+    }
+
+    /// Sets `next_offset` and `truncated` after entries were left out.
+    pub(crate) fn mark_page(&mut self) {
+        let offset = self.offset;
+        let next = [
+            (self.affected_tables.len(), self.total_tables),
+            (self.affected_columns.len(), self.total_columns),
+        ]
+        .into_iter()
+        .map(|(len, total)| (offset.saturating_add(len), total))
+        .filter(|(end, total)| end < total)
+        .map(|(end, _)| end)
+        .min();
+        self.next_offset = next;
+        self.truncated |= next.is_some() || offset > 0;
+    }
 }
 
 #[derive(Clone, Serialize)]
@@ -349,10 +393,6 @@ pub(crate) fn impact(
             if !seen_tables.insert(next.clone()) {
                 continue;
             }
-            if affected_tables.len() >= 500 {
-                truncated = true;
-                continue;
-            }
             let next_info = graph.table(next);
             affected_tables.push(ImpactTable {
                 id: next.clone(),
@@ -394,10 +434,6 @@ pub(crate) fn impact(
                 if !seen_cols.insert((nt.clone(), nc.to_lowercase())) {
                     continue;
                 }
-                if affected_columns.len() >= 500 {
-                    truncated = true;
-                    continue;
-                }
                 affected_columns.push(ImpactColumn {
                     table: nt.clone(),
                     column: nc.clone(),
@@ -437,6 +473,10 @@ pub(crate) fn impact(
     Some(ImpactResponse {
         table: info.id.clone(),
         column: col_name_out,
+        total_tables: affected_tables.len(),
+        total_columns: affected_columns.len(),
+        offset: 0,
+        next_offset: None,
         affected_tables,
         affected_columns,
         used_by,
