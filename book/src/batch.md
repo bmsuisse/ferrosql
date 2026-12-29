@@ -9,6 +9,9 @@ sqlglot has none of these.
 - `Transpiler`, `Optimizer`: settings are fixed when you create them, `cache=N` keeps the last N
   results.
 
+In Rust, the awaitables are the methods of `ferrosql::tokio::Pool`, behind a feature:
+`cargo add ferrosql --features tokio`.
+
 ```python
 {{#include ../../examples/python/batch_async_cache.py}}
 ```

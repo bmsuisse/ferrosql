@@ -17,7 +17,7 @@ use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyDict, PyList, PySet, PySlice, PyString};
 
 use crate::api::{dialects, either, has_custom_dialects, resolve, to_py_attached};
-use crate::errors::{TokenError, to_py};
+use crate::errors::to_py;
 
 const DETACH_THRESHOLD: usize = 4096;
 
@@ -778,16 +778,9 @@ fn wrap_tokens_list(
     py: Python<'_>,
     found: Result<Vec<tokens::Token>, SqlglotError>,
 ) -> PyResult<TokenList> {
-    match found {
-        Ok(found) => Ok(TokenList::from_raw(found)),
-        Err(SqlglotError::Token(error)) => {
-            let raised = TokenError::new_err(error.message);
-            raised.value(py).setattr("start", error.start)?;
-            raised.value(py).setattr("end", error.end)?;
-            Err(raised)
-        }
-        Err(error) => Err(to_py(py, &error)),
-    }
+    found
+        .map(TokenList::from_raw)
+        .map_err(|error| to_py(py, &error))
 }
 
 struct CachedTokenizer {
