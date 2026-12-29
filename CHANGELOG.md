@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.6.1
+
+- **Wrong results fixed** (sqlglot shares most of them; details in `docs/fixes.md`):
+  - `optimize()`: `d + 0.2 = 0.3` over a float column no longer becomes `d = 0.1`, decimal division and casts of
+    number literals keep their type, and `ORDER BY 1 + 1` does not turn into the position `2`.
+  - A literal list index is shifted between 0-based and 1-based dialects (`x[1]` in DuckDB, `x[0]` in Databricks),
+    by the type where it is visible. A column of unknown type is read as a list, with a warning; give a schema if
+    it is a map with integer keys, JSON or a string.
+  - `SELECT * FROM range(3)` optimizes in DuckDB, and 500 `JOIN .. USING` take about a second instead of minutes.
+- **33 fixes for statements from the vendors' documentation** which lost text, changed meaning or failed:
+  - Snowflake: `CREATE OR ALTER` stays (as `OR REPLACE` it would drop the data), `SET SECURE`, `AS (expr) NOT NULL`.
+  - Databricks and Spark: `FROM STREAM t`, `PARSE_JSON`, `MAX_BY`/`MIN_BY` with a count, `TO_CHAR` formats,
+    `DESCRIBE FUNCTION`, `COLLATE`, CTEs of the same name in different subqueries.
+  - BigQuery and MySQL: `|> SELECT DISTINCT`, `JSON_OBJECT(key, value)`, `VALUES ROW(1, 2), ROW(3, 4)`.
+  - DuckDB: `date_trunc` with a column as the part, `MERGE .. UPDATE BY NAME`, `USING KEY`, `SET a = DEFAULT`,
+    `PIVOT .. USING sum(x) * 100`, `RENAME a TO b`.
+- **Lineage app and MCP:**
+  - `#9`: `a/b/name.sql` is linked to references to `a.b_name` where nothing else can be meant.
+  - `#10`: a file which only creates functions is no error; what its bodies read is followed through the calls.
+  - `#15`: names keep their spelling; `impact` returns totals and takes `offset` and `limit`.
+  - An answer is `complete` only if no file can hide a consumer. String and procedural function bodies, and calls
+    such as `identifier('..')`, are listed in `used_by_unknown` with the reason.
+- **Performance:** parse 7.5 %, tokenize 9.4 % and transpile 6 % less time than 0.6.0. The library file is 190 KB
+  smaller.
+
 ## 0.6.0
 
 - **Composable SQL template clauses** across Rust, Python 3.14+, TypeScript/Node/Bun, and C/C#:
