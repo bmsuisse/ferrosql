@@ -164,7 +164,8 @@ sqlglot drops or changes text in these. Where only Spark is named, it holds for 
 a `PARSE_JSON`, `MAX_BY`, `TO_CHAR` or `COLLATE` of another source is written as sqlglot writes it.
 
 - Snowflake `CREATE OR ALTER` stays; reading it as `OR REPLACE` would recreate the object and lose its data
-  (<https://docs.snowflake.com/en/sql-reference/sql/create-or-alter>).
+  (<https://docs.snowflake.com/en/sql-reference/sql/create-or-alter>). A dialect without it (Spark and
+  Databricks views included) keeps the text and reports it as unsupported.
 - Spark `FROM STREAM t` is a stream, not a table `STREAM` aliased `t`
   (<https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-syntax-qry-select-table-reference>).
 - Spark `DESCRIBE FUNCTION` and `DESCRIBE SCHEMA` keep the object kind, without which a table is described
@@ -186,8 +187,7 @@ a `PARSE_JSON`, `MAX_BY`, `TO_CHAR` or `COLLATE` of another source is written as
   which has a `USING` gets no second one.
 - BigQuery: `|> SELECT DISTINCT` keeps `DISTINCT`
   (<https://cloud.google.com/bigquery/docs/reference/standard-sql/pipe-syntax>), `JSON_OBJECT(key, value)` reads
-  two columns and `SET x = DEFAULT` is not the column `` `DEFAULT` ``
-  (<https://cloud.google.com/bigquery/docs/reference/standard-sql/dml-syntax>).
+  two columns (<https://cloud.google.com/bigquery/docs/reference/standard-sql/json_functions>).
 - Snowflake `ALTER VIEW .. SET SECURE` keeps `SECURE`, and `AS (expr) NOT NULL` is a virtual column which is not
   null, not the negation of `expr IS NULL` (<https://docs.snowflake.com/en/sql-reference/sql/create-table>).
 

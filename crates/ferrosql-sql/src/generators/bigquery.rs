@@ -412,14 +412,6 @@ fn column_parts(g: &mut Generator, id: NodeId) -> Sql {
         let table = quoted_path(g, table)?;
         return Ok(format!("{table}.{}", g.sql_key(id, "this")?));
     }
-    // `SET x = DEFAULT` reads as a column, and quoting the reserved word would make it one
-    if g.ast.child(id, "table").is_none()
-        && g.ast.child(id, "this").is_some_and(|name| {
-            !g.flag(name, "quoted") && g.ast.name(name).eq_ignore_ascii_case("DEFAULT")
-        })
-    {
-        return Ok("DEFAULT".to_owned());
-    }
     g.column_parts_base(id)
 }
 

@@ -1,7 +1,7 @@
 use super::GeneratorPort;
 use super::func_of;
 use super::value;
-use crate::ast::{Ast, DType, Kind, NodeId, Value};
+use crate::ast::{Ast, DType, FROM_SPARK, Kind, NodeId, Value};
 use crate::dialects::GeneratorClass;
 use crate::dialects::helpers::{self, TEMPORAL_TYPES};
 use crate::errors::SqlglotError;
@@ -390,7 +390,7 @@ fn to_date_sql(g: &mut Generator, id: NodeId) -> Sql {
 
 /// Spark takes the count of `MAX_BY(x, y, k)`, Hive does not (docs/fixes.md).
 fn arg_max_or_min(g: &mut Generator, id: NodeId, name: &str) -> Sql {
-    let spark = g.ast[id].meta.get("spark_call").truthy();
+    let spark = g.ast[id].meta.get(FROM_SPARK).truthy();
     match spark && g.class.lineage().contains(&GeneratorClass::Spark) {
         true => func_of(g, id, name, &["this", "expression", "count"]),
         false => helpers::arg_max_or_min_no_count(g, id, name),

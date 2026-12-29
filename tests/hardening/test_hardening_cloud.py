@@ -4,6 +4,7 @@ import duckdb
 import pytest
 
 import ferrosql
+from ferrosql.errors import UnsupportedError
 
 
 def one(sql: str, read: str, write: str | None = None) -> str:
@@ -79,3 +80,52 @@ def test_ctes_of_one_name_stay_in_their_queries() -> None:
         "spark",
     )
     assert duckdb.sql(sql).fetchall() == [(1, 2)]
+
+
+@pytest.mark.parametrize(
+    ("read", "write", "sql", "expected"),
+    [
+        ("spark", "spark", "CREATE TEMP TABLE IF NOT EXISTS x AS SELECT 1 AS a",
+         "CREATE TEMPORARY VIEW x AS SELECT 1 AS a"),
+        ("databricks", "databricks", "CREATE TEMP TABLE IF NOT EXISTS x AS SELECT 1 AS a",
+         "CREATE TEMPORARY VIEW x AS SELECT 1 AS a"),
+        ("databricks", "spark", "SELECT PARSE_JSON(x):a FROM t", "SELECT GET_JSON_OBJECT(x, '$.a') FROM t"),
+        ("databricks", "spark", "WITH c AS (SELECT PARSE_JSON(x) AS v FROM t) SELECT v:a FROM c",
+         "WITH c AS (SELECT x AS v FROM t) SELECT GET_JSON_OBJECT(v, '$.a') FROM c"),
+        ("databricks", "bigquery", "SELECT default FROM t", "SELECT `default` FROM t"),
+        ("spark", "spark", "UPDATE stream s SET a = 1", "UPDATE stream AS s SET a = 1"),
+        ("spark", "spark", "DELETE FROM stream s WHERE s.a = 1", "DELETE FROM stream AS s WHERE s.a = 1"),
+        ("spark", "spark", "MERGE INTO stream s USING u ON s.a = u.a WHEN MATCHED THEN DELETE",
+         "MERGE INTO stream AS s USING u ON s.a = u.a WHEN MATCHED THEN DELETE"),
+        ("spark", "spark", "SELECT * FROM stream VERSION AS OF 1", "SELECT * FROM stream VERSION AS OF 1"),
+        ("spark", "spark", "SELECT * FROM stream TIMESTAMP AS OF '2024-01-01'",
+         "SELECT * FROM stream TIMESTAMP AS OF '2024-01-01'"),
+        ("spark", "spark", "SELECT * FROM a JOIN STREAM b ON a.i = b.i", "SELECT * FROM a JOIN STREAM b ON a.i = b.i"),
+        ("postgres", "postgres", "SELECT JSON_OBJECT(key VALUE value) FROM t",
+         "SELECT JSON_OBJECT(key: value) FROM t"),
+        ("postgres", "postgres", "SELECT JSON_OBJECT(k VALUE value) FROM t", "SELECT JSON_OBJECT(k: value) FROM t"),
+        ("mysql", "mysql", "SELECT * FROM (VALUES ROW(1, 2), ROW(3, 4)) AS t",
+         "SELECT * FROM (SELECT 1, 2 UNION ALL SELECT 3, 4) AS t"),
+    ],
+)
+def test_review_cases(read: str, write: str, sql: str, expected: str) -> None:
+    assert one(sql, read, write) == expected
+
+
+@pytest.mark.parametrize("write", ["databricks", "spark", "bigquery", "postgres", "duckdb"])
+def test_or_alter_is_reported_where_it_does_not_exist(write: str) -> None:
+    with pytest.raises(UnsupportedError):
+        ferrosql.transpile("CREATE OR ALTER VIEW v AS SELECT 1", read="snowflake", write=write, unsupported_level=ferrosql.ErrorLevel.RAISE)
+
+
+def test_pipe_distinct_after_limit_keeps_the_limit_first() -> None:
+    sql = one("FROM (SELECT 1 AS a UNION ALL SELECT 1 UNION ALL SELECT 2) |> ORDER BY a |> LIMIT 2 |> SELECT DISTINCT a",
+              "bigquery", "duckdb")
+    assert duckdb.sql(sql).fetchall() == [(1,)]
+
+
+def test_spark_column_as_trunc_unit_stays_a_column_in_duckdb() -> None:
+    sql = one("SELECT DATE_TRUNC(grain, ts) AS d FROM VALUES ('MONTH', TIMESTAMP '2024-05-17') AS t(grain, ts)",
+              "spark", "duckdb")
+    assert "'GRAIN'" not in sql
+    assert str(duckdb.sql(sql).fetchall()[0][0]).startswith("2024-05-01")

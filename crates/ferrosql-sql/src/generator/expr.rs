@@ -1,7 +1,7 @@
 use super::{Expressions, Generator, Sql, csv, is_space, prefixed, push_prefixed};
 use std::borrow::Cow;
 
-use crate::ast::{Ast, DType, Kind, NodeId, Value, str_repr};
+use crate::ast::{Ast, DType, FROM_SPARK, Kind, NodeId, Value, str_repr};
 use crate::dialects::Dialect;
 use crate::dialects::GeneratorClass;
 use crate::dialects::helpers::{generator_format_time, unit_to_str};
@@ -1897,7 +1897,7 @@ impl Generator {
     pub fn collate_sql(&mut self, id: NodeId) -> Sql {
         self.reach("collate_sql");
         // Spark's operator takes only a name, a quoted collation needs the function form
-        let quoted = self.ast[id].meta.get("spark_call").truthy()
+        let quoted = self.ast[id].meta.get(FROM_SPARK).truthy()
             && self.class.lineage().contains(&GeneratorClass::Spark)
             && self
                 .ast
@@ -2245,7 +2245,7 @@ impl Generator {
     // py: generator.py::Generator.tochar_sql
     pub fn fixed_cast_sql(&mut self, id: NodeId) -> Sql {
         // Spark has TO_CHAR itself, and a cast would lose the format (docs/fixes.md)
-        if self.ast[id].meta.get("spark_call").truthy()
+        if self.ast[id].meta.get(FROM_SPARK).truthy()
             && self.ast.is(id, Kind::ToChar)
             && self
                 .ast
@@ -3007,7 +3007,7 @@ impl Generator {
     pub fn parsejson_sql(&mut self, id: NodeId) -> Sql {
         // unlike the Spark 3 that sqlglot targets, Spark 4 has PARSE_JSON (docs/fixes.md)
         let spark = self.class.lineage().contains(&GeneratorClass::Spark)
-            && self.ast[id].meta.get("spark_call").truthy();
+            && self.ast[id].meta.get(FROM_SPARK).truthy();
         let Some(name) = self.flags.parse_json_name.or(spark.then_some("PARSE_JSON")) else {
             return self.sql_key(id, "this");
         };

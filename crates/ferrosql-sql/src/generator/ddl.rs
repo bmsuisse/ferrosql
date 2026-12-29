@@ -466,7 +466,12 @@ impl Generator {
         let index_sql = indexes + &index_props;
 
         let replace = match self.ast.get(id, "replace").as_str() {
-            Some("ALTER") => " OR ALTER",
+            Some("ALTER") => {
+                if !matches!(self.dialect.data.name, "snowflake" | "tsql" | "fabric") {
+                    self.unsupported("CREATE OR ALTER is not supported by this dialect")?;
+                }
+                " OR ALTER"
+            }
             _ => word(self.flag(id, "replace"), " OR REPLACE"),
         };
         let refresh = word(self.flag(id, "refresh"), " OR REFRESH");

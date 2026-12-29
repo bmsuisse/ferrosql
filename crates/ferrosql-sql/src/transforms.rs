@@ -1340,15 +1340,15 @@ pub fn ctas_with_tmp_tables_to_create_tmp_view(
     if !ast.expression(expression).truthy() {
         return tmp_storage_provider(ast, expression);
     }
-    let [this, query, replace, exists] =
-        ["this", "expression", "replace", "exists"].map(|key| ast.get(expression, key).clone());
+    // not `exists`: Spark rejects IF NOT EXISTS on a temporary view
+    let [this, query, replace] =
+        ["this", "expression", "replace"].map(|key| ast.get(expression, key).clone());
     Ok(make!(
         ast,
         Kind::Create,
         kind = "TEMPORARY VIEW",
         this,
         replace,
-        exists,
         expression = query
     ))
 }

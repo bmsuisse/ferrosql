@@ -302,10 +302,8 @@ impl Parser {
                 Kind::ArgMin,
                 Kind::ToChar,
             ];
-            if matches!(self.dialect.data.name, "spark" | "databricks")
-                && self.ast.is_any(node, &KEPT)
-            {
-                self.ast[node].meta.insert("spark_call".into(), true);
+            if self.ast.is_any(node, &KEPT) {
+                self.note_spark(node);
             }
         }
 
@@ -1471,20 +1469,41 @@ impl Parser {
         }
     }
 
-    // py: parser.py::Parser._parse_json_key_value
-    pub fn parse_json_key_value(&mut self) -> Res {
-        self.reach("_parse_json_key_value");
-        // `key` and `value` are also column names: keywords only when an operand follows
-        if !matches!(
+    /// `KEY` starts `KEY k VALUE v`, but is the column in `(key, v)` and `(key VALUE v)`.
+    fn key_is_a_column(&mut self) -> bool {
+        if matches!(
             self.next_type(),
             TokenType::COMMA | TokenType::COLON | TokenType::R_PAREN
         ) {
+            return true;
+        }
+        let word = |p: &Self, ahead| {
+            let token = p.token(p.index + ahead);
+            token.token_type == TokenType::VAR && token.text.eq_ignore_ascii_case("VALUE")
+        };
+        // `KEY value VALUE v`: the column after KEY is the one named `value`
+        let operand_after_both = word(self, 2)
+            && matches!(
+                self.token(self.index + 3).token_type,
+                TokenType::VAR
+                    | TokenType::IDENTIFIER
+                    | TokenType::STRING
+                    | TokenType::NUMBER
+                    | TokenType::L_PAREN
+            );
+        word(self, 1) && !operand_after_both
+    }
+
+    // py: parser.py::Parser._parse_json_key_value
+    pub fn parse_json_key_value(&mut self) -> Res {
+        self.reach("_parse_json_key_value");
+        if !self.key_is_a_column() {
             self.match_text_seq(&["KEY"]);
         }
         let key = self.parse_column()?;
         let separators = self.flags.json_key_value_separator_tokens;
-        self.match_set(&separators);
-        if !matches!(self.next_type(), TokenType::COMMA | TokenType::R_PAREN) {
+        // `value` after a separator is a column
+        if !self.match_set(&separators) {
             self.match_text_seq(&["VALUE"]);
         }
         let value = self.parse_bitwise()?;

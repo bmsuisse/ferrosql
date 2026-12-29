@@ -121,21 +121,11 @@ fn build_trim(p: &mut Parser, args: &[NodeId], is_left: bool) -> NodeId {
     )
 }
 
-/// A string, or a bare word that is a known date part.
+/// A string or a bare date part.
 fn names_unit(p: &Parser, unit: NodeId) -> bool {
     match p.ast[unit].kind {
         Kind::Literal => true,
-        Kind::Column | Kind::Var => {
-            let name = p.ast.name(unit).to_uppercase();
-            p.ast.child(unit, "table").is_none()
-                && (p.dialect.date_part(&name).is_some()
-                    // the mapping holds the other spellings only
-                    || matches!(
-                        name.as_str(),
-                        "YEAR" | "QUARTER" | "MONTH" | "WEEK" | "DAY" | "HOUR" | "MINUTE" | "SECOND"
-                            | "MILLISECOND" | "MICROSECOND"
-                    ))
-        }
+        Kind::Column | Kind::Var => super::is_bare_unit(p, unit),
         _ => false,
     }
 }

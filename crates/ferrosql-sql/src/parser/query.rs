@@ -1401,9 +1401,26 @@ impl Parser {
 
     /// Spark reads `FROM STREAM t` too, but its tokenizer leaves STREAM a plain name.
     fn at_spark_stream(&mut self) -> bool {
-        self.dialect.data.name == "spark"
-            && self.curr_type() == TokenType::VAR
-            && self.curr_upper() == "STREAM"
+        if self.dialect.data.name != "spark"
+            || self.curr_type() != TokenType::VAR
+            || self.curr_upper() != "STREAM"
+        {
+            return false;
+        }
+        // `UPDATE stream s`, `MERGE INTO stream s` and `DELETE FROM stream s` name a table
+        let before = |back| {
+            let index = self.index.checked_sub(back)?;
+            Some(self.token(index).token_type)
+        };
+        let relation = matches!(
+            before(1),
+            Some(TokenType::FROM | TokenType::JOIN | TokenType::COMMA)
+        ) && before(2) != Some(TokenType::DELETE);
+        // `stream VERSION AS OF 1` reads the table `stream`
+        let time_travel = self.token(self.index + 2).token_type == TokenType::ALIAS
+            && self.token(self.index + 3).text.eq_ignore_ascii_case("OF");
+        relation
+            && !time_travel
             && matches!(
                 self.next_type(),
                 TokenType::VAR | TokenType::IDENTIFIER | TokenType::L_PAREN
@@ -1574,7 +1591,8 @@ impl Parser {
         let expressions = self.parse_csv(|parser| {
             // a bare value takes no alias here: `VALUES 1, 2 AS t(a)` names the clause
             let index = parser.index;
-            if !parser.peek(TokenType::L_PAREN) && parser.dialect.data.name != "clickhouse" {
+            let spark = matches!(parser.dialect.data.name, "spark" | "databricks");
+            if spark && !parser.peek(TokenType::L_PAREN) {
                 if let Some(value) = parser.parse_assignment()? {
                     return node!(parser, Kind::Tuple, expressions = vec![value]).map(Some);
                 }
@@ -2613,6 +2631,14 @@ impl Parser {
         };
         let projections = self.projections(select);
         let distinct = self.ast.get(select, "distinct").clone();
+        // DISTINCT reads the rows LIMIT left, so these go into a CTE first
+        let limited = ["limit", "offset"]
+            .iter()
+            .any(|key| self.ast.child(query, key).is_some());
+        let query = match distinct.truthy() && limited {
+            true => self.pipe_cte_of_all(query)?,
+            false => query,
+        };
         let query = self.ast.query_select(query, &projections, false, true)?;
         if distinct.truthy() && self.ast.is(query, Kind::Select) {
             self.ast.set(query, "distinct", distinct);
