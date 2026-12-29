@@ -771,7 +771,14 @@ fn literal_in_order_by(ast: &Ast, outer: &Outer<'_>, constants: &HashSet<String>
     };
     nodes(ast, order, "expressions").into_iter().any(|ordered| {
         ast.child(ordered, "this").is_some_and(|this| {
-            let key = ast.unnest(this);
+            let mut key = ast.unnest(this);
+            // DuckDB reads `-(1)` as the position -1
+            while let Some(inner) = ast
+                .child(key, "this")
+                .filter(|_| ast.is_any(key, &[Kind::Neg, Kind::Collate]))
+            {
+                key = ast.unnest(inner);
+            }
             ast.is(key, Kind::Column) && reads(ast, key, outer.inner_name, constants)
         })
     })

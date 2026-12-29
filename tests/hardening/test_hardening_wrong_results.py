@@ -326,3 +326,16 @@ def test_right_operand_keeps_its_parentheses(sql):
     for schema in ({"t": {"i": "INT", "d": "DOUBLE"}}, None):
         out = optimized(sql, schema)
         assert con.execute(out).fetchall() == con.execute(sql).fetchall(), out
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT s.id FROM (SELECT 1 AS p, t.id FROM t) AS s ORDER BY -s.p, s.id",
+        "WITH s AS (SELECT 1 AS p, t.id FROM t) SELECT s.id FROM s ORDER BY -s.p, s.id",
+        "SELECT s.id FROM (SELECT 'a' AS p, t.id FROM t) AS s ORDER BY s.p COLLATE nocase, s.id",
+    ],
+)
+def test_negated_constant_sort_key_is_no_position(con, sql):
+    out = optimized(sql)
+    assert con.execute(out).fetchall() == con.execute(sql).fetchall(), out

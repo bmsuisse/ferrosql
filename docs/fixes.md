@@ -144,7 +144,7 @@ them unless said otherwise. No `FIXES` entry:
 - DuckDB reads `~a + b` as `~(a + b)`: the optimizer keeps the parentheses of `(~a) + b`. The parser still reads a
   written `~a + b` as `(~a) + b` and writes it back unchanged.
 - A sort key that simplifies to a constant keeps its written form (`ORDER BY 1 + 1` is not the position `2`), and a
-  subquery or CTE whose constant column the outer `ORDER BY` reads is not merged.
+  subquery or CTE whose constant column the outer `ORDER BY` reads, also negated (`-s.p`), is not merged.
 - DuckDB: `SELECT * FROM range(3)` (and `generate_series`) optimizes, keeping the column name; sqlglot raises
   `OptimizeError`. Any other star that cannot be expanded raises as in sqlglot, also over `range` next to a
   subquery or CTE.
