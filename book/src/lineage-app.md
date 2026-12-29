@@ -237,13 +237,14 @@ table the same file creates, if another file writes to the table, or if a file w
   by the old stem (`[name]`) follows the file if no other table is called `name`; else a warning says
   that it does not apply.
 - **Function files:** a file which only creates functions is no table. The tables their bodies read
-  are its upstream. A file which calls such a function (matched by name), directly or through other
-  functions, is its consumer, also if the function is in a file with a query: the caller's columns
-  are `unresolved`, and it is in `used_by_unknown` of the tables the function reads. A body counts as
-  read only if it is SQL the parser reads. A string body (Python, JavaScript, SQL in quotes or
-  `$$`), a procedural body, a table function or a call of a function which is neither built in nor in
-  the folder may read anything: the file is in `used_by_unknown` of every table and
-  `coverage.complete` is `false`.
+  are its upstream. A file which calls such a function, directly or through other functions, is its
+  consumer, also if the function is in a file with a query: the caller's columns are `unresolved`,
+  and it is in `used_by_unknown` of the tables the function reads. Calls match by the last part of the
+  name, so `` `project.dataset.f` `` is `f`. A name no file of the folder defines (a built-in, an
+  external UDF) reads nothing one can know of, as in any query. A body counts as read only if it is
+  SQL the parser reads. A string body (Python, JavaScript, SQL in quotes or `$$`), a procedural body,
+  `identifier()` or `table_changes()` may read anything: the file is in `used_by_unknown` of every
+  table, with the reason, and `coverage.complete` is `false`. So is a function which calls one.
 - **Other statements:** a table named by a statement other than the one which defines the file's
   table (a temporary view, say) has the file in its `used_by_unknown`.
 - **Layer:** the first subdirectory name relative to `<folder>`, or `root` for top-level files.

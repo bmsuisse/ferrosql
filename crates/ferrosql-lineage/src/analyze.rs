@@ -15,6 +15,7 @@ use ferrosql::partial_lineage::{NamedTables, OutputColumn, TableSchema, partial_
 use ferrosql::tokens::TokenType;
 use serde::Serialize;
 
+use crate::mcp::truncate_utf8;
 use crate::meta::{self, MetaValue};
 use crate::usage::{FileUsage, cte_of};
 use crate::writes::{self, Effect, same_table, table_name};
@@ -74,8 +75,6 @@ struct CheckIndex {
 
 pub const DEFAULT_DIALECT: &str = "databricks";
 
-pub(crate) const UNSEEN: &str = "a function of the file may read tables which are not seen";
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Coverage {
     pub parse_errors: usize,
@@ -99,14 +98,19 @@ pub struct LineageGraph {
     hook_words: Vec<(String, Vec<String>)>,
     hook_file_count: usize,
     hooks_by_last: HashMap<String, Vec<usize>>,
-    error_tables: Vec<(String, Option<String>)>,
+    /// Table, file, and why the file is not analyzed.
+    error_tables: Vec<(String, Option<String>, String)>,
     /// A referenced name, and the ids of the files whose table it may be.
     ambiguous: Vec<(String, Vec<String>)>,
     /// The files which only create functions: they define no table.
     functions: HashSet<String>,
-    /// A table, and the files which may depend on it in a way no edge shows: each with the file of
-    /// the function it calls, or itself if another of its statements names the table.
-    called: HashMap<String, BTreeSet<(String, String)>>,
+    /// A table, and the files which name it in another statement than the one which defines
+    /// their table.
+    named: HashMap<String, BTreeSet<String>>,
+    /// A table, and the files whose functions read it.
+    function_readers: HashMap<String, BTreeSet<String>>,
+    /// A file whose functions read or may read, and the files which call them.
+    callers: HashMap<String, Vec<String>>,
     pub(crate) usage: Mutex<HashMap<String, Arc<FileUsage>>>,
     pub(crate) trace_cache: Mutex<HashMap<String, TraceCacheEntry>>,
     sql_cache: OnceLock<Vec<crate::index::CachedSqlFile>>,
@@ -193,10 +197,8 @@ enum Body {
 struct Functions {
     names: Vec<String>,
     reads: Vec<RawRead>,
-    /// The calls in the bodies which are not built in.
-    calls: Vec<String>,
-    /// A body which was not read, so it may read anything.
-    unseen: bool,
+    /// Why a body was not read, so it may read anything.
+    unseen: Option<&'static str>,
     /// The file does nothing else.
     only: bool,
 }
@@ -335,7 +337,7 @@ impl LineageGraph {
         found
     }
 
-    pub(crate) fn error_tables(&self) -> &[(String, Option<String>)] {
+    pub(crate) fn error_tables(&self) -> &[(String, Option<String>, String)] {
         &self.error_tables
     }
 
@@ -347,8 +349,16 @@ impl LineageGraph {
         self.functions.contains(id)
     }
 
-    pub(crate) fn called(&self, table: &str) -> impl Iterator<Item = &(String, String)> {
-        self.called.get(table).into_iter().flatten()
+    pub(crate) fn named_by(&self, table: &str) -> impl Iterator<Item = &String> {
+        self.named.get(table).into_iter().flatten()
+    }
+
+    pub(crate) fn function_readers(&self, table: &str) -> impl Iterator<Item = &String> {
+        self.function_readers.get(table).into_iter().flatten()
+    }
+
+    pub(crate) fn callers(&self, function_file: &str) -> &[String] {
+        self.callers.get(function_file).map_or(&[], Vec::as_slice)
     }
 
     /// The files with a statement which names the table.
@@ -603,47 +613,39 @@ pub fn analyze_with_dialect(
     let mut edge_set: BTreeSet<(String, String)> = BTreeSet::new();
     let mut functions = HashSet::new();
     let calls = function_calls(&files, &parsed, &dialect);
-    // the tables of each file's functions, their own and those of the functions they call
-    let reads_of: Vec<BTreeSet<String>> = calls
-        .reads
-        .iter()
-        .map(|from| {
-            from.iter()
-                .flat_map(|&i| &parsed[i].functions.reads)
-                .map(|read| read.resolve(|id| file_ids.contains(id)))
-                .collect()
-        })
-        .collect();
-    let mut called: HashMap<String, BTreeSet<(String, String)>> = HashMap::new();
-    for i in 0..n {
-        for table in &reads_of[i] {
-            if *table != files[i].id {
-                source_cols.entry(table.clone()).or_default();
-            }
-        }
-    }
-    for &(function, caller) in &calls.links {
-        let (from, to) = (&files[function].id, &files[caller].id);
-        let pure = is_function_file(&parsed[function]);
-        if pure && function != caller {
-            edge_set.insert((from.clone(), to.clone()));
-        }
-        for table in reads_of[function].iter().cloned() {
-            if table == *to {
+    let mut named: HashMap<String, BTreeSet<String>> = HashMap::new();
+    let mut function_readers: HashMap<String, BTreeSet<String>> = HashMap::new();
+    // a function's file depends on what it reads, and a caller on that file
+    for (file, p) in files.iter().zip(&parsed) {
+        for read in &p.functions.reads {
+            let table = read.resolve(|id| file_ids.contains(id));
+            if table == file.id {
                 continue;
             }
-            if !pure || function == caller {
-                edge_set.insert((table.clone(), to.clone()));
+            if !file_ids.contains(&table) {
+                source_cols.entry(table.clone()).or_default();
             }
-            called
+            if p.functions.only {
+                mentions
+                    .entry(table.clone())
+                    .or_default()
+                    .insert(file.id.clone());
+            }
+            edge_set.insert((table.clone(), file.id.clone()));
+            function_readers
                 .entry(table)
                 .or_default()
-                .insert((to.clone(), from.clone()));
+                .insert(file.id.clone());
         }
     }
-    // source_cols only makes nodes for tables which no file owns
-    source_cols.retain(|id, _| !file_ids.contains(id));
-    let unseen: Vec<usize> = (0..n).filter(|&i| calls.unseen[i]).collect();
+    let mut callers: HashMap<String, Vec<String>> = HashMap::new();
+    for &(function, caller) in &calls.links {
+        let (from, to) = (&files[function].id, &files[caller].id);
+        if function != caller {
+            edge_set.insert((from.clone(), to.clone()));
+        }
+        callers.entry(from.clone()).or_default().push(to.clone());
+    }
 
     for (name, idx) in hook_writes {
         let last = name.rsplit('.').next().unwrap_or(&name).to_owned();
@@ -663,26 +665,15 @@ pub fn analyze_with_dialect(
         match result.body {
             Ok(Body::Functions) => {
                 done[idx] = true;
-                for source in reads_of[idx].iter().cloned() {
-                    if source == file.id {
-                        continue;
-                    }
-                    mentions
-                        .entry(source.clone())
-                        .or_default()
-                        .insert(file.id.clone());
-                    edge_set.insert((source, file.id.clone()));
-                }
                 functions.insert(file.id.clone());
-                let found = if calls.unseen[idx] {
-                    Err(UNSEEN.to_owned())
-                } else {
-                    Ok(Vec::new())
+                let found = match &calls.unseen[idx] {
+                    Some(why) => Err(why.clone()),
+                    None => Ok(Vec::new()),
                 };
                 tables.insert(file.id.clone(), file.table(found, result.meta));
             }
             Ok(Body::Query(body)) => {
-                let mut named = Vec::new();
+                let mut mentioned = Vec::new();
                 for read in body.mentions {
                     let table = read.resolve(|id| file_ids.contains(id));
                     mentions
@@ -690,7 +681,7 @@ pub fn analyze_with_dialect(
                         .or_default()
                         .insert(file.id.clone());
                     if !read.cte {
-                        named.push(table);
+                        mentioned.push(table);
                     }
                 }
                 notes[idx] = body.note;
@@ -715,7 +706,7 @@ pub fn analyze_with_dialect(
                     resolved_reads.insert(resolved);
                 }
                 // what another statement reads may reach the table, through a temporary table say
-                for table in named {
+                for table in mentioned {
                     if table == file.id || resolved_reads.contains(&table) || local.contains(&table)
                     {
                         continue;
@@ -723,8 +714,7 @@ pub fn analyze_with_dialect(
                     if !file_ids.contains(&table) {
                         source_cols.entry(table.clone()).or_default();
                     }
-                    let by = (file.id.clone(), file.id.clone());
-                    called.entry(table).or_default().insert(by);
+                    named.entry(table).or_default().insert(file.id.clone());
                 }
                 deps[idx] = dep_set.into_iter().collect();
                 deps[idx].sort_unstable_by(|&a, &b| files[a].id.cmp(&files[b].id));
@@ -1076,15 +1066,28 @@ pub fn analyze_with_dialect(
         }
     }
     // a file with a query keeps it, but a function of it may read anything
-    let mut error_tables: Vec<(String, Option<String>)> = tables
-        .values()
-        .filter(|t| t.error.is_some())
-        .map(|t| (t.id.clone(), t.file.clone()))
+    let why = |i: usize, error: Option<&String>| {
+        calls.unseen[i].clone().unwrap_or_else(|| {
+            let error = error.map_or("", |e| truncate_utf8(e, 160).0);
+            format!("file could not be analyzed: {error}")
+        })
+    };
+    let index: HashMap<&str, usize> = files
+        .iter()
+        .enumerate()
+        .map(|(i, f)| (f.id.as_str(), i))
         .collect();
-    for i in unseen {
-        let id = &files[i].id;
-        if tables.get(id).is_some_and(|t| t.error.is_none()) {
-            error_tables.push((id.clone(), Some(files[i].rel_path.clone())));
+    let mut error_tables: Vec<(String, Option<String>, String)> = tables
+        .values()
+        .filter_map(|t| {
+            let error = t.error.as_ref()?;
+            let why = why(*index.get(t.id.as_str())?, Some(error));
+            Some((t.id.clone(), t.file.clone(), why))
+        })
+        .collect();
+    for (i, file) in files.iter().enumerate() {
+        if calls.unseen[i].is_some() && tables.get(&file.id).is_some_and(|t| t.error.is_none()) {
+            error_tables.push((file.id.clone(), Some(file.rel_path.clone()), why(i, None)));
         }
     }
     error_tables.sort();
@@ -1105,7 +1108,9 @@ pub fn analyze_with_dialect(
             error_tables,
             ambiguous,
             functions,
-            called,
+            named,
+            function_readers,
+            callers,
             usage: Mutex::default(),
             trace_cache: Mutex::default(),
             sql_cache: OnceLock::new(),
@@ -1694,7 +1699,7 @@ fn created_names(ast: &Ast, statements: &[Option<NodeId>]) -> Vec<String> {
             names.extend(writes::words(ast.text(stmt, "expression")));
         }
         for node in ast.walk(stmt, true) {
-            if ast.is(node, Kind::Into) {
+            if ast.is_any(node, &[Kind::Into, Kind::AlterRename]) {
                 names.extend(ast.child(node, "this").and_then(|t| table_name(ast, t)));
             }
         }
@@ -1707,6 +1712,11 @@ fn is_function(ast: &Ast, stmt: NodeId) -> bool {
         && ["FUNCTION", "MACRO", "TABLE FUNCTION"]
             .iter()
             .any(|k| ast.text(stmt, "kind").eq_ignore_ascii_case(k))
+}
+
+/// A function is known by the last part of its name: `p.ds.f` is also written as one quoted name.
+fn function_name(name: &str) -> String {
+    name.rsplit('.').next().unwrap_or(name).to_lowercase()
 }
 
 /// What the functions of a file read. A body counts as read only if it is SQL which was parsed.
@@ -1737,143 +1747,156 @@ fn functions_of(ast: &Ast, statements: &[Option<NodeId>]) -> Functions {
         if let Some(udf) = name.filter(|&n| ast.is(n, Kind::UserDefinedFunction)) {
             name = ast.child(udf, "this");
         }
+        let mut unseen = None;
         match name {
-            Some(name) => found.names.push(ast.name(name).to_lowercase()),
-            None => found.unseen = true,
+            Some(name) => found.names.push(function_name(ast.name(name))),
+            None => unseen = Some("a function without a name is not read"),
         }
-        // a string is code in a language which is not read
-        found.unseen |= ast.child(stmt, "expression").is_none_or(|body| {
-            ast.is_any(
-                body,
-                &[Kind::Heredoc, Kind::Literal, Kind::RawString, Kind::Declare],
-            )
-        });
+        match ast.child(stmt, "expression") {
+            None => unseen = Some("a procedural function body is not read"),
+            Some(body) if ast.is(body, Kind::Declare) => {
+                unseen = Some("a procedural function body is not read");
+            }
+            // code in a language which is not read
+            Some(body) if ast.is_any(body, &[Kind::Heredoc, Kind::Literal, Kind::RawString]) => {
+                unseen = Some("a function body which is a string is not read");
+            }
+            Some(_) => {}
+        }
         for node in ast.walk(stmt, true) {
-            found.unseen |= ast.is(node, Kind::Command);
-            if ast.is_any(node, &[Kind::Anonymous, Kind::AnonymousAggFunc]) {
-                found.calls.push(ast.text(node, "this").to_lowercase());
+            if ast.is(node, Kind::Command) {
+                unseen = Some("a part of a function body is not parsed");
             }
             if !ast.is(node, Kind::Table) || Some(node) == name {
                 continue;
             }
-            // a table function may read anything
-            if !ast
+            // a table function reads what its arguments show, or nothing one can know of
+            if ast
                 .child(node, "this")
                 .is_some_and(|t| ast.is(t, Kind::Identifier))
             {
-                found.unseen = true;
-                continue;
-            }
-            let read = raw_read(ast, node);
-            if !read.cte {
-                found.reads.push(read);
+                let read = raw_read(ast, node);
+                if !read.cte {
+                    found.reads.push(read);
+                }
             }
         }
+        // these two read the table a string names
+        let by_string = ast.walk(stmt, true).any(|n| {
+            ast.is(n, Kind::Anonymous)
+                && ["identifier", "table_changes"]
+                    .iter()
+                    .any(|f| ast.text(n, "this").eq_ignore_ascii_case(f))
+        });
+        if by_string {
+            unseen = Some("a function reads a table which a string names");
+        }
+        found.unseen = found.unseen.or(unseen);
     }
-    if !found.names.is_empty() {
-        // USE changes what the names mean
-        found.unseen |= procedural || (uses && !found.reads.is_empty());
-    } else {
-        found = Functions::default();
+    if found.names.is_empty() {
+        return Functions::default();
+    }
+    if procedural {
+        found.unseen = found
+            .unseen
+            .or(Some("a procedural function body is not read"));
+    }
+    // USE changes what the names mean
+    if uses && !found.reads.is_empty() {
+        found.unseen = found
+            .unseen
+            .or(Some("USE changes what the names in a function body mean"));
     }
     found
 }
 
-/// The words a file follows with `(`, lower case.
-fn called_names(file: &SqlFile, dialect: &Dialect) -> Vec<String> {
+/// The words a file follows with `(`, as function names, with how often.
+fn called_names(file: &SqlFile, dialect: &Dialect) -> HashMap<String, usize> {
     let sql = std::fs::read_to_string(&file.abs_path).unwrap_or_default();
     let tokens = dialect.tokenize(&sql).unwrap_or_default();
-    tokens
-        .windows(2)
-        .filter(|w| w[1].token_type == TokenType::L_PAREN)
-        .map(|w| w[0].text.to_lowercase())
-        .collect()
+    let mut names = HashMap::new();
+    for pair in tokens.windows(2) {
+        if pair[1].token_type == TokenType::L_PAREN {
+            *names.entry(function_name(&pair[0].text)).or_default() += 1;
+        }
+    }
+    names
 }
 
 struct Calls {
-    /// Per file: the files whose function reads its functions have, itself included.
-    reads: Vec<BTreeSet<usize>>,
-    /// Per file: whether its functions may read what is not seen.
-    unseen: Vec<bool>,
+    /// Per file: why its functions may read what is not seen.
+    unseen: Vec<Option<String>>,
     /// `(function file, calling file)`, where the function reads or may read.
     links: BTreeSet<(usize, usize)>,
 }
 
-/// Follows the calls of the folder's functions. They match by name alone, which only adds callers.
+/// Follows the calls of the folder's functions, each file once. Calls match by name alone, which
+/// only adds callers. A name no file of the folder defines reads nothing one can know of.
 fn function_calls(files: &[SqlFile], parsed: &[ParsedFile], dialect: &Dialect) -> Calls {
-    let mut defined: HashMap<&str, Vec<usize>> = HashMap::new();
-    for (i, file) in parsed.iter().enumerate() {
-        for name in &file.functions.names {
-            defined.entry(name).or_default().push(i);
-        }
-    }
     let mut found = Calls {
-        reads: parsed
+        unseen: parsed
             .iter()
-            .enumerate()
-            .map(|(i, p)| {
-                (!p.functions.reads.is_empty())
-                    .then_some(i)
-                    .into_iter()
-                    .collect()
-            })
+            .map(|p| p.functions.unseen.map(str::to_owned))
             .collect(),
-        unseen: parsed.iter().map(|p| p.functions.unseen).collect(),
         links: BTreeSet::new(),
     };
+    let mut defined: HashMap<&str, Vec<usize>> = HashMap::new();
+    let mut own: Vec<HashMap<&str, usize>> = vec![HashMap::new(); parsed.len()];
+    for (i, file) in parsed.iter().take(files.len()).enumerate() {
+        for name in &file.functions.names {
+            defined.entry(name).or_default().push(i);
+            *own[i].entry(name).or_default() += 1;
+        }
+    }
     if defined.is_empty() {
         return found;
     }
-    // a file calls its own function if it names it more often than it defines it
-    let called: Vec<BTreeSet<usize>> =
-        par_map(files, WORKER_STACK_BYTES, |f| called_names(f, dialect))
-            .into_iter()
-            .enumerate()
-            .map(|(i, names)| {
-                let count =
-                    |list: &[String], name: &str| list.iter().filter(|n| *n == name).count();
-                names
-                    .iter()
-                    .filter_map(|name| Some((name, defined.get(name.as_str())?)))
-                    .flat_map(|(name, by)| {
-                        let own = count(&names, name) > count(&parsed[i].functions.names, name);
-                        by.iter().copied().filter(move |&g| g != i || own)
-                    })
-                    .collect()
-            })
-            .collect();
-    for (i, file) in parsed.iter().enumerate() {
-        // a call which is not built in and not of this folder may read anything
-        found.unseen[i] |= file
-            .functions
-            .calls
-            .iter()
-            .any(|name| !defined.contains_key(name.as_str()));
-    }
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for (i, file) in parsed.iter().enumerate() {
-            if file.functions.names.is_empty() {
+    // a function file, and the files which call one of its functions
+    let mut calling: Vec<Vec<(usize, &str)>> = vec![Vec::new(); files.len()];
+    let called = par_map(files, WORKER_STACK_BYTES, |f| called_names(f, dialect));
+    for (caller, names) in called.iter().enumerate() {
+        for (name, &count) in names {
+            let Some((&name, by)) = defined.get_key_value(name.as_str()) else {
                 continue;
-            }
-            for &g in &called[i] {
-                let more: Vec<usize> = found.reads[g]
-                    .difference(&found.reads[i])
-                    .copied()
-                    .collect();
-                let unseen = found.unseen[g] && !found.unseen[i];
-                changed |= !more.is_empty() || unseen;
-                found.reads[i].extend(more);
-                found.unseen[i] |= unseen;
+            };
+            for &function in by {
+                // a file calls its own function if it names it more often than it defines it
+                if function != caller || count > own[caller].get(name).copied().unwrap_or(0) {
+                    calling[function].push((caller, name));
+                }
             }
         }
     }
-    for (caller, functions) in called.iter().enumerate() {
-        for &g in functions {
-            if found.unseen[g] || !found.reads[g].is_empty() {
-                found.links.insert((g, caller));
+    let defines = |i: usize| !parsed[i].functions.names.is_empty();
+    let mut live: Vec<bool> = (0..files.len())
+        .map(|i| found.unseen[i].is_some() || !parsed[i].functions.reads.is_empty())
+        .collect();
+    let mut queue: Vec<usize> = (0..files.len()).filter(|&i| live[i]).collect();
+    while let Some(function) = queue.pop() {
+        for &(caller, _) in &calling[function] {
+            if defines(caller) && !live[caller] {
+                live[caller] = true;
+                queue.push(caller);
             }
+        }
+    }
+    let mut queue: VecDeque<usize> = (0..files.len())
+        .filter(|&i| found.unseen[i].is_some())
+        .collect();
+    while let Some(function) = queue.pop_front() {
+        for &(caller, name) in &calling[function] {
+            if defines(caller) && found.unseen[caller].is_none() {
+                let file = &files[function].rel_path;
+                found.unseen[caller] = Some(format!("calls {name} in {file}, which is not read"));
+                queue.push_back(caller);
+            }
+        }
+    }
+    for (function, callers) in calling.iter().enumerate() {
+        if live[function] {
+            found
+                .links
+                .extend(callers.iter().map(|&(caller, _)| (function, caller)));
         }
     }
     found

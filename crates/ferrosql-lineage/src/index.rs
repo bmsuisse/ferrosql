@@ -455,9 +455,13 @@ pub(crate) fn impact(
         truncated |= cut;
     }
 
+    let mut listed: HashSet<(String, String)> = used_by_unknown
+        .iter()
+        .map(|u| (u.table.clone(), u.reason.clone()))
+        .collect();
     for id in std::iter::once(&info.id).chain(affected_tables.iter().map(|t| &t.id)) {
         for found in usage::unlinked_unknown(graph, id) {
-            if !used_by_unknown.contains(&found) {
+            if listed.insert((found.table.clone(), found.reason.clone())) {
                 used_by_unknown.push(found);
             }
         }
@@ -520,13 +524,13 @@ pub(crate) fn codebase_summary(graph: &LineageGraph) -> CodebaseSummary {
         }
     }
 
-    for (id, _) in graph.error_tables() {
+    for (id, _, why) in graph.error_tables() {
         let Some(info) = tables_map.get(id) else {
             continue;
         };
         errors += 1;
         if error_tables.len() < MAX_ERROR_TABLES {
-            let err = info.error.as_deref().unwrap_or(analyze::UNSEEN);
+            let err = info.error.as_deref().unwrap_or(why);
             error_tables.push(ErrorTable {
                 id: info.id.clone(),
                 layer: info.layer.clone(),

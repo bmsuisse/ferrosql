@@ -172,6 +172,10 @@ pub(crate) fn table_unknown(graph: &LineageGraph, table: &str) -> Vec<UsedByUnkn
         let Some(file) = file_of(reader) else {
             continue;
         };
+        // a file which is not analyzed is listed below, with why
+        if graph.error_tables().iter().any(|(id, ..)| id == reader) {
+            continue;
+        }
         if let Some(reason) = &file_usage(graph, reader).failed {
             failed.insert(reader.as_str());
             unknown.push(UsedByUnknown {
@@ -201,7 +205,7 @@ pub(crate) fn table_unknown(graph: &LineageGraph, table: &str) -> Vec<UsedByUnkn
             });
         }
     }
-    for (id, file) in graph.error_tables() {
+    for (id, file, why) in graph.error_tables() {
         if id == table || failed.contains(id.as_str()) {
             continue;
         }
@@ -209,7 +213,7 @@ pub(crate) fn table_unknown(graph: &LineageGraph, table: &str) -> Vec<UsedByUnkn
             table: id.clone(),
             file: file.clone().unwrap_or_default(),
             expression: String::new(),
-            reason: "file could not be analyzed".to_owned(),
+            reason: why.clone(),
         });
     }
     unknown
@@ -229,13 +233,21 @@ pub(crate) fn unlinked_unknown(graph: &LineageGraph, table: &str) -> Vec<UsedByU
             });
         }
     };
-    for (file, function) in graph.called(table) {
-        let reason = if file == function {
-            format!("another statement of the file names {table}")
-        } else {
-            format!("calls {function}, which reads {table}")
-        };
-        push(file, reason);
+    for file in graph.named_by(table) {
+        push(file, format!("another statement of the file names {table}"));
+    }
+    let mut functions: Vec<&String> = graph.function_readers(table).collect();
+    let mut seen: HashSet<&String> = functions.iter().copied().collect();
+    while let Some(function) = functions.pop() {
+        for caller in graph.callers(function) {
+            if seen.insert(caller) {
+                push(
+                    caller,
+                    format!("calls {function}, which depends on {table}"),
+                );
+                functions.push(caller);
+            }
+        }
     }
     for (name, files) in graph.ambiguous() {
         if analyze::names_table(table, name) {
