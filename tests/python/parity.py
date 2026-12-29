@@ -19,7 +19,7 @@ KEPT = ("INSTR(a, b, 1, 2)", "CAST(b AS TIME WITHOUT TIME ZONE)")
 FIXED = {
     9709: ("snowflake", (r"REGEXP_REPLACE(x, '(a)', '\\1b')",)),
     "spark": ("spark", KEPT),
-    "databricks": ("databricks", ("INSTR(a, b, 1, 2)",)),
+    "databricks": ("databricks", ("INSTR(a, b, 1, 2)", "BEGIN /* b */;", "FROM t |> TABLESAMPLE SYSTEM")),
     # test_hardening_tsql_blocks.py
     "continued": ("postgres", ("\n'b'", "\n 'b'")),
     "continued-redshift": ("redshift", ("\n'b'", "\n 'b'")),
@@ -87,8 +87,20 @@ WRONG_RESULTS = (
 )
 
 
+# Parts of an input, read as any dialect. Pipe operators apply in turn (test_hardening_pipe.py), and
+# T-SQL's CURRENT_DATE is a date (test_hardening_syntax.py)
+ANYWHERE = (
+    "GROUP AND ORDER BY", "GROUP BY b ASC", "LIMIT ALL OFFSET 1", "OFFSET 99999999999999999999 |>",
+    "OFFSET 170141183460469231731687303715884105727", "|> UNION DISTINCT BY NAME (SELECT 1 ORDER BY",
+    "|> UNION ALL (SELECT 1 UNION SELECT 2)", "SELECT CURDATE()", "CURDATE (FORMAT", "ADD_MONTHS(CURRENT_DATE, 1)",
+    "AND CURRENT_DATE",
+)
+
+
 def fixed(case):
     """Whether a case, `(read, ..., sql)` or `(sql, ...)`, is one a fix changes."""
+    if any(part in str(case) for part in ANYWHERE):
+        return True
     return isinstance(case, tuple) and (
         case[0] in WRONG_RESULTS
         or case[:2] in WRONG_RESULTS
