@@ -626,3 +626,231 @@ fn mcp_impact_pages_and_lists_failed_files_once() {
     drop(stdout);
     let _ = child.wait_with_output();
 }
+
+/// Follows `next_offset` to the end and gives what each page holds in `list`.
+fn all_pages(
+    call: &mut impl FnMut(&str, Value) -> Value,
+    tool: &str,
+    mut args: Value,
+    list: &str,
+    entry: impl Fn(&Value) -> String,
+) -> Vec<String> {
+    let (mut offset, mut seen) = (0, Vec::new());
+    loop {
+        args["offset"] = json!(offset);
+        let page = call(tool, args.clone());
+        // an empty list may be left out
+        seen.extend(page[list].as_array().into_iter().flatten().map(&entry));
+        let Some(next) = page["next_offset"].as_u64() else {
+            return seen;
+        };
+        assert!(next > offset, "{tool} {list}: stuck at {offset}");
+        offset = next;
+    }
+}
+
+#[test]
+fn mcp_every_cut_list_can_be_paged() {
+    let dir = TempDir::new("mcp-all-pages");
+    dir.write("base/hub.sql", "select id, qty from raw.big");
+    for i in 0..600 {
+        dir.write(
+            &format!("base/c{i:03}.sql"),
+            "select id from hub where qty > 0",
+        );
+    }
+    for i in 0..60 {
+        dir.write(&format!("bad/b{i:02}.sql"), "select from where (");
+    }
+    // 105 repeated subqueries, and one which 25 files hold
+    for file in ["a", "b"] {
+        let ctes: Vec<String> = (0..105)
+            .map(|i| format!("c{i:03} as (select id from raw.dup{i:03} where id > 100)"))
+            .collect();
+        dir.write(
+            &format!("dup/{file}.sql"),
+            format!("with {} select 1 as one", ctes.join(", ")),
+        );
+    }
+    for i in 0..25 {
+        dir.write(
+            &format!("many/m{i:02}.sql"),
+            "with c as (select id, qty from raw.everywhere where id > 100) select id from c",
+        );
+    }
+    let wide: Vec<String> = (0..1500)
+        .map(|i| format!("1 as column_number_{i:04}"))
+        .collect();
+    dir.write("base/wide.sql", format!("select {}", wide.join(", ")));
+    // longer than one `sql` answer, and cut inside a character
+    let long = format!("select 1 as one -- {}", "é".repeat(60_000));
+    dir.write("base/long.sql", &long);
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ferrosql-lineage"))
+        .arg("mcp")
+        .arg(&dir.0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn mcp");
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    mcp_send_recv(
+        &mut stdin,
+        &mut stdout,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-11-25",
+                "capabilities": {},
+                "clientInfo": { "name": "test", "version": "0.1.0" }
+            }
+        }),
+    );
+    writeln!(
+        stdin,
+        "{}",
+        json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })
+    )
+    .unwrap();
+    let mut id = 1;
+    let mut call = |tool: &str, args: Value| {
+        id += 1;
+        mcp_call(&mut stdin, &mut stdout, id, tool, args)
+    };
+    let text = |v: &Value| v.as_str().unwrap().to_owned();
+    let once = |found: Vec<String>, count: usize| {
+        assert_eq!(found.len(), count);
+        let distinct: std::collections::BTreeSet<_> = found.into_iter().collect();
+        assert_eq!(distinct.len(), count);
+    };
+
+    // tables, with and without filter
+    let total = call("tables", json!({}))["total"].as_u64().unwrap() as usize;
+    assert!(total > 600);
+    for limit in [500, 7] {
+        let found = all_pages(
+            &mut call,
+            "tables",
+            json!({ "limit": limit }),
+            "tables",
+            |t| text(&t["id"]),
+        );
+        once(found, total);
+    }
+    let found = all_pages(
+        &mut call,
+        "tables",
+        json!({ "filter": "bad" }),
+        "tables",
+        |t| text(&t["id"]),
+    );
+    once(found, 60);
+    for offset in [total, total + 1000] {
+        let end = call("tables", json!({ "offset": offset }));
+        assert_eq!(end["total"], total);
+        assert_eq!(end["returned"], 0);
+        assert!(end.get("next_offset").is_none(), "{end}");
+        assert_eq!(end["truncated"], true);
+    }
+    // a limit of nothing would never move on
+    let first = call("tables", json!({ "limit": 0 }));
+    assert_eq!(
+        (&first["returned"], &first["next_offset"]),
+        (&json!(1), &json!(1))
+    );
+
+    // search: every bucket
+    let hit = |h: &Value| format!("{}:{}{}{}", h["id"], h["table"], h["column"], h["line"]);
+    for (query, list, total) in [
+        ("column_number_", "columns", 1500),
+        ("base", "tables", 603),
+        ("qty > 0", "sql", 600),
+    ] {
+        let args = json!({ "query": query, "limit": 100 });
+        once(all_pages(&mut call, "search", args, list, hit), total);
+    }
+    // lists of one answer, long enough for the size cap to cut them all
+    let args = json!({ "query": "c", "limit": 100 });
+    for list in ["tables", "columns", "sql"] {
+        let total = call("search", args.clone())[format!("total_{list}")]
+            .as_u64()
+            .unwrap() as usize;
+        assert!(total > 100);
+        once(
+            all_pages(&mut call, "search", args.clone(), list, hit),
+            total,
+        );
+    }
+
+    // duplicates: every group, and every file of a group
+    let total = call("duplicates", json!({}))["total"].as_u64().unwrap() as usize;
+    assert_eq!(total, 106);
+    let found = all_pages(&mut call, "duplicates", json!({}), "duplicates", |g| {
+        text(&g["sql"])
+    });
+    once(found, total);
+    let (mut skip, mut files) = (0, Vec::new());
+    loop {
+        let args = json!({ "limit": 1, "occurrence_offset": skip });
+        let top = call("duplicates", args);
+        let group = &top["duplicates"][0];
+        assert_eq!(group["total_occurrences"], 25);
+        assert_eq!(top["truncated"], true);
+        let occurrences = group["occurrences"].as_array().unwrap();
+        files.extend(occurrences.iter().map(|o| text(&o["file"])));
+        let Some(next) = group["next_occurrence_offset"].as_u64() else {
+            break;
+        };
+        skip = next;
+    }
+    once(files, 25);
+
+    // summary: the files which failed
+    let found = all_pages(&mut call, "summary", json!({}), "error_tables", |t| {
+        text(&t["id"])
+    });
+    once(found, 60);
+
+    // impact: what reads the column outside an output, and what may
+    let args = json!({ "table": "hub", "column": "qty" });
+    let first = call("impact", args.clone());
+    assert_eq!(first["total_used_by"], 600);
+    assert_eq!(first["total_used_by_unknown"], 60);
+    for (list, key, total) in [
+        ("used_by", "table", 600),
+        ("used_by_unknown", "table", 60),
+        ("affected_tables", "id", 600),
+    ] {
+        let found = all_pages(&mut call, "impact", args.clone(), list, |e| text(&e[key]));
+        once(found, total);
+    }
+
+    // lineage: every column of a wide table
+    let args = json!({ "table": "wide" });
+    let found = all_pages(&mut call, "lineage", args, "columns", |c| text(&c["name"]));
+    once(found, 1500);
+
+    // sql: the whole file
+    let (mut offset, mut text_read) = (0, String::new());
+    loop {
+        let page = call("sql", json!({ "table": "long", "offset": offset }));
+        text_read.push_str(page["sql"].as_str().unwrap());
+        let Some(next) = page["next_offset"].as_u64() else {
+            break;
+        };
+        assert!(next > offset);
+        offset = next;
+    }
+    assert!(offset > 0);
+    assert_eq!(text_read, long);
+    let end = call("sql", json!({ "table": "long", "offset": long.len() + 9 }));
+    assert_eq!((&end["sql"], end.get("next_offset")), (&json!(""), None));
+
+    drop(stdin);
+    drop(stdout);
+    let _ = child.wait_with_output();
+}

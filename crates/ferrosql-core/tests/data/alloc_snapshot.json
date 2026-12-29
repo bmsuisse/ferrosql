@@ -1,6 +1,6 @@
 {
   "generate_base": { "allocs": 19, "bytes": 461 },
-  "generate_spark": { "allocs": 40, "bytes": 1221 },
+  "generate_spark": { "allocs": 32, "bytes": 989 },
   "lineage_duckdb": { "allocs": 579, "bytes": 111963 },
   "lineage_spark": { "allocs": 317, "bytes": 57268 },
   "optimize_base": { "allocs": 1740, "bytes": 177039 },

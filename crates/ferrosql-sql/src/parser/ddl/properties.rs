@@ -426,7 +426,11 @@ impl Parser {
             "DATABLOCKSIZE" => Some(self.parse_datablocksize(args)?),
             "DATA_DELETION" => Some(self.parse_data_deletion_property()?),
             "DEFINER" => self.parse_definer()?,
-            "DETERMINISTIC" | "IMMUTABLE" => Some(self.stability("IMMUTABLE")?),
+            "DETERMINISTIC" | "IMMUTABLE" => {
+                let property = self.stability("IMMUTABLE")?;
+                self.note_spark(property);
+                Some(property)
+            }
             "STABLE" => Some(self.stability("STABLE")?),
             "DISTRIBUTED" => Some(self.parse_distributed_property()?),
             "DUPLICATE" => {

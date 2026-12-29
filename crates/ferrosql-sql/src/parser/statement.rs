@@ -992,7 +992,16 @@ impl Parser {
             TokenType::EXCEPT => Kind::Except,
             _ => Kind::Intersect,
         };
-        let comments = self.prev().comments.clone();
+        let operator = self.index.max(1) as usize - 1;
+        let mut comments = Vec::new();
+        for token in self
+            .tokens
+            .get(start.max(0) as usize..=operator)
+            .into_iter()
+            .flatten()
+        {
+            comments.extend_from_slice(&token.comments);
+        }
         let distinct = if self.match_(TokenType::DISTINCT) {
             Some(true)
         } else if self.match_(TokenType::ALL) {
@@ -1019,9 +1028,32 @@ impl Parser {
                 kind = Some("INNER".into());
             }
         }
+        let words_end = self.index.max(0) as usize;
         let mut on = None;
         if by_name.is_some() && self.match_texts(&["ON", "BY"]) {
             on = Some(self.parse_wrapped_csv(false, |parser| parser.parse_column())?);
+        }
+        // A comment after `ALL` or `BY NAME` goes to the query's `SELECT`, where the output of
+        // one line puts it anyway; a dropped `DISTINCT` would not hold it there (docs/fixes.md).
+        let to_query =
+            (distinct == Some(false) || by_name.is_some()) && self.curr_type() == TokenType::SELECT;
+        let mut trailing = Vec::new();
+        for token in self
+            .tokens
+            .get_mut(operator + 1..words_end)
+            .into_iter()
+            .flatten()
+        {
+            match to_query {
+                true => trailing.append(&mut token.comments),
+                false => comments.extend_from_slice(&token.comments),
+            }
+        }
+        if !trailing.is_empty()
+            && let Some(query) = self.tokens.get_mut(self.index.max(0) as usize)
+        {
+            trailing.append(&mut query.comments);
+            query.comments = trailing;
         }
         let mut expression = self.parse_select(SelectArgs {
             nested: true,

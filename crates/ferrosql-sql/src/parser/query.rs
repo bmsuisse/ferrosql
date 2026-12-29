@@ -1217,9 +1217,10 @@ impl Parser {
                     return Ok(Some(table));
                 }
                 let postfix = &flags.table_postfix_tokens;
+                // `@` may start Delta Lake's `t@v3`
                 if !postfix.contains(self.curr_type())
                     && !postfix.contains(self.next_type())
-                    && self.curr_type() != TokenType::PARAMETER
+                    && !self.peek(TokenType::PARAMETER)
                 {
                     let tokens = alias_tokens.unwrap_or(flags.table_alias_tokens);
                     if let Some(alias) = self.parse_table_alias(Some(tokens))? {
@@ -1316,6 +1317,13 @@ impl Parser {
 
         if self.dialect.alias_post_version && !self.ast.get(this, "version").truthy() {
             let version = self.parse_version()?;
+            self.ast.set(this, "version", version);
+        }
+
+        if self.peek(TokenType::PARAMETER)
+            && self.ast.is(this, Kind::Table)
+            && let Some(version) = self.parse_delta_version()?
+        {
             self.ast.set(this, "version", version);
         }
 
@@ -1517,15 +1525,61 @@ impl Parser {
         node!(self, Kind::Partition, subpartition, expressions).map(Some)
     }
 
+    /// Delta Lake's `t@v3` and `t@yyyyMMddHHmmssSSS`, whose `@` would read as a parameter alias.
+    fn parse_delta_version(&mut self) -> Res {
+        if !matches!(self.dialect.data.name, "spark" | "databricks") {
+            return Ok(None);
+        }
+        let index = usize::try_from(self.index).unwrap_or(0);
+        let Some([table, at, version]) = self.tokens.get(index.saturating_sub(1)..index + 2) else {
+            return Ok(None);
+        };
+        if table.end + 1 != at.start || at.end + 1 != version.start {
+            return Ok(None);
+        }
+        let digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+        let text = version.text.to_string();
+        let (this, number) = match text.strip_prefix(['v', 'V']) {
+            Some(number) if digits(number) => ("VERSION", number.to_owned()),
+            None if text.len() == 17 && digits(&text) => (
+                "TIMESTAMP",
+                format!(
+                    "{}-{}-{} {}:{}:{}.{}",
+                    &text[..4],
+                    &text[4..6],
+                    &text[6..8],
+                    &text[8..10],
+                    &text[10..12],
+                    &text[12..14],
+                    &text[14..]
+                ),
+            ),
+            _ => return Ok(None),
+        };
+        self.advance_by(2);
+        let expression = match this {
+            "VERSION" => self.ast.number(&number),
+            _ => self.ast.string(&number),
+        };
+        node!(self, Kind::Version, this = this, expression, kind = "AS OF").map(Some)
+    }
+
     // py: parser.py::Parser._parse_version
     pub fn parse_version(&mut self) -> Res {
         let flags = self.flags;
-        let Some((_, this)) = flags
+        let phrase = flags
             .version_phrases
             .iter()
-            .find(|(phrase, _)| self.match_text_seq(phrase))
-        else {
-            return Ok(None);
+            .find(|(phrase, _)| self.match_text_seq(phrase));
+        let this = match phrase {
+            Some(&(_, this)) => this,
+            // Spark's own phrase, which sqlglot does not know
+            None if matches!(self.dialect.data.name, "spark" | "databricks")
+                && self.match_text_seq(&["FOR", "SYSTEM_VERSION"]) =>
+            {
+                "VERSION"
+            }
+            None => return Ok(None),
         };
 
         let (kind, expression) = if self.match_any(&[TokenType::FROM, TokenType::BETWEEN]) {
@@ -1547,7 +1601,7 @@ impl Parser {
             ("AS OF".to_owned(), self.parse_bitwise()?)
         };
 
-        node!(self, Kind::Version, this = *this, expression, kind).map(Some)
+        node!(self, Kind::Version, this = this, expression, kind).map(Some)
     }
 
     /// Databricks `t@v1` and `t@yyyyMMddHHmmssSSS`, which sqlglot reads as an alias `${v1}`.

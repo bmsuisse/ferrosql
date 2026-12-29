@@ -46,6 +46,8 @@ impl Ast {
     }
 
     /// A detached node with no args.
+    // Inlined into every `make!` it adds 220 KB to the library.
+    #[inline(never)]
     pub fn push(&mut self, kind: Kind) -> NodeId {
         let id = NodeId::from_idx(self.nodes.len());
         self.rare_kinds |= super::rare(kind);

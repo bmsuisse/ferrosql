@@ -186,6 +186,12 @@ impl Generator {
             }
             _ => {}
         }
+        if self.ast.is(id, Kind::Table)
+            && matches!(self.dialect.data.name, "spark" | "databricks")
+            && let Err(error) = self.time_travel(id)
+        {
+            return Some(Err(error));
+        }
         if matches!(self.dialect.data.name, "duckdb" | "postgres") {
             match self.strict_sql(id) {
                 Ok(None) => (),
@@ -514,7 +520,51 @@ impl Generator {
                 return self.several_aliases_sql(id);
             }
             Kind::Group if postgres => return self.group_by_all_sql(id),
-            Kind::Table => return self.generator_source_sql(id),
+            // PostgreSQL takes a field or an index of a name or of parentheses only
+            Kind::Dot | Kind::Bracket if postgres => {
+                if let Some(base) = self.ast.child(id, "this")
+                    && !self.takes_field(base)
+                {
+                    let paren = self.ast.paren(base, false);
+                    self.ast.set(id, "this", paren);
+                }
+            }
+            Kind::SqlSecurityProperty if postgres => return self.security_sql(id),
+            Kind::RegexpSplit if postgres => {
+                // Spark's limit of 0 or less is no limit
+                let limit = self
+                    .ast
+                    .child(id, "limit")
+                    .filter(|&limit| !self.ast.is(limit, Kind::Neg) && self.ast.name(limit) != "0");
+                if limit.is_some() {
+                    self.unsupported("A split with a limit is not supported")?;
+                } else {
+                    let args = ["this", "expression"].map(|key| self.ast.get(id, key).clone());
+                    return self.func("REGEXP_SPLIT_TO_ARRAY", &args).map(Some);
+                }
+            }
+            Kind::Map
+            | Kind::VarMap
+            | Kind::StarMap
+            | Kind::ToMap
+            | Kind::StrToMap
+            | Kind::MapCat
+            | Kind::MapContainsKey
+            | Kind::MapDelete
+            | Kind::MapInsert
+            | Kind::MapKeys
+            | Kind::MapPick
+            | Kind::MapSize
+            | Kind::MapValues
+                if postgres =>
+            {
+                self.unsupported("STRUCT and MAP types are not supported")?;
+            }
+            Kind::Table => {
+                self.time_travel(id)?;
+                return self.generator_source_sql(id);
+            }
+            Kind::Select if !postgres => self.star_over_struct(id)?,
             Kind::Create => self.fix_function(id)?,
             Kind::DefaultColumnConstraint
                 if self
@@ -759,14 +809,15 @@ impl Generator {
 
     /// A `RETURN` query needs parentheses; PostgreSQL has no temporary or `RETURN` table functions.
     fn fix_function(&mut self, create: NodeId) -> Result<(), SqlglotError> {
-        if !self
-            .ast
-            .text(create, "kind")
-            .eq_ignore_ascii_case("FUNCTION")
-        {
+        let postgres = self.dialect.data.name == "postgres";
+        let kind = self.ast.text(create, "kind");
+        let function = kind.eq_ignore_ascii_case("FUNCTION");
+        if postgres && (function || kind.eq_ignore_ascii_case("PROCEDURE")) {
+            self.fix_characteristics(create)?;
+        }
+        if !function {
             return Ok(());
         }
-        let postgres = self.dialect.data.name == "postgres";
         let properties = self.ast.child(create, "properties");
         let property = |kind| properties.and_then(|all| self.ast.find(all, &[kind], true));
         let temporary = property(Kind::TemporaryProperty).is_some();
@@ -808,6 +859,235 @@ impl Generator {
             self.ast.set(body, "this", query);
         }
         Ok(())
+    }
+
+    fn takes_field(&self, base: NodeId) -> bool {
+        match self.ast[base].kind {
+            // a field of a field, not a call after a schema name
+            Kind::Dot => self
+                .ast
+                .child(base, "expression")
+                .is_none_or(|field| !self.ast.is(field, Kind::Func)),
+            // `@1.5` is read as `1` and `.5`
+            Kind::Literal => !self.ast.is_string(base),
+            kind => matches!(
+                kind,
+                Kind::Column
+                    | Kind::Bracket
+                    | Kind::Paren
+                    | Kind::Subquery
+                    | Kind::Table
+                    | Kind::Identifier
+                    | Kind::Var
+                    | Kind::Parameter
+                    | Kind::Placeholder
+                    | Kind::StructExtract
+            ),
+        }
+    }
+
+    /// PostgreSQL's clause is `SECURITY DEFINER|INVOKER`, of a function or procedure only.
+    fn security_sql(&mut self, id: NodeId) -> Result<Option<String>, SqlglotError> {
+        let create = self.ast[id].parent.and_then(|all| self.ast[all].parent);
+        let routine = create.is_some_and(|create| {
+            let kind = self.ast.text(create, "kind");
+            kind.eq_ignore_ascii_case("FUNCTION") || kind.eq_ignore_ascii_case("PROCEDURE")
+        });
+        if !routine {
+            self.unsupported("SQL SECURITY is not supported")?;
+            return Ok(None);
+        }
+        let this = self.sql_key(id, "this")?;
+        let known = ["DEFINER", "INVOKER"]
+            .iter()
+            .any(|word| this.eq_ignore_ascii_case(word));
+        Ok(known.then(|| format!("SECURITY {this}")))
+    }
+
+    /// `VERSION AS OF` of Spark and `AT (VERSION => ..)` of DuckDB, each in the other's words.
+    fn time_travel(&mut self, table: NodeId) -> Result<(), SqlglotError> {
+        let (from, to) = match self.dialect.data.name {
+            "spark" | "databricks" => ("when", "version"),
+            _ => ("version", "when"),
+        };
+        let Some(clause) = self.ast.child(table, from) else {
+            return Ok(());
+        };
+        // a version is `this` `AS OF`, DuckDB's clause is `AT (kind => ..)`
+        let (point, kind, is) = match from {
+            "when" => ("kind", "this", "AT"),
+            _ => ("this", "kind", "AS OF"),
+        };
+        let point = self.ast.text(clause, point).to_ascii_uppercase();
+        if self.dialect.data.name == "postgres"
+            || !self.ast.text(clause, kind).eq_ignore_ascii_case(is)
+            || !matches!(point.as_str(), "TIMESTAMP" | "VERSION")
+        {
+            return self.unsupported("This time travel clause is not supported");
+        }
+        let Some(expression) = self.ast.child(clause, "expression") else {
+            return Ok(());
+        };
+        let travel = match to {
+            "when" => make!(
+                self.ast,
+                Kind::HistoricalData,
+                this = "AT",
+                kind = point.as_str(),
+                expression
+            ),
+            _ => make!(
+                self.ast,
+                Kind::Version,
+                this = point.as_str(),
+                expression,
+                kind = "AS OF"
+            ),
+        };
+        let comments = self.ast.pop_comments(clause);
+        self.ast.add_comments(travel, &comments, false);
+        self.ast.pop(clause);
+        self.ast.set(table, to, travel);
+        Ok(())
+    }
+
+    /// DuckDB takes one name before `.*`: a field's star after a relation is `UNNEST`.
+    fn star_over_struct(&mut self, select: NodeId) -> Result<(), SqlglotError> {
+        for projection in self.nodes(select, "expressions") {
+            if !self.ast.is(projection, Kind::Column)
+                || !self
+                    .ast
+                    .child(projection, "this")
+                    .is_some_and(|this| self.ast.is(this, Kind::Star))
+                || self.ast.child(projection, "db").is_none()
+            {
+                continue;
+            }
+            let path: Vec<NodeId> = ["catalog", "db", "table"]
+                .iter()
+                .filter_map(|key| self.ast.child(projection, key))
+                .collect();
+            // `db.table.*` is a relation's star
+            if self.names_relation(select, &path) {
+                continue;
+            }
+            let plain = self.ast.child(projection, "this").is_some_and(|star| {
+                ["except_", "replace", "rename"]
+                    .iter()
+                    .all(|key| !self.flag(star, key))
+            });
+            if !plain || !(1..path.len()).any(|end| self.names_relation(select, &path[..end])) {
+                self.unsupported("A star over a struct of an unknown relation is not supported")?;
+                continue;
+            }
+            let mut names = path.iter().rev().copied();
+            let (this, table, db) = (names.next(), names.next(), names.next());
+            let column = make!(self.ast, Kind::Column, this = this, table = table, db = db);
+            let unnest = make!(
+                self.ast,
+                Kind::Anonymous,
+                this = "UNNEST",
+                expressions = vec![Value::from(column)]
+            );
+            let comments = self.ast.pop_comments(projection);
+            self.ast.add_comments(unnest, &comments, false);
+            self.ast.replace(projection, unnest);
+        }
+        Ok(())
+    }
+
+    /// Whether `path` names a source of this query or of one around it.
+    fn names_relation(&self, select: NodeId, path: &[NodeId]) -> bool {
+        let same = |a: NodeId, b: NodeId| self.ast.name(a).eq_ignore_ascii_case(self.ast.name(b));
+        let named = |source: NodeId| {
+            let alias = self
+                .ast
+                .child(source, "alias")
+                .and_then(|alias| self.ast.child(alias, "this"));
+            if let Some(alias) = alias {
+                return path.len() == 1 && same(path[0], alias);
+            }
+            let parts: Vec<NodeId> = ["catalog", "db", "this"]
+                .iter()
+                .filter_map(|key| self.ast.child(source, key))
+                .collect();
+            self.ast.is(source, Kind::Table)
+                && parts.len() >= path.len()
+                && parts[parts.len() - path.len()..]
+                    .iter()
+                    .zip(path)
+                    .all(|(&part, &name)| same(part, name))
+        };
+        let mut query = Some(select);
+        while let Some(node) = query {
+            if self.ast.is(node, Kind::Select) {
+                let from = self.ast.child(node, "from_");
+                let from = from.and_then(|from| self.ast.child(from, "this"));
+                let joins = self.ast.get(node, "joins").items();
+                let joins = joins
+                    .iter()
+                    .filter_map(Value::as_node)
+                    .filter_map(|join| self.ast.child(join, "this"));
+                let laterals = self.ast.get(node, "laterals").items();
+                let laterals = laterals.iter().filter_map(Value::as_node);
+                if from.into_iter().chain(joins).chain(laterals).any(named) {
+                    return true;
+                }
+            }
+            query = self.ast[node].parent;
+        }
+        false
+    }
+
+    /// What PostgreSQL has no clause for (`docs/fixes.md`).
+    fn fix_characteristics(&mut self, create: NodeId) -> Result<(), SqlglotError> {
+        let Some(properties) = self.ast.child(create, "properties") else {
+            return Ok(());
+        };
+        let body = self.ast.child(create, "expression");
+        let reads = body.is_some_and(|body| self.ast.find(body, &[Kind::Table], true).is_some());
+        for property in self.nodes(properties, "expressions") {
+            match self.ast[property].kind {
+                // only describes the body
+                Kind::SqlReadWriteProperty => {
+                    let data = self.ast.name(property).starts_with("READS");
+                    self.ast.pop(property);
+                    if data {
+                        self.stable_if_immutable(properties, false);
+                    }
+                }
+                // Spark's `DETERMINISTIC` may read tables, PostgreSQL's `IMMUTABLE` may not
+                Kind::StabilityProperty if reads => self.stable_if_immutable(properties, true),
+                Kind::LanguageProperty => {
+                    let language = self.ast.child(property, "this");
+                    let language = language.map_or("", |name| self.ast.name(name));
+                    if ["python", "scala", "java", "r"]
+                        .iter()
+                        .any(|other| language.eq_ignore_ascii_case(other))
+                    {
+                        let message = format!("LANGUAGE {language} is not supported");
+                        self.unsupported(&message)?;
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn stable_if_immutable(&mut self, properties: NodeId, only_spark: bool) {
+        let immutable = self
+            .nodes(properties, "expressions")
+            .into_iter()
+            .find(|&property| {
+                self.ast.is(property, Kind::StabilityProperty)
+                    && (!only_spark || self.ast[property].meta.get(FROM_SPARK).truthy())
+                    && self.ast.name(property) == "IMMUTABLE"
+            });
+        if let Some(property) = immutable {
+            let stable = self.ast.string("STABLE");
+            self.ast.set(property, "this", stable);
+        }
     }
 
     /// Whether `name` is a reserved word of PostgreSQL used as a name, which is quoted: a column,
