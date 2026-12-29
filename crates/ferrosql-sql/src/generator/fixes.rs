@@ -172,6 +172,7 @@ impl Generator {
             }
             Kind::Group if postgres => return self.group_by_all_sql(id),
             Kind::Table => return self.generator_source_sql(id),
+            Kind::Lateral if !postgres => self.name_generator_columns(id)?,
             Kind::Create => self.fix_function(id)?,
             Kind::DefaultColumnConstraint
                 if self
@@ -274,30 +275,119 @@ impl Generator {
         Ok(None)
     }
 
-    /// The same as a source: `FROM EXPLODE(m) AS t(k, v)`.
+    /// Spark calls the column of `explode` `col`, those of a map `key` and `value`, and DuckDB only
+    /// knows a name which is written.
+    fn name_generator_columns(&mut self, source: NodeId) -> Result<(), SqlglotError> {
+        let Some(call) = self.ast.child(source, "this") else {
+            return Ok(());
+        };
+        if !self.ast.is(call, Kind::Explode) || self.ast.is(call, Kind::Posexplode) {
+            return Ok(());
+        }
+        let alias = self.ast.child(source, "alias");
+        if alias.is_some_and(|alias| !self.nodes(alias, "columns").is_empty()) {
+            return Ok(());
+        }
+        let maps = [Kind::Map, Kind::VarMap, Kind::StarMap, Kind::MapFromEntries];
+        let map = self.ast.child(call, "this").is_some_and(|value| {
+            self.ast.is_any(value, &maps) || self.ast.is_type(value, &[DType::MAP])
+        });
+        let names: &[&str] = if map { &["key", "value"] } else { &["col"] };
+        let mut columns = Vec::with_capacity(names.len());
+        for &name in names {
+            columns.push(self.ast.identifier(name, None));
+        }
+        let alias = match alias {
+            Some(alias) => alias,
+            None => {
+                // one name for each source of the query
+                let parent = self.ast[source].parent;
+                let join = parent.filter(|&parent| self.ast.is(parent, Kind::Join));
+                let name = match join.and_then(|join| self.ast[join].index) {
+                    Some(at) => format!("_u_{at}"),
+                    None => "_u".to_owned(),
+                };
+                let name = self.ast.identifier(&name, None);
+                let alias = self.ast.create(Kind::TableAlias, [("this", name.into())]);
+                self.ast.set(source, "alias", alias);
+                alias
+            }
+        };
+        self.ast.set(alias, "columns", columns);
+        Ok(())
+    }
+
+    /// A generator as a source: `FROM EXPLODE(m) AS t(k, v)`.
     fn generator_source_sql(&mut self, table: NodeId) -> Result<Option<String>, SqlglotError> {
-        let parts = ["this", "alias"].map(|key| self.ast.child(table, key));
-        let [Some(call), Some(alias)] = parts else {
+        let duckdb = self.dialect.data.name == "duckdb";
+        if duckdb {
+            self.name_generator_columns(table)?;
+        }
+        let Some(call) = self.ast.child(table, "this") else {
             return Ok(None);
         };
-        let generator = self.ast.is(call, Kind::Explode) || self.ast.is(call, Kind::Inline);
-        let names = self.nodes(alias, "columns");
+        let inline_outer = self.is_inline_outer(call);
+        let inline = self.ast.is(call, Kind::Inline) || inline_outer;
         let more = ["joins", "laterals", "pivots", "sample"];
-        if !generator || names.len() < 2 || more.iter().any(|key| self.flag(table, key)) {
+        if !(inline || self.ast.is(call, Kind::Explode))
+            || more.iter().any(|key| self.flag(table, key))
+        {
             return Ok(None);
         }
-        if self.dialect.data.name == "postgres" {
+        let alias = self.ast.child(table, "alias");
+        let names = alias.map_or_else(Vec::new, |alias| self.nodes(alias, "columns"));
+        let outer = self.ast.is(call, Kind::ExplodeOuter) && !self.ast.is(call, Kind::Posexplode);
+        // what DuckDB reads as written: the fields of a struct and the NULL row of an outer call
+        let columns = if duckdb && inline && names.is_empty() {
+            let value = self.generator_value(call)?;
+            value.map(|value| match inline_outer {
+                true => format!(
+                    "UNNEST(CASE WHEN LEN({value}) > 0 THEN {value} ELSE [NULL] END, max_depth => 2)"
+                ),
+                false => format!("UNNEST({value}, max_depth => 2)"),
+            })
+        } else if duckdb && outer && names.len() == 1 {
+            let name = self.sql(names[0])?;
+            self.generator_value(call)?.map(|value| {
+                format!("UNNEST(CASE WHEN LEN({value}) > 0 THEN {value} ELSE [NULL] END) AS {name}")
+            })
+        } else if names.len() < 2 {
+            return Ok(None);
+        } else if self.dialect.data.name == "postgres" {
             self.unsupported("Several column aliases for one generator are not supported")?;
-        } else if let Some(columns) = self.unnested_columns_sql(call, &names)? {
-            let name = self.sql_key(alias, "this")?;
-            let name = if name.is_empty() {
-                name
-            } else {
-                format!(" AS {name}")
-            };
-            return Ok(Some(format!("(SELECT {columns}){name}")));
-        }
-        Ok(None)
+            return Ok(None);
+        } else {
+            self.unnested_columns_sql(call, &names)?
+        };
+        let Some(columns) = columns else {
+            return Ok(None);
+        };
+        let name = match alias {
+            Some(alias) => self.sql_key(alias, "this")?,
+            None => String::new(),
+        };
+        let name = if name.is_empty() {
+            name
+        } else {
+            format!(" AS {name}")
+        };
+        Ok(Some(format!("(SELECT {columns}){name}")))
+    }
+
+    fn is_inline_outer(&self, call: NodeId) -> bool {
+        self.ast.is(call, Kind::Anonymous)
+            && self
+                .ast
+                .text(call, "this")
+                .eq_ignore_ascii_case("INLINE_OUTER")
+    }
+
+    fn generator_value(&mut self, call: NodeId) -> Result<Option<String>, SqlglotError> {
+        let value = match self.is_inline_outer(call) {
+            true => self.ast.expressions(call).first().and_then(Value::as_node),
+            false => self.ast.child(call, "this"),
+        };
+        value.map(|value| self.sql(value)).transpose()
     }
 
     /// The DuckDB columns `names` of a map or struct generator, or `None` for any other call.
@@ -309,11 +399,7 @@ impl Generator {
         let is = |kind| self.ast.is(call, kind);
         let position = is(Kind::Posexplode) || is(Kind::PosexplodeOuter);
         let map = names.len() == if position { 3 } else { 2 } && (position || is(Kind::Explode));
-        let inline_outer = is(Kind::Anonymous)
-            && self
-                .ast
-                .text(call, "this")
-                .eq_ignore_ascii_case("INLINE_OUTER");
+        let inline_outer = self.is_inline_outer(call);
         let inline = is(Kind::Inline) || inline_outer;
         let mut outer =
             inline_outer || !position && (is(Kind::ExplodeOuter) || is(Kind::_ExplodeOuter));
@@ -321,14 +407,12 @@ impl Generator {
             self.unsupported("POSEXPLODE_OUTER is not supported")?;
             outer = false;
         }
-        let value = match inline_outer {
-            true => self.ast.expressions(call).first().and_then(Value::as_node),
-            false => self.ast.child(call, "this"),
-        };
-        let Some(value) = value.filter(|_| map || inline) else {
+        if !(map || inline) {
+            return Ok(None);
+        }
+        let Some(value) = self.generator_value(call)? else {
             return Ok(None);
         };
-        let value = self.sql(value)?;
         // The outer forms give one row of NULLs where there is nothing to unnest
         let size = if inline { "LEN" } else { "CARDINALITY" };
         let unnest = |list: String| match outer {

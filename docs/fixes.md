@@ -316,3 +316,6 @@ reads differently. No `FIXES` entry.
   `Day` and `Dy` become `%A` and `%a` towards DuckDB (blank padding and upper case are reported); Databricks
   `last(x, true)` becomes `LAST(x) FILTER(WHERE NOT x IS NULL)`, its units `MM` and `yy` are spelled out for DuckDB;
   `EXTRACT(EPOCH FROM ts)` is written like `epoch(ts)` for Databricks, which has no such field.
+- Databricks generators read in `FROM` or `LATERAL` name their columns for DuckDB: `explode(a) AS t` is
+  `UNNEST(a) AS t(col)` (a map: `key`, `value`); `explode_outer`, `inline` and `inline_outer` are unnested too.
+  <https://docs.databricks.com/aws/en/sql/language-manual/functions/explode>

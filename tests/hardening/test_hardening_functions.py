@@ -191,3 +191,34 @@ def test_ordinality_to_bigquery_is_reported(caplog):
     with caplog.at_level(logging.WARNING, "sqlglot"):
         ferrosql.transpile("SELECT * FROM UNNEST([10, 20]) WITH ORDINALITY AS t(x, n)", read="duckdb", write="bigquery")
     assert "WITH OFFSET counts from 0" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "sql,rows",
+    [
+        ("SELECT t.col FROM explode(array(1, 2)) AS t", [(1,), (2,)]),
+        ("SELECT col FROM explode(array(1, 2))", [(1,), (2,)]),
+        ("SELECT c FROM explode(array(1, 2)) AS t(c)", [(1,), (2,)]),
+        ("SELECT key, value FROM explode(map(1, 'a', 2, 'b'))", [(1, "a"), (2, "b")]),
+        ("SELECT t.col FROM explode_outer(array(1, 2)) AS t", [(1,), (2,)]),
+        ("SELECT col FROM explode_outer(CAST(array() AS ARRAY<INT>))", [(None,)]),
+        ("SELECT t.pos, t.col FROM posexplode(array(10, 20)) AS t", [(0, 10), (1, 20)]),
+        ("SELECT t.x, t.y FROM inline(array(named_struct('x', 1, 'y', 'a'))) AS t", [(1, "a")]),
+        ("SELECT * FROM inline(array(struct(1, 'a'), struct(2, 'b')))", [(1, "a"), (2, "b")]),
+        ("SELECT x FROM inline_outer(array(named_struct('x', 1)))", [(1,)]),
+        ("SELECT * FROM explode(array(1)), explode(array(2))", [(1, 2)]),
+        ("SELECT t.col FROM a, LATERAL explode(a.x) AS t", [(1,), (2,)]),
+        ("SELECT col FROM a, LATERAL explode(a.x)", [(1,), (2,)]),
+        ("SELECT t.col FROM a, explode(a.x) AS t", [(1,), (2,)]),
+        ("SELECT t.col FROM a LEFT JOIN LATERAL explode(a.x) AS t ON TRUE", [(1,), (2,)]),
+        ("SELECT t.col FROM a, LATERAL explode_outer(a.x) AS t", [(1,), (2,)]),
+        ("SELECT col FROM a LATERAL VIEW explode(x) t", [(1,), (2,)]),
+    ],
+)
+def test_table_generators_name_their_columns_for_duckdb(sql, rows):
+    out = duck(sql.replace("FROM a ", "FROM (SELECT array(1, 2) AS x) AS a ").replace("FROM a,", "FROM (SELECT array(1, 2) AS x) AS a,"))
+    assert sorted(duckdb.sql(out).fetchall(), key=repr) == sorted(rows, key=repr)
+
+
+def test_table_generator_output():
+    assert duck("SELECT t.col FROM explode(array(1, 2)) AS t") == "SELECT t.col FROM UNNEST([1, 2]) AS t(col)"
