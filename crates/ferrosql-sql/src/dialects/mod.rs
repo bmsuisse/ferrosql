@@ -545,7 +545,8 @@ impl Dialect {
         })
     }
 
-    /// `IGNORE` and `WARN` never raise for T-SQL: what cannot be read is kept as written.
+    /// `IGNORE` and `WARN` never raise for T-SQL: a script which cannot be read and may change
+    /// data or holds a condition is kept as written, as reading it leniently drops parts of it.
     fn read_script(
         &self,
         sql: &str,
@@ -561,13 +562,38 @@ impl Dialect {
             error_level: ErrorLevel::Raise,
             ..options
         };
-        run(Parser::new(self.clone(), strict)?, tokens.clone()).or_else(|error| {
-            let parser = Parser::new(self.clone(), options)?;
-            if is_plain_query(&tokens) {
-                return run(parser, tokens);
+        // What a failed attempt logs is dropped
+        let mut logs = Vec::new();
+        let read = crate::log::quietly(|| {
+            let read = run(Parser::new(self.clone(), strict)?, tokens.clone());
+            logs = crate::log::take();
+            read
+        });
+        let error = match read {
+            Ok(read) => {
+                for (source, message) in logs {
+                    crate::log::log(source, message);
+                }
+                return Ok(read);
             }
-            parser.parse_as_written(&tokens, sql).ok_or(error)
-        })
+            Err(error) => error,
+        };
+        let parser = Parser::new(self.clone(), options)?;
+        let guarded = |token| {
+            matches!(
+                statement_word(keyword(token)),
+                Some(
+                    "ALTER" | "DELETE" | "DROP" | "IF" | "MERGE" | "TRUNCATE" | "UPDATE" | "WHILE"
+                )
+            )
+        };
+        if is_plain_query(&tokens) || !tokens.iter().any(guarded) {
+            return run(parser, tokens);
+        }
+        if options.error_level == ErrorLevel::Warn {
+            crate::log::log(crate::log::Source::ParserError, error.to_string());
+        }
+        parser.parse_as_written(&tokens, sql).ok_or(error)
     }
 
     pub fn is_tsql(&self) -> bool {

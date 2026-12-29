@@ -175,7 +175,8 @@ must not lose one.
   `UPDATE`) is read as before.
 - What stays `Command` text (`SET` options, `DECLARE .. CURSOR`, `ALTER PROCEDURE`, `DROP USER`, ..) ends at the
   next statement, so it swallows none. What cannot be read is a `ParseError`, never a guess. At `IGNORE` and `WARN`,
-  which do not raise, the whole script is then one `Command` which keeps its text.
+  which do not raise, such a script is one `Command` which keeps its text if it has an `IF`, a `WHILE` or a
+  statement which changes or removes; any other is read leniently, as sqlglot reads it.
 - `statements()` cuts at `;`, and reads on to the end of the script where a piece is not complete: an open block, an
   `IF` without its body, or a procedure, function or trigger, whose body ends only at `GO`.
 - T-SQL: `BEGIN .. END` is a `Block`; `BEGIN TRY .. END TRY BEGIN CATCH .. END CATCH` is a `Block` of two
