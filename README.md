@@ -77,8 +77,8 @@ ferrosql format - < query.sql                 # stdin to stdout, for editors
 ferrosql check models/ --dialect databricks   # file:line:col: message, exit code 1
 ```
 
-`check` reports syntax errors and unknown tables and columns, against the tables which the folder's
-own SQL defines ([details](https://bmsuisse.github.io/ferrosql/check.html)). Both are
+`check` reports syntax errors and unknown tables and columns, against the tables which a folder's
+own SQL defines and reads ([details](https://bmsuisse.github.io/ferrosql/check.html)). Both are
 [pre-commit hooks](https://bmsuisse.github.io/ferrosql/format.html#pre-commit).
 
 ## Performance

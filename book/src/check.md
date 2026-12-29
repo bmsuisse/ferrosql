@@ -23,6 +23,10 @@ the folder which is checked, and for files the current folder. As there, the col
 table are only known where a query defines it, so a column of a table declared by
 `CREATE TABLE t (a INT)` is not checked. A table which a script creates exists for its statements.
 
+A table which a file of that folder reads but none defines is taken to be a source table, with unknown
+columns. So a misspelled table name in a file which is part of the folder is not reported. To catch
+it, give `--schema` a folder which holds the definitions and not the queries you check.
+
 ## Kinds
 
 | Kind | Meaning |
