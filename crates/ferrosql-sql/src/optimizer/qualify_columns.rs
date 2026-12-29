@@ -603,7 +603,7 @@ fn expand_using(c: &mut Context<'_>, resolver: &mut Resolver) -> Res<Using> {
                 None => {
                     let mut tables = Vec::new();
                     for t in &ordered[..ordered.len() - 1] {
-                        if resolver.get_source_columns(c, t, false)?.contains(&name) {
+                        if resolver.shared_source_columns(c, t, false)?.contains(&name) {
                             tables.push(t.clone());
                         }
                     }
@@ -2104,7 +2104,7 @@ fn qualify_scope_columns(
         if !column_table.is_empty()
             && let Some(source) = source
         {
-            let mut source_columns = resolver.get_source_columns(c, &column_table, false)?;
+            let mut source_columns = resolver.shared_source_columns(c, &column_table, false)?;
             let pivots = match source {
                 Source::Table(table) => c.nodes(table, "pivots"),
                 Source::Scope(_) => Vec::new(),
@@ -2115,7 +2115,7 @@ fn qualify_scope_columns(
             {
                 // Each operator's input is the output of the one before it
                 for &pivot in &pivots {
-                    source_columns = output_columns(c.ast, pivot, &source_columns);
+                    source_columns = output_columns(c.ast, pivot, &source_columns).into();
                 }
             }
             if qualify_positional_column(

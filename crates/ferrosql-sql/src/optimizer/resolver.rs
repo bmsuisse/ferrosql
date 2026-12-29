@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use super::schema::MappingSchema;
 use super::scope::{Dict, ScopeId, Scopes, Source, expr_error};
@@ -78,7 +79,7 @@ pub struct Resolver {
     source_nodes: Option<HashMap<String, NodeId>>,
     unambiguous_columns: Option<HashMap<String, String>>,
     all_columns: Option<HashSet<String>>,
-    columns_cache: HashMap<(String, bool), Vec<String>>,
+    columns_cache: HashMap<(String, bool), Arc<[String]>>,
     column_type_cache: HashMap<(Source, String), Option<NodeId>>,
     outer_resolvers: Option<Vec<Resolver>>,
     select_aliases: Option<HashSet<String>>,
@@ -333,6 +334,16 @@ impl Resolver {
         name: &str,
         only_visible: bool,
     ) -> Res<Vec<String>> {
+        Ok(self.shared_source_columns(c, name, only_visible)?.to_vec())
+    }
+
+    /// [`Self::get_source_columns`] without copying a cached list.
+    pub(crate) fn shared_source_columns(
+        &mut self,
+        c: &mut Context<'_>,
+        name: &str,
+        only_visible: bool,
+    ) -> Res<Arc<[String]>> {
         let key = (name.to_owned(), only_visible);
         if let Some(found) = self.columns_cache.get(&key) {
             return Ok(found.clone());
@@ -388,6 +399,7 @@ impl Resolver {
             }
         }
 
+        let columns: Arc<[String]> = columns.into();
         self.columns_cache.insert(key, columns.clone());
         Ok(columns)
     }
