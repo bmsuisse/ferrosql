@@ -264,6 +264,18 @@ def test_what_cannot_be_written_is_reported(sql: str, read: str, write: str) -> 
             "SELECT 1 FROM a JOIN b ON user = b.u",
             'SELECT 1 FROM a JOIN b ON "user" = b.u',
         ),
+        (
+            "databricks",
+            "SELECT user FROM t UNION ALL SELECT user FROM u ORDER BY user",
+            'SELECT "user" FROM t UNION ALL SELECT "user" FROM u ORDER BY "user"',
+        ),
+        (
+            "databricks",
+            "ALTER TABLE t ADD CONSTRAINT c CHECK (user <> 'x')",
+            "ALTER TABLE t ADD CONSTRAINT c CHECK (\"user\" <> 'x')",
+        ),
+        ("databricks", "ALTER TABLE t ALTER COLUMN a SET DEFAULT user", "ALTER TABLE t ALTER COLUMN a SET DEFAULT user"),
+        ("duckdb", "CREATE INDEX i ON t(user)", 'CREATE INDEX i ON t("user")'),
         ("databricks", "SELECT default FROM t", 'SELECT "default" FROM t'),
         ("trino", "INSERT INTO t VALUES (1, default)", "INSERT INTO t VALUES (1, default)"),
         ("trino", "UPDATE t SET a = default", "UPDATE t SET a = default"),

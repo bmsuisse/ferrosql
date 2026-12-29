@@ -184,8 +184,15 @@ impl Parser {
             match self.ast[parent].kind {
                 // a default refers to no column
                 Kind::DefaultColumnConstraint => return false,
-                // the columns of the table being defined
-                Kind::Schema => return true,
+                Kind::AlterColumn if arg == "default" => return false,
+                // the columns of the table being defined, changed or indexed
+                Kind::Schema | Kind::Alter | Kind::Index => return true,
+                // `ORDER BY` after a set operation reads its output columns
+                Kind::Union | Kind::Except | Kind::Intersect
+                    if !matches!(arg, "this" | "expression" | "with_") =>
+                {
+                    return true;
+                }
                 Kind::Update | Kind::Delete | Kind::Merge if arg != "with_" => return true,
                 // not the `VALUES` or query which fills the table
                 Kind::Insert if matches!(arg, "conflict" | "where" | "returning") => return true,
