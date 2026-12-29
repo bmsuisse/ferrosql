@@ -13,6 +13,8 @@
     `transforms.preprocess`, the step classes of `planner` with their fields, `helper.first`, `ensure_list`,
     `ensure_collection`, `subclasses` and `AutoName`, the type aliases of `expressions` and what
     `lineage` re-exports.
+  - Builders keep the node passed to them, as sqlglot does: `from_`, `select`, `join`, `order_by`, `limit`,
+    `returning` and the like copy only the query they are called on. A later change of the argument shows.
 
 ## 0.6.1
 

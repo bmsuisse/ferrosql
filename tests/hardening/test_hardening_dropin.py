@@ -7,7 +7,7 @@ import sys
 
 import pytest
 
-from ferrosql import exp, parse_one, select
+from ferrosql import exp, from_, parse_one, select
 from ferrosql.dialects import DuckDB, Postgres
 from ferrosql.dialects.dialect import rename_func
 from ferrosql.errors import OptimizeError
@@ -292,3 +292,47 @@ def test_the_names_that_packages_import():
     assert exp.ExpOrStr and exp.IntoType and exp.DATA_TYPE
     for dialect in (Postgres, DuckDB):
         assert dialect.Generator.TYPE_MAPPING[exp.DataType.Type.MEDIUMTEXT] == "TEXT"
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda node: select(node),
+        lambda node: from_(node),
+        lambda node: select("1").from_(node),
+        lambda node: select("1").order_by(node),
+        lambda node: select("1").limit(node),
+        lambda node: select("1").from_("t").join(node),
+        lambda node: parse_one("select 1 union select 2").select(node),
+        lambda node: select("1").offset(node),
+        lambda node: exp.delete("t", node),
+    ],
+)
+def test_a_builder_keeps_the_callers_argument(call):
+    node = exp.column("z")
+    built = call(node)
+    node.this.set("this", "y")
+    assert "y" in built.sql() and "z" not in built.sql()
+
+
+def test_a_later_change_of_the_argument_is_seen():
+    sub = parse_one("SELECT col1 FROM t ORDER BY col1").subquery("q")
+    outer = select("col1").from_(sub)
+    sub.this.set("order", None)
+    assert outer.sql() == "SELECT col1 FROM (SELECT col1 FROM t) AS q"
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda node: select("1").where(node),
+        lambda node: select("1").from_("t").join("u", on=node),
+        lambda node: select("1").distinct(node),
+        lambda node: select("1").union(node),
+        lambda node: select("1").with_("c", node),
+        lambda node: select("1").from_("t").join(node, join_alias="j"),
+    ],
+)
+def test_the_builders_that_copy_their_argument(call):
+    node = parse_one("select z")
+    assert not any(found is node for found in call(node).walk())

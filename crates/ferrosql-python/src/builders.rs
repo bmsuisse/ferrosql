@@ -93,6 +93,12 @@ impl<'py> Options<'py> {
         parse(value, into, prefix, self.dialect.as_ref(), self.copy)
     }
 
+    /// As [`Self::parse`], but a node stays the caller's: sqlglot's builders copy the node they
+    /// are called on, and of their arguments only those that they combine or check.
+    fn take_in(&self, value: &Object<'py>, into: Option<Kind>, prefix: &str) -> Built<'py> {
+        parse(value, into, prefix, self.dialect.as_ref(), false)
+    }
+
     /// The positional arguments, parsed; `None` is left out.
     fn parse_all(
         &self,
@@ -1188,6 +1194,7 @@ fn _query_method<'py>(
         return Ok(node.clone());
     }
     // The parsed arguments are copies already, where `copy` asks for them
+    options.copy &= is_condition || name == "distinct";
     let distinct = options.flag("distinct")?.unwrap_or(true);
     let found = options.parse_all(&args, into, prefix)?;
     let mut nodes = vec![node];
@@ -1246,12 +1253,12 @@ fn join<'py>(
     let using = listed(options.take("using")?)?;
     let join_type = options.take("join_type")?;
     let join_alias = options.take("join_alias")?;
-    let expression = match options.parse(&expression, Some(Kind::Join), "JOIN") {
+    let expression = match options.take_in(&expression, Some(Kind::Join), "JOIN") {
         Err(error) if error.is_instance_of::<ParseError>(py) => {
             // Retry without the JOIN prefix, then as a plain expression
-            match options.parse(&expression, Some(Kind::Join), "") {
+            match options.take_in(&expression, Some(Kind::Join), "") {
                 Err(error) if error.is_instance_of::<ParseError>(py) => {
-                    options.parse(&expression, Some(Kind::Expr), "")?
+                    options.take_in(&expression, Some(Kind::Expr), "")?
                 }
                 found => found?,
             }
@@ -1270,7 +1277,7 @@ fn join<'py>(
         .transpose()?;
     let using: PyResult<Vec<_>> = using
         .iter()
-        .map(|using| options.parse(using, Some(Kind::Identifier), ""))
+        .map(|using| options.take_in(using, Some(Kind::Identifier), ""))
         .collect();
     let using = using?;
     let join_alias = Ident::new(join_alias.as_ref())?;
@@ -1319,7 +1326,7 @@ fn with_<'py>(
         options.flag("materialized")?,
         options.flag("scalar")?,
     ];
-    let alias = options.parse(&alias, Some(Kind::TableAlias), "")?;
+    let alias = options.take_in(&alias, Some(Kind::TableAlias), "")?;
     let as_ = options.parse(&as_, None, "")?;
     build(py, &[node, &alias, &as_], |ast, ids| {
         ast.with_(ids[0], ids[1], ids[2], flags, append, copy)
