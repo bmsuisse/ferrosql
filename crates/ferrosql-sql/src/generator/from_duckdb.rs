@@ -1,5 +1,6 @@
 //! DuckDB functions whose Databricks namesake gives other rows (`docs/fixes.md`).
 
+use super::fixes::SECONDS;
 use crate::ast::{FROM_DUCKDB, Kind, NodeId, Value};
 
 use super::{Generator, SqlglotError};
@@ -30,6 +31,15 @@ impl Generator {
                 self.nan_without_variance(id, call)
             }
             _ if call != id => Ok(None),
+            // DuckDB's seconds are whole, Spark's have a fraction.
+            Kind::Extract
+                if self.ast.child(id, "this").is_some_and(|field| {
+                    SECONDS.contains(&self.ast.name(field).to_ascii_lowercase().as_str())
+                }) =>
+            {
+                let seconds = self.written_as_usual(id)?;
+                Ok(seconds.map(|seconds| format!("CAST({seconds} AS INT)")))
+            }
             // DuckDB averages in DOUBLE, Databricks keeps a DECIMAL to four more places.
             Kind::Avg if !self.divides(id)? => {
                 let value = self.ast.child(id, "this");

@@ -304,3 +304,6 @@ reads differently. No `FIXES` entry.
   coarser are reported as unsupported. <https://docs.databricks.com/aws/en/sql/language-manual/functions/trunc>
 - A DuckDB negative list index counts from the end: `l[-1]` is `TRY_ELEMENT_AT(l, -1)` (`ELEMENT_AT` for Spark 2).
   Shifting it like a positive one gave `-2`. <https://docs.databricks.com/aws/en/sql/language-manual/functions/try_element_at>
+- Fields of a date. Spark and Databricks `date_part('dow', d)` count from 1 on Sunday, `dow_iso` is `ISODOW`, and
+  `second` has a fraction, which DuckDB reads from `microsecond`. DuckDB's `second` is whole: `CAST(.. AS INT)`.
+  <https://docs.databricks.com/aws/en/sql/language-manual/functions/date_part>

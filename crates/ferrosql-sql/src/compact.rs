@@ -1380,6 +1380,10 @@ impl Parser<'_> {
         if name == "EXTRACT" {
             let unit = self.token().at & !NAME;
             self.expect(T::Unit)?;
+            // counted differently by the two dialects
+            if UNITS[usize::from(unit)] == "SECOND" {
+                return None;
+            }
             self.expect(T::From)?;
             // No comparison, as with the words between arguments below
             let value = self.expression(6)?;

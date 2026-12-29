@@ -68,3 +68,35 @@ def test_negative_list_index_counts_from_the_end(sql, expected, value):
 def test_negative_index_from_another_source_is_not_from_the_end():
     # NULL in PostgreSQL
     assert "ELEMENT_AT" not in spark("SELECT (ARRAY[1, 2, 3])[-1]", "postgres")
+
+
+TS = "TIMESTAMP '2024-03-03 10:11:12.5'"
+
+
+@pytest.mark.parametrize(
+    "sql,value",
+    [
+        # 2024-03-03 is a Sunday
+        ("SELECT date_part('dayofweek', DATE '2024-03-03')", 1),
+        ("SELECT date_part('DOW', DATE '2024-03-03')", 1),
+        ("SELECT date_part('dayofweek_iso', DATE '2024-03-03')", 7),
+        ("SELECT EXTRACT(DOW_ISO FROM DATE '2024-03-03')", 7),
+        (f"SELECT date_part('second', {TS})", 12.5),
+        (f"SELECT date_part('secs', {TS})", 12.5),
+        (f"SELECT EXTRACT(SECOND FROM {TS})", 12.5),
+    ],
+)
+def test_databricks_date_fields_to_duckdb(sql, value):
+    out = ferrosql.transpile(sql, read="databricks", write="duckdb")[0]
+    assert duckdb.sql(out).fetchall() == [(value,)]
+
+
+@pytest.mark.parametrize(
+    "sql,expected",
+    [
+        ("SELECT date_part('second', t)", "SELECT CAST(DATE_PART('second', t) AS INT)"),
+        ("SELECT EXTRACT(SECOND FROM t)", "SELECT CAST(EXTRACT(SECOND FROM t) AS INT)"),
+    ],
+)
+def test_duckdb_seconds_are_whole(sql, expected):
+    assert spark(sql) == expected

@@ -130,6 +130,7 @@ impl Parser {
             Kind::UnixToTime,
             Kind::ToBinary,
             Kind::Hash,
+            Kind::Extract,
         ];
         if self.dialect.data.name == "duckdb" && self.ast.is_any(call, &meaning) {
             self.ast[call].meta.insert(FROM_DUCKDB.into(), true);
@@ -137,6 +138,13 @@ impl Parser {
         if self
             .ast
             .is_any(call, &[Kind::StrPosition, Kind::Quantile, Kind::Reduce, Kind::DateTrunc])
+        {
+            self.note_spark(call);
+        }
+        // the fields of a date are named and counted differently
+        if self.ast.is(call, Kind::Extract)
+            || self.ast.is(call, Kind::Anonymous)
+                && self.ast.name(call).eq_ignore_ascii_case("DATE_PART")
         {
             self.note_spark(call);
         }

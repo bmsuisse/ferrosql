@@ -869,6 +869,9 @@ impl Generator {
                 self.unquote_variant_string(id);
                 Ok(None)
             }
+            Kind::Extract | Kind::Anonymous if self.ast[id].meta.get(FROM_SPARK).truthy() => {
+                self.spark_date_part(id)
+            }
             // Spark's `percentile` interpolates, DuckDB's `quantile` picks a value.
             Kind::Quantile if self.ast[id].meta.get(FROM_SPARK).truthy() => {
                 if self.ast.child(id, "weight").is_some() {
@@ -1173,8 +1176,41 @@ impl Generator {
                 let iso = self.ast.string("DOW_ISO");
                 self.func("DATE_PART", &[iso.into(), date.into()]).map(Some)
             }
+            // Spark's seconds have a fraction
+            field if SECONDS.contains(&field) => {
+                let args = self.ast.expressions(id).to_vec();
+                let seconds = self.func("DATE_PART", &args)?;
+                Ok(Some(format!("CAST({seconds} AS INT)")))
+            }
             _ => Ok(None),
         }
+    }
+
+    /// Spark's `date_part` and `EXTRACT` where DuckDB reads the field otherwise or not at all.
+    fn spark_date_part(&mut self, id: NodeId) -> Result<Option<String>, super::SqlglotError> {
+        let (field, date) = match (self.ast[id].kind, self.ast.expressions(id)) {
+            (Kind::Extract, _) => (
+                self.ast.child(id, "this"),
+                self.ast.child(id, "expression"),
+            ),
+            (_, &[Value::Node(field), Value::Node(date)]) if self.ast.is(field, Kind::Literal) => {
+                (Some(field), Some(date))
+            }
+            _ => return Ok(None),
+        };
+        let (Some(field), Some(date)) = (field, date) else {
+            return Ok(None);
+        };
+        let field = self.ast.name(field).to_ascii_lowercase();
+        Ok(Some(match field.as_str() {
+            "dow" | "dayofweek" => format!("(DAYOFWEEK({}) + 1)", self.sql(date)?),
+            "dow_iso" | "dayofweek_iso" | "dayofweekiso" => format!("ISODOW({})", self.sql(date)?),
+            field if SECONDS.contains(&field) => {
+                let date = self.sql(date)?;
+                format!("CAST(DATE_PART('MICROSECOND', {date}) / 1000000 AS DECIMAL(8, 6))")
+            }
+            _ => return Ok(None),
+        }))
     }
 
     /// DuckDB functions that pass through by name and that Databricks calls something else.
@@ -1244,6 +1280,8 @@ impl Generator {
         self.func(renamed, &lists).map(Some)
     }
 }
+
+pub(super) const SECONDS: [&str; 5] = ["second", "seconds", "s", "sec", "secs"];
 
 fn translate(replacement: &str, source: GroupSyntax, whole: &str) -> Option<String> {
     let mut out = String::new();
