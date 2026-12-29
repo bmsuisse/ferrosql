@@ -24,8 +24,11 @@ pub(crate) fn run(
     (name, text): (&str, &str),
     globals: &Bound<'_, PyDict>,
 ) -> PyResult<()> {
-    let package = py.import("ferrosql")?.getattr("__file__").ok();
-    let package = package.and_then(|file| file.extract::<PathBuf>().ok());
+    // None if the extension is loaded under another name, as a vendored copy is
+    let package = py
+        .import("ferrosql")
+        .and_then(|package| package.getattr("__file__"));
+    let package = package.and_then(|file| file.extract::<PathBuf>()).ok();
     let installed = package
         .and_then(|file| Some(file.parent()?.join("_code").join(format!("{name}.py"))))
         .filter(|path| std::fs::read(path).is_ok_and(|found| found == text.as_bytes()));
