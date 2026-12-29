@@ -327,3 +327,6 @@ Statements which sqlglot changes without a word, kept by ferrosql:
   reported as unsupported elsewhere. `FLOW INSERT BY NAME query` is written as `AS query`, which it equals.
   `REFRESH .. FULL | SYNC | ASYNC` keeps the word. Other flows (`AUTO CDC`, `ONCE`) stay a `Command`
   (<https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-syntax-ddl-create-materialized-view>).
+- Databricks column `MASK f [USING COLUMNS (..)]`, view `COPY *` / `NOCOPY *`, `UNSET TAG` and `DESCRIBE FLOW`
+  parse (the last two as `Command`). Elsewhere a mask or a row filter is still written, so that the engine
+  rejects it rather than showing what it hides, and reported as unsupported.

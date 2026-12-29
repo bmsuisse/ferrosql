@@ -23,6 +23,23 @@ fn hooks(hooks: &mut ParserHooks) {
     hooks.ddl.parse_with_property = parse_with_property;
     hooks.ddl.parse_constraint = parse_constraint;
     hooks.ddl.parse_create = parse_create;
+    hooks.primary.parse_column_constraint = parse_column_constraint;
+}
+
+/// `MASK f [USING COLUMNS (..)]` of a column, kept as its text.
+fn parse_column_constraint(p: &mut Parser) -> Res {
+    let index = p.index;
+    let start = p.curr().clone();
+    if p.match_text_seq(&["MASK"]) && p.parse_table_parts_default()?.is_some() {
+        if p.match_text_seq(&["USING", "COLUMNS"]) {
+            p.parse_wrapped_csv(false, |p| p.parse_disjunction())?;
+        }
+        let text = p.find_sql(&start, p.prev());
+        let mask = p.ast.var(Name::Str(&text))?;
+        return node!(p, Kind::ColumnConstraint, kind = mask).map(Some);
+    }
+    p.retreat(index);
+    p.parse_column_constraint_base()
 }
 
 /// Clauses of materialized views, streaming tables and row filters, which sqlglot leaves a
@@ -63,6 +80,9 @@ fn parse_clause(p: &mut Parser) -> Result<bool, SqlglotError> {
         let policy = p.parse_var(true, None, false)?.is_some();
         p.match_text_seq(&["STRICT"]);
         policy
+    } else if p.match_texts(&["COPY", "NOCOPY"]) {
+        // `COPY *` of a view: whether it keeps grants and tags
+        p.match_(TokenType::STAR)
     } else if p.match_text_seq(&["DEFAULT", "COLLATION"]) || p.match_text_seq(&["COLLATION"]) {
         p.parse_var(true, None, false)?.is_some()
     } else {

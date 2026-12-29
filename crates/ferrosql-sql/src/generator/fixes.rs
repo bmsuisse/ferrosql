@@ -142,12 +142,11 @@ impl Generator {
                         .map(|this| format!("{this} IGNORE NULLS")),
                 );
             }
-            (name, Kind::Constraint | Kind::Create)
-                if name != "databricks" && self.is_pipeline_only(id) =>
+            // Written all the same: dropping a mask or a row filter would show what it hides
+            (name, Kind::Constraint | Kind::Create | Kind::Var)
+                if name != "databricks" && self.is_databricks_only(id) =>
             {
-                if let Err(error) =
-                    self.unsupported("Expectations and flows of a Databricks pipeline")
-                {
+                if let Err(error) = self.unsupported("A Databricks clause is not supported") {
                     return Some(Err(error));
                 }
             }
@@ -187,9 +186,14 @@ impl Generator {
         written.transpose()
     }
 
-    fn is_pipeline_only(&self, id: NodeId) -> bool {
+    fn is_databricks_only(&self, id: NodeId) -> bool {
         match self.ast[id].kind {
             Kind::Create => self.ast.text(id, "kind") == "FLOW",
+            Kind::Var => self.ast[id].parent.is_some_and(|parent| {
+                self.ast.is(parent, Kind::Properties)
+                    || self.ast.is(parent, Kind::ColumnConstraint)
+                        && self.ast.name(id).to_ascii_uppercase().starts_with("MASK ")
+            }),
             _ => self.ast.expressions(id).iter().any(|item| {
                 item.as_node().is_some_and(|item| {
                     self.ast.is(item, Kind::Anonymous)
@@ -653,12 +657,9 @@ impl Generator {
     /// Where DuckDB keeps a clause that is dropped when it comes from another dialect.
     pub(super) fn fixed_location(&self, id: NodeId) -> Option<PropertiesLocation> {
         let node = &self.ast[id];
-        // A Databricks clause kept as its text, which no other dialect has
+        // A Databricks clause kept as its text
         if node.kind == Kind::Var {
-            return Some(match self.dialect.data.name {
-                "databricks" => PropertiesLocation::PostSchema,
-                _ => PropertiesLocation::Unsupported,
-            });
+            return Some(PropertiesLocation::PostSchema);
         }
         // Fabric Warehouse clusters inside `WITH (..)`
         if matches!(self.dialect.data.name, "tsql" | "fabric") && node.kind == Kind::ClusterProperty

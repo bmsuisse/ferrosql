@@ -81,7 +81,7 @@ impl Parser {
 
         // Databricks: `t (a, b) AS x`, and an alias without `AS` before `REPLACE`
         let mut target_alias = None;
-        if this.is_some_and(|this| self.ast.is(this, Kind::Schema))
+        if this.is_some()
             && (self.match_(TokenType::ALIAS)
                 || matches!(self.curr_type(), TokenType::VAR | TokenType::IDENTIFIER)
                     && self.next_type() == TokenType::REPLACE)

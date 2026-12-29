@@ -209,6 +209,13 @@ impl Parser {
                     );
             }
             "duckdb" => &["ABORT", "CHECKPOINT", "DEALLOCATE", "EXPORT", "IMPORT"],
+            "databricks" if matches!(self.curr_type(), TokenType::DESCRIBE | TokenType::DESC) => {
+                return upper_is(&self.next_token().text, "FLOW")
+                    && !matches!(
+                        self.token(self.index + 2).token_type,
+                        TokenType::DOT | TokenType::SENTINEL | TokenType::SEMICOLON
+                    );
+            }
             "databricks" => &[
                 "APPLY",
                 "CLOSE",
@@ -221,6 +228,7 @@ impl Parser {
                 "RESTORE",
                 "SYNC",
                 "UNDROP",
+                "UNSET",
             ],
             "spark" => &["LIST", "MSCK", "REPAIR"],
             _ => return false,

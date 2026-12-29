@@ -293,3 +293,34 @@ def test_flow_insert_is_the_query_of_the_table() -> None:
 def test_other_flows_stay_commands(sql: str) -> None:
     assert isinstance(ferrosql.parse_one(sql, "databricks"), exp.Command)
     assert one(sql, "databricks", "databricks") == sql
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "CREATE TABLE p (name STRING, ssn STRING MASK mask_ssn)",
+        "CREATE TABLE p (a STRING MASK f USING COLUMNS (region), region STRING)",
+        "CREATE TABLE p (ssn STRING NOT NULL MASK c.s.f COMMENT 'x', mask STRING)",
+        "CREATE OR REPLACE VIEW v COPY * AS SELECT 1",
+        "CREATE OR REPLACE VIEW v NOCOPY * AS SELECT a FROM t",
+        "UNSET TAG ON TABLE t k",
+        "DESCRIBE FLOW s.f",
+        "DESCRIBE flow.t",
+    ],
+)
+def test_databricks_masks_and_view_options(sql: str) -> None:
+    assert one(sql, "databricks", "databricks") == sql
+
+
+@pytest.mark.parametrize(
+    ("sql", "clause"),
+    [
+        ("CREATE TABLE p (ssn STRING MASK mask_ssn)", "MASK mask_ssn"),
+        ("CREATE TABLE p (a INT) WITH ROW FILTER f ON (a)", "WITH ROW FILTER f ON (a)"),
+    ],
+)
+def test_a_mask_or_row_filter_is_never_dropped(sql: str, clause: str) -> None:
+    for write in ("duckdb", "postgres", "snowflake"):
+        assert clause in one(sql, "databricks", write)
+        with pytest.raises(SqlglotError):
+            ferrosql.transpile(sql, read="databricks", write=write, unsupported_level=ErrorLevel.RAISE)
