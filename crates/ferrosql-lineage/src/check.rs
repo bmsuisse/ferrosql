@@ -51,6 +51,8 @@ pub fn check_paths(
                 let line = before.matches('\n').count() + 1;
                 let start = before.rfind('\n').map_or(0, |newline| newline + 1);
                 let column = before[start..].chars().count() + 1;
+                // one line per finding, also where the message quotes the SQL
+                let message = message.replace(['\r', '\n'], " ");
                 let finding = format!("{}:{line}:{column}: {message}", file.display());
                 found.push(printable(&finding));
             }

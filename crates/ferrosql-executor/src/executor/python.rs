@@ -378,7 +378,7 @@ impl<'a> PythonExecutor<'a> {
             .map_err(from_sqlglot)?
             .ok_or_else(|| {
                 let name: Vec<&str> = parts.iter().rev().copied().collect();
-                error(PyErrorKind::Attribute, &not_in_tables(&name.join(".")))
+                error(PyErrorKind::Attribute, not_in_tables(&name.join(".")))
             })?;
         let name = self.ast.alias_or_name(source).to_owned();
         Ok(self.context(vec![(Some(name), table)]))

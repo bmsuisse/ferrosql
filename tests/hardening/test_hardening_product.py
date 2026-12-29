@@ -113,12 +113,12 @@ def test_check(tmp_path):
     findings = (
         f"{script}:3:8: unknown column 'prise'\n"
         f"{script}:6:15: unknown table 'nope'\n"
-        f"{script}:7:11: Error tokenizing 'T * FROM nope;\r\nSELECT 'ab'\n"
     )
     status, out, err = cli("check", models)
     assert (status, err) == (1, "")
-    assert out.splitlines()[:2] == findings.splitlines()[:2]
-    assert out.splitlines()[2].startswith(f"{script}:7:")
+    # one line each, though the tokenizer quotes SQL which has a line break
+    assert len(out.splitlines()) == 3 and out.startswith(findings)
+    assert out.splitlines()[2].startswith(f"{script}:7:11: Error tokenizing ")
 
     # a file is checked against the current folder, or against `--schema`
     query = tmp_path / "query.sql"
