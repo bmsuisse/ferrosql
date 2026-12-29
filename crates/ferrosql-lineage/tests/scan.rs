@@ -952,10 +952,6 @@ fn a_file_which_only_creates_a_function_is_no_error() {
                 "drop function if exists f; create function f() returns int \
                  return (select max(id) from raw.items where qty > 0)",
             ),
-            (
-                "fn/py.sql",
-                "create function g(x int) returns int language python as $$\nfrom math import sqrt\nreturn sqrt(x)\n$$",
-            ),
             // read by its name, so it is not the function file of that name
             ("m/named.sql", "select id from double"),
         ],
@@ -1014,6 +1010,8 @@ fn the_callers_of_a_function_which_reads_a_table_are_its_consumers() {
 fn a_function_file_which_may_read_unseen_is_still_an_error() {
     for body in [
         "create function f() returns int language sql as 'select count(*) from raw.items'",
+        "create function f(x int) returns int language python as $$\nfrom math import sqrt\nreturn x\n$$",
+        "create function f(x int) returns int return some_external_udf(x)",
         "create function f() returns int language python as $$\nreturn spark.table('t')\n$$",
         "create function f() returns int language sql as $$\nselect count(*)\nfrom items import\n$$",
         "create function f() returns int language python as $$\nfrom pyspark.sql import SparkSession\nreturn q\n$$",
@@ -1081,4 +1079,375 @@ fn a_page_of_impact_has_the_total_and_the_next_offset() {
     assert_eq!(last.next_offset, None);
     // a page is never the whole answer
     assert!(last.truncated);
+}
+
+/// Whether the answer for `raw.items.id` says it may miss `consumer`, or has it.
+fn has_or_admits(graph: &ferrosql_lineage::analyze::LineageGraph, consumer: &str) -> bool {
+    let impact = graph.impact("raw.items", Some("id"), 8).unwrap();
+    !impact.coverage.complete || impact.affected_tables.iter().any(|t| t.id == consumer)
+}
+
+#[test]
+fn the_own_read_of_a_file_does_not_link_it() {
+    let (_dir, graph) = scan(
+        "self-read",
+        &[(
+            "export/shop/product.sql",
+            "select id from export.shop_product",
+        )],
+    );
+    let impact = graph.impact("export.shop_product", Some("id"), 8).unwrap();
+    assert!(impact.affected_tables.iter().any(|t| t.id == "product"));
+}
+
+#[test]
+fn a_name_which_any_statement_creates_is_not_given_to_a_path() {
+    for create in [
+        "create temporary table a.b_name as select id from raw.y; \
+         create table zz as select id from a.b_name",
+        "create table a.b_name as select id from raw.y; \
+         create table zz as select id from a.b_name",
+    ] {
+        let (_dir, graph) = scan(
+            "owned",
+            &[
+                ("a/b/name.sql", "select id from raw.x"),
+                ("setup.sql", create),
+            ],
+        );
+        assert_ne!(
+            graph.sql_file("a.b_name").map(|(rel, _)| rel),
+            Some("a/b/name.sql"),
+            "{create}"
+        );
+        let impact = graph.impact("raw.x", Some("id"), 8).unwrap();
+        assert!(
+            !impact.affected_tables.iter().any(|t| t.id == "zz"),
+            "{create}"
+        );
+    }
+}
+
+#[test]
+fn a_function_which_calls_a_function_is_not_complete_without_it() {
+    for (dialect, files) in [
+        (
+            "postgres",
+            vec![
+                ("item.sql", "select id from raw.items"),
+                (
+                    "g.sql",
+                    "create function g() returns int return (select max(id) from raw.items)",
+                ),
+                (
+                    "f.sql",
+                    "create function f() returns int language sql as $$ select g() $$",
+                ),
+            ],
+        ),
+        (
+            "databricks",
+            vec![
+                (
+                    "g.sql",
+                    "create function g() returns int return (select max(id) from raw.items); \
+                     select 1 as one",
+                ),
+                ("f.sql", "create function f() returns int return g() + 1"),
+            ],
+        ),
+    ] {
+        let dir = TempDir::new(&format!("ferrosql-lineage-nested-{dialect}"));
+        for (path, sql) in &files {
+            dir.write(path, sql);
+        }
+        let (graph, _) = ferrosql_lineage::analyze::analyze_with_dialect(&dir.0, dialect).unwrap();
+        assert!(has_or_admits(&graph, "f"), "{dialect}");
+    }
+}
+
+#[test]
+fn the_callers_of_any_function_which_reads_are_seen() {
+    for (dialect, function) in [
+        (
+            "databricks",
+            "create function g() returns int return (select max(id) from raw.items); \
+             select 1 as one",
+        ),
+        (
+            "bigquery",
+            "create function ds.g() as ((select max(id) from raw.items))",
+        ),
+    ] {
+        let dir = TempDir::new(&format!("ferrosql-lineage-callers-{dialect}"));
+        dir.write("g.sql", function);
+        dir.write("item.sql", "select id from raw.items");
+        let call = if dialect == "bigquery" {
+            "ds.g()"
+        } else {
+            "g()"
+        };
+        dir.write("caller.sql", &format!("select {call} as v from raw.other"));
+        let (graph, _) = ferrosql_lineage::analyze::analyze_with_dialect(&dir.0, dialect).unwrap();
+        assert!(has_or_admits(&graph, "caller"), "{dialect}");
+    }
+}
+
+#[test]
+fn a_deeper_path_with_the_same_name_is_listed_as_ambiguous() {
+    let (_dir, graph) = scan(
+        "deeper",
+        &[
+            ("z/a/b/name.sql", "select id from raw.x"),
+            ("a/b/name.sql", "select id from raw.items"),
+            ("r.sql", "select id from a.b_name"),
+        ],
+    );
+    assert_eq!(graph.coverage().ambiguous_names, 1);
+    assert!(has_or_admits(&graph, "r"));
+}
+
+#[test]
+fn metadata_keyed_by_the_old_stem_follows_a_linked_file() {
+    let (_dir, graph) = scan(
+        "meta-stem",
+        &[
+            ("export/shop/product.sql", "select id from raw.items"),
+            ("r.sql", "select id from export.shop_product"),
+            ("lineage.meta.toml", "[product]\nowner = \"team\"\n"),
+        ],
+    );
+    let table = graph
+        .summaries()
+        .into_iter()
+        .find(|t| t.id == "export.shop_product")
+        .unwrap();
+    assert!(table.meta.contains_key("owner"));
+}
+
+/// A seeded xorshift: the projects below are the same on every run.
+struct Rng(u64);
+
+impl Rng {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % n as u64) as usize
+    }
+
+    fn one_in(&mut self, n: usize) -> bool {
+        self.below(n) == 0
+    }
+}
+
+type Deps = BTreeSet<String>;
+/// `(dialect, (path, sql), (source table, the files which depend on it))`
+type Project = (&'static str, Vec<(String, String)>, Vec<(String, Deps)>);
+
+/// A random folder whose real dependencies are known: its files, and which of them depend on each
+/// source table.
+fn random_project(rng: &mut Rng) -> Project {
+    let dialect = ["databricks", "postgres", "bigquery"][rng.below(3)];
+    // what leaves every answer incomplete is in some projects only, so the rest can be checked
+    let (opaque, doubtful) = (rng.one_in(4), rng.one_in(3));
+    let mut files: Vec<(String, String, Deps)> = Vec::new();
+    // the name a table is read by, and what reading it depends on
+    let mut tables: Vec<(String, Deps)> = Vec::new();
+    // the call of a function, and what it depends on
+    let mut functions: Vec<(String, Deps)> = Vec::new();
+    let from = |name: &str| (name.to_owned(), Deps::from([name.to_owned()]));
+
+    let source = |rng: &mut Rng, tables: &[(String, Deps)]| match rng.below(4) {
+        0 => from("raw.items"),
+        1 => from("raw.other"),
+        _ if !tables.is_empty() => tables[rng.below(tables.len())].clone(),
+        _ => from("raw.items"),
+    };
+    // a function, as a statement, with the way to call it
+    let function =
+        |rng: &mut Rng, tables: &[(String, Deps)], functions: &[(String, Deps)], n: usize| {
+            let name = match rng.below(6) {
+                0 => "ds.upper".to_owned(),
+                _ => format!("ds.f{n}"),
+            };
+            let earlier =
+                (!functions.is_empty()).then(|| functions[rng.below(functions.len())].clone());
+            let (body, deps) = match (rng.below(4), earlier) {
+                (0, Some((call, deps))) => (format!("{call}(x) + 1"), deps),
+                (1, _) => ("x * 2".to_owned(), Deps::new()),
+                _ => {
+                    let (table, deps) = source(rng, tables);
+                    (format!("(select max(id) from {table})"), deps)
+                }
+            };
+            let form = if opaque { rng.below(8) } else { 7 };
+            let sql = match (dialect, form) {
+                ("bigquery", _) => format!("create function {name}(x int64) as (({body}))"),
+                (_, 0) => format!(
+                    "create function {name}(x int) returns int language sql as $$ select {body} $$"
+                ),
+                (_, 1) => format!(
+                    "create function {name}(x int) returns int language python as $$\nreturn x\n$$"
+                ),
+                _ => format!("create function {name}(x int) returns int return {body}"),
+            };
+            let deps = match sql.contains("language python") {
+                true => Deps::new(),
+                false => deps,
+            };
+            (sql, name, deps)
+        };
+
+    for i in 0..3 + rng.below(6) {
+        if rng.one_in(2) {
+            let (sql, name, deps) = function(rng, &tables, &functions, functions.len() + 100 * i);
+            // a second function of the name would make the calls of it mean either
+            if !functions.iter().any(|(n, _)| *n == name) {
+                files.push((format!("fn/f{i}.sql"), sql, deps.clone()));
+                functions.push((name, deps));
+            }
+        }
+        let style = rng.below(if doubtful { 6 } else { 4 });
+        let own = match style {
+            0 => format!("s{i}.t{i}"),
+            3 => format!("t{i}"),
+            _ => format!("s{i}.d_t{i}"),
+        };
+        let path = match style {
+            0 => format!("x{i}/t{i}.sql"),
+            1 => format!("l/s{i}/d/t{i}.sql"),
+            3 => format!("t{i}.sql"),
+            _ => format!("s{i}/d/t{i}.sql"),
+        };
+        let mut deps = Deps::new();
+        let mut parts = Vec::new();
+        for _ in 0..1 + rng.below(2) {
+            if !functions.is_empty() && rng.one_in(3) {
+                let (call, found) = &functions[rng.below(functions.len())];
+                parts.push(format!("select {call}(1) as id from raw.third"));
+                deps.extend(found.clone());
+            } else {
+                let (table, found) = source(rng, &tables);
+                parts.push(format!("select id from {table}"));
+                deps.extend(found);
+            }
+        }
+        // the own name: an incremental table, or (style 4) an external table of that name
+        if style == 4 {
+            parts.push(format!("select id from {own}"));
+            deps.insert(own.clone());
+        } else if doubtful && rng.one_in(3) {
+            parts.push(format!("select id from {own}"));
+        }
+        let mut table_deps = deps.clone();
+        let mut sql = parts.join(" union all ");
+        if style == 0 {
+            sql = format!("create view {own} as {sql}");
+        }
+        if rng.one_in(5) {
+            let (made, name, found) = function(rng, &tables, &functions, 1000 + i);
+            if !functions.iter().any(|(n, _)| *n == name) {
+                sql = format!("{made}; {sql}");
+                // the query of the file may call its own function
+                if rng.one_in(2) {
+                    sql = format!("{sql} union all select {name}(1) as id from raw.third");
+                    table_deps.extend(found.clone());
+                }
+                // the file breaks with its function, the table does not
+                deps.extend(found.clone());
+                functions.push((name, found));
+            }
+        }
+        files.push((path, sql, deps));
+        // a deeper path which gives the same name
+        if style == 5 {
+            files.push((
+                format!("z/s{i}/d/t{i}.sql"),
+                "select id from raw.third".to_owned(),
+                Deps::new(),
+            ));
+        }
+        tables.push(match style {
+            4 => from(&own),
+            _ => (own, table_deps),
+        });
+        if doubtful && rng.one_in(3) {
+            let (name, _) = tables[rng.below(tables.len())].clone();
+            files.push((
+                format!("setup{i}.sql"),
+                format!(
+                    "create temporary table {name} as select id from raw.other; \
+                     create table zz{i} as select id from {name}"
+                ),
+                Deps::from(["raw.other".to_owned()]),
+            ));
+        }
+    }
+
+    let mut sources: Deps = files.iter().flat_map(|f| f.2.clone()).collect();
+    sources.insert("raw.items".to_owned());
+    let consumers = sources
+        .into_iter()
+        .map(|source| {
+            let by: Deps = files
+                .iter()
+                .filter(|f| f.2.contains(&source))
+                .map(|f| f.0.clone())
+                .collect();
+            (source, by)
+        })
+        .collect();
+    let files = files
+        .into_iter()
+        .map(|(path, sql, _)| (path, sql))
+        .collect();
+    (dialect, files, consumers)
+}
+
+#[test]
+fn an_answer_which_misses_a_consumer_is_never_complete() {
+    let projects: u64 = std::env::var("LINEAGE_PROJECTS")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(300);
+    let (mut answers, mut complete) = (0, 0);
+    for seed in 1..=projects {
+        let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        let (dialect, files, consumers) = random_project(&mut rng);
+        let dir = TempDir::new(&format!("ferrosql-lineage-random-{seed}"));
+        for (path, sql) in &files {
+            dir.write(path, sql);
+        }
+        let (graph, _) = ferrosql_lineage::analyze::analyze_with_dialect(&dir.0, dialect).unwrap();
+        for (source, expected) in &consumers {
+            for column in [None, Some("id")] {
+                let found = graph.impact(source, column, 32);
+                let (listed, sure) = match &found {
+                    Some(impact) => (
+                        impact
+                            .affected_tables
+                            .iter()
+                            .filter_map(|t| t.file.clone())
+                            .collect(),
+                        impact.coverage.complete,
+                    ),
+                    None => (Deps::new(), graph.coverage().complete),
+                };
+                let missed: Vec<&String> = expected.difference(&listed).collect();
+                assert!(
+                    missed.is_empty() || !sure,
+                    "seed {seed} ({dialect}): {source} {column:?} is complete without \
+                     {missed:?}\n{files:#?}"
+                );
+                if !expected.is_empty() {
+                    answers += 1;
+                    complete += usize::from(sure);
+                }
+            }
+        }
+    }
+    // the check means nothing if no answer is ever complete
+    println!("{complete} of {answers} answers with a consumer are complete");
+    assert!(complete * 5 > answers, "{complete} of {answers}");
 }

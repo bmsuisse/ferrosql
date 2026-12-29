@@ -512,21 +512,26 @@ pub(crate) fn codebase_summary(graph: &LineageGraph) -> CodebaseSummary {
             .filter(|c| !c.unresolved.is_empty())
             .count();
         *by_layer.entry(info.layer.clone()).or_default() += 1;
-        if let Some(err) = &info.error {
-            errors += 1;
-            if error_tables.len() < MAX_ERROR_TABLES {
-                error_tables.push(ErrorTable {
-                    id: info.id.clone(),
-                    layer: info.layer.clone(),
-                    error: truncate_utf8(err, MAX_SNIPPET_BYTES).0.to_owned(),
-                });
-            }
-        }
         if in_deg.get(info.id.as_str()).copied().unwrap_or(0) == 0 {
             sources += 1;
         }
         if out_deg.get(info.id.as_str()).copied().unwrap_or(0) == 0 {
             leaves += 1;
+        }
+    }
+
+    for (id, _) in graph.error_tables() {
+        let Some(info) = tables_map.get(id) else {
+            continue;
+        };
+        errors += 1;
+        if error_tables.len() < MAX_ERROR_TABLES {
+            let err = info.error.as_deref().unwrap_or(analyze::UNSEEN);
+            error_tables.push(ErrorTable {
+                id: info.id.clone(),
+                layer: info.layer.clone(),
+                error: truncate_utf8(err, MAX_SNIPPET_BYTES).0.to_owned(),
+            });
         }
     }
 

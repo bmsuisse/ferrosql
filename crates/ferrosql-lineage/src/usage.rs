@@ -229,23 +229,13 @@ pub(crate) fn unlinked_unknown(graph: &LineageGraph, table: &str) -> Vec<UsedByU
             });
         }
     };
-    // the only tables downstream of a function file are its callers
-    let mut functions: Vec<&str> = graph
-        .direct_downstream(table)
-        .iter()
-        .map(String::as_str)
-        .filter(|id| graph.is_function_file(id))
-        .collect();
-    let mut seen = HashSet::new();
-    while let Some(function) = functions.pop() {
-        for caller in graph.direct_downstream(function) {
-            if seen.insert(caller) {
-                push(caller, format!("calls {function}, which reads {table}"));
-                if graph.is_function_file(caller) {
-                    functions.push(caller);
-                }
-            }
-        }
+    for (file, function) in graph.called(table) {
+        let reason = if file == function {
+            format!("another statement of the file names {table}")
+        } else {
+            format!("calls {function}, which reads {table}")
+        };
+        push(file, reason);
     }
     for (name, files) in graph.ambiguous() {
         if analyze::names_table(table, name) {

@@ -229,14 +229,23 @@ table the same file creates, if another file writes to the table, or if a file w
   back to the lowercased file stem without `.sql` — or `b.c_name` when the file is nested exactly
   three directories deep (`a/b/c/name.sql`). Colliding base names are disambiguated as
   `<base> (<rel_path without .sql>)` (with `#2`, `#3`, ... if still needed).
-- **Two directories deep:** `a/b/name.sql` without a `CREATE` is the table `a.b_name` if a file reads
-  or writes that name, no file already has it, and nothing else can be meant. If two files give the
-  same name, or the file is also read as `name`, nothing is linked: `summary` lists it under
-  `ambiguous_names` and `coverage.complete` is `false`.
+- **Two directories deep:** `a/b/name.sql` without a `CREATE` is the table `a.b_name` if another
+  file reads or writes that name and nothing else can be meant. What a file reads itself does not
+  count. Nothing is linked if any statement of any file creates the name (temporary or not), if two
+  files give it, if a deeper path has it, or if the file reads it or is also read as `name`:
+  `summary` then lists it under `ambiguous_names` and `coverage.complete` is `false`. Metadata keyed
+  by the old stem (`[name]`) follows the file if no other table is called `name`; else a warning says
+  that it does not apply.
 - **Function files:** a file which only creates functions is no table. The tables their bodies read
-  are its upstream. A file which calls such a function (matched by name) is its consumer: its columns
-  are `unresolved`, and it is in `used_by_unknown` of the tables the function reads. If a body is a string which may read tables (Python, or SQL in quotes), calls a
-  table function, or cannot be parsed, the file is reported as not analyzed.
+  are its upstream. A file which calls such a function (matched by name), directly or through other
+  functions, is its consumer, also if the function is in a file with a query: the caller's columns
+  are `unresolved`, and it is in `used_by_unknown` of the tables the function reads. A body counts as
+  read only if it is SQL the parser reads. A string body (Python, JavaScript, SQL in quotes or
+  `$$`), a procedural body, a table function or a call of a function which is neither built in nor in
+  the folder may read anything: the file is in `used_by_unknown` of every table and
+  `coverage.complete` is `false`.
+- **Other statements:** a table named by a statement other than the one which defines the file's
+  table (a temporary view, say) has the file in its `used_by_unknown`.
 - **Layer:** the first subdirectory name relative to `<folder>`, or `root` for top-level files.
 - **References and sources:** table references in queries are lowercased and matched against file
   IDs by full qualified name (`catalog.db.table`, `catalog.table`, `db.table`, or `table`), falling
