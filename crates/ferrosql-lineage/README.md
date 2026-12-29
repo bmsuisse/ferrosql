@@ -5,9 +5,9 @@
 Interactive table and column lineage explorer for a folder of SQL files (default dialect: Databricks; configurable with `--dialect`), with an HTTP API, web UI, and MCP server.
 
 ```sh
-uvx ferrosql@0.4.0 lineage path/to/sql                                   # web app
-uvx ferrosql@0.4.0 lineage path/to/sql --dialect duckdb                  # custom dialect
-uvx ferrosql@0.4.0 lineage mcp path/to/sql                               # MCP server, stdio
+uvx ferrosql lineage path/to/sql                                   # web app
+uvx ferrosql lineage path/to/sql --dialect duckdb                  # custom dialect
+uvx ferrosql lineage mcp path/to/sql                               # MCP server, stdio
 cargo run --release -p ferrosql-lineage -- examples/lineage/jaffle_shop  # from a checkout
 ```
 

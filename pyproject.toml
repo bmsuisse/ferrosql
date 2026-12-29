@@ -39,6 +39,7 @@ classifiers = [
 ferrosql = "ferrosql.__main__:main"
 
 [project.urls]
+Documentation = "https://bmsuisse.github.io/ferrosql/"
 Repository = "https://github.com/bmsuisse/ferrosql"
 Issues = "https://github.com/bmsuisse/ferrosql/issues"
 Changelog = "https://github.com/bmsuisse/ferrosql/releases"

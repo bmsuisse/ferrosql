@@ -131,7 +131,7 @@ impl Generator {
     ) -> Result<(), SqlglotError> {
         self.reach("column_parts");
         if self.class == GeneratorClass::Postgres {
-            self.check_bare_user(id)?;
+            self.check_value_word(id)?;
         }
         if self.flag(id, "shadow") && self.dialect.projection_aliases_shadow_source_names {
             if let Some(child) = self.ast.child(id, "this") {
