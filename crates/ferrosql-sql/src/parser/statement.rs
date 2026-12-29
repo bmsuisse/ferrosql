@@ -750,6 +750,11 @@ impl Parser {
         if !alias.is_some_and(|alias| self.ast.this(alias).truthy()) {
             self.raise_error("Expected CTE to have alias")?;
         }
+        let recursion_level = if self.match_text_seq(&["MAX", "RECURSION", "LEVEL"]) {
+            self.parse_primary()?
+        } else {
+            None
+        };
         let key_expressions = if self.match_text_seq(&["USING", "KEY"]) {
             // DuckDB also takes aggregates here: `USING KEY (k, max(v))`.
             Some(
@@ -778,6 +783,9 @@ impl Parser {
             &mut args!(this, alias, materialized, key_expressions),
         );
         let cte = self.finish(id, comments)?;
+        if let Some(level) = recursion_level {
+            self.ast.set(cte, "recursion_level", level);
+        }
         if let Some(values) = self.ast.child(cte, "this")
             && self.ast.is(values, Kind::Values)
         {

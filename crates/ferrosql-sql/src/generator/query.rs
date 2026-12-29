@@ -87,6 +87,16 @@ impl Generator {
         let keys = self.expressions(id, Expressions::flat("key_expressions"))?;
         let query = self.wrap(id)?;
         let mut out = alias;
+        let level = self.sql_key(id, "recursion_level")?;
+        if !level.is_empty() {
+            // Exceeding it is an error, so a query which succeeds gives the same rows without it
+            if self.dialect.data.name == "databricks" {
+                out.push_str(" MAX RECURSION LEVEL ");
+                out.push_str(&level);
+            } else {
+                self.unsupported("MAX RECURSION LEVEL is not supported")?;
+            }
+        }
         if !keys.is_empty() {
             out.push_str(" USING KEY (");
             out.push_str(&keys);

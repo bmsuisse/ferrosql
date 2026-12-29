@@ -596,7 +596,12 @@ impl Parser {
             }
         }
 
-        self.build_json_extract(Ok(this), &mut path)
+        this = self.build_json_extract(Ok(this), &mut path)?;
+        // Databricks' `v:a?::INT`
+        if self.curr_type() == TokenType::QDCOLON {
+            this = self.parse_column_ops(this)?;
+        }
+        Ok(this)
     }
 
     // py: parser.py::Parser._parse_column

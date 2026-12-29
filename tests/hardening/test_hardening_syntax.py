@@ -324,3 +324,28 @@ def test_a_mask_or_row_filter_is_never_dropped(sql: str, clause: str) -> None:
         assert clause in one(sql, "databricks", write)
         with pytest.raises(SqlglotError):
             ferrosql.transpile(sql, read="databricks", write=write, unsupported_level=ErrorLevel.RAISE)
+
+
+def test_databricks_try_cast_after_a_json_path() -> None:
+    sql = "SELECT v:a.b?::INT, x?::INT FROM t"
+    assert one(sql, "databricks", "databricks") == "SELECT TRY_CAST(v:a.b AS INT), TRY_CAST(x AS INT) FROM t"
+    out = one(sql, "databricks", "duckdb")
+    assert duckdb.sql(f"""WITH t AS (SELECT '{{"a":{{"b":"x"}}}}'::JSON AS v, '1' AS x) {out}""").fetchall() == [(None, 1)]
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT CAST(a AS GEOGRAPHY(ANY)), CAST(b AS GEOMETRY(ANY))",
+        "WITH RECURSIVE t(n) MAX RECURSION LEVEL 10 AS (SELECT 1 AS n UNION ALL SELECT n + 1 FROM t WHERE n < 5) SELECT * FROM t",
+    ],
+)
+def test_databricks_any_srid_and_recursion_level(sql: str) -> None:
+    assert one(sql, "databricks", "databricks") == sql
+
+
+def test_recursion_level_elsewhere() -> None:
+    sql = "WITH RECURSIVE t(n) MAX RECURSION LEVEL 10 AS (SELECT 1 UNION ALL SELECT n + 1 FROM t WHERE n < 3) SELECT * FROM t"
+    assert duckdb.sql(one(sql, "databricks", "duckdb")).fetchall() == [(1,), (2,), (3,)]
+    with pytest.raises(SqlglotError):
+        ferrosql.transpile(sql, read="databricks", write="duckdb", unsupported_level=ErrorLevel.RAISE)

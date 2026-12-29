@@ -330,3 +330,5 @@ Statements which sqlglot changes without a word, kept by ferrosql:
 - Databricks column `MASK f [USING COLUMNS (..)]`, view `COPY *` / `NOCOPY *`, `UNSET TAG` and `DESCRIBE FLOW`
   parse (the last two as `Command`). Elsewhere a mask or a row filter is still written, so that the engine
   rejects it rather than showing what it hides, and reported as unsupported.
+- Databricks `v:a?::INT`, `GEOMETRY(ANY)` / `GEOGRAPHY(ANY)` and a CTE's `MAX RECURSION LEVEL n` parse. Elsewhere the
+  level is dropped with an unsupported warning: exceeding it is an error, not a shorter result.
