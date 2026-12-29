@@ -217,7 +217,8 @@ impl Parser {
                     | TokenType::INTERSECT
                     | TokenType::EXCEPT
             )
-        )
+        ) || self.dialect.data.name == "databricks"
+            && usize::try_from(end).is_ok_and(|end| self.opens_bar_operator(end))
     }
 
     // py: parser.py::Parser._is_values_identifier

@@ -104,6 +104,29 @@ def test_incomplete_operators_raise(pipe: str) -> None:
         translate(pipe)
 
 
+@pytest.mark.parametrize(
+    ("bar", "plain"),
+    [
+        ("FROM t | WHERE a > 1 | SELECT b", "SELECT b FROM t WHERE a > 1"),
+        ("TABLE t | WHERE a | 4 > 5 | LIMIT 10", "SELECT * FROM t WHERE (a | 4) > 5"),
+        ("FROM t AS x | AGGREGATE SUM(a | b) AS s", "SELECT SUM(a | b) FROM t"),
+        ("WITH c AS (FROM t | WHERE a = 1) FROM c | SELECT b", "SELECT b FROM t WHERE a = 1"),
+        ("FROM t SELECT a | b AS o", "SELECT a | b FROM t"),
+    ],
+)
+def test_databricks_bar_pipes(con, bar: str, plain: str) -> None:
+    out = ferrosql.transpile(bar, read="databricks", write="duckdb")[0]
+    assert sorted(con.execute(out).fetchall()) == sorted(con.execute(plain).fetchall())
+
+
+def test_call_passes_the_input_to_the_table_function() -> None:
+    sql = "FROM t |> WHERE a > 1 |> CALL ds.f(2) AS r |> SELECT r.x"
+    assert ferrosql.transpile(sql, read="bigquery", write="bigquery")[0] == (
+        "WITH __tmp1 AS (SELECT * FROM t WHERE a > 1), __tmp2 AS (SELECT * FROM ds.f(TABLE __tmp1, 2) AS r), "
+        "__tmp3 AS (SELECT r.x FROM __tmp2) SELECT * FROM __tmp3"
+    )
+
+
 def step(r, cols, ordered, n, join):
     """(pipe text, reference SQL with {p} for the previous query, columns, ordered)"""
     x, y = r.choice(cols), r.choice(cols)

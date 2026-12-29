@@ -187,6 +187,69 @@ impl Parser {
         self.parse_query_modifiers(expression)
     }
 
+    /// Databricks 18 writes `|` for `|>`. It is read so only after a `FROM` or `TABLE` which
+    /// could not go on otherwise, and then for the rest of that query.
+    fn read_bar_pipes(&mut self) {
+        let Ok(start) = usize::try_from(self.index) else {
+            return;
+        };
+        if self.dialect.data.name != "databricks" || !self.opens_bar_operator(start) {
+            return;
+        }
+        let mut depth = 0_usize;
+        for index in start..self.tokens.len() {
+            match self.tokens[index].token_type {
+                TokenType::L_PAREN => depth += 1,
+                TokenType::R_PAREN | TokenType::SEMICOLON if depth == 0 => break,
+                TokenType::R_PAREN => depth -= 1,
+                TokenType::PIPE if depth == 0 && self.opens_bar_operator(index) => {
+                    self.tokens[index].token_type = TokenType::PIPE_GT;
+                }
+                _ => {}
+            }
+        }
+        self.advance_by(0);
+    }
+
+    pub(super) fn opens_bar_operator(&self, index: usize) -> bool {
+        const OPERATORS: &[&str] = &[
+            "AGGREGATE",
+            "AS",
+            "CROSS",
+            "DISTINCT",
+            "DROP",
+            "EXCEPT",
+            "EXTEND",
+            "FULL",
+            "INNER",
+            "INTERSECT",
+            "JOIN",
+            "LEFT",
+            "LIMIT",
+            "NATURAL",
+            "OFFSET",
+            "ORDER",
+            "PIVOT",
+            "RIGHT",
+            "SELECT",
+            "SET",
+            "TABLESAMPLE",
+            "UNION",
+            "UNPIVOT",
+            "WHERE",
+            "WINDOW",
+        ];
+        let Some([bar, next, rest @ ..]) = self.tokens.get(index..) else {
+            return false;
+        };
+        let word = next.text.split(' ').next().unwrap_or_default();
+        bar.token_type == TokenType::PIPE
+            && OPERATORS.iter().any(|name| word.eq_ignore_ascii_case(name))
+            // `left(..)` and `right(..)` are functions
+            && !(["LEFT", "RIGHT"].iter().any(|name| word.eq_ignore_ascii_case(name))
+                && rest.first().is_some_and(|token| token.token_type == TokenType::L_PAREN))
+    }
+
     /// A statement of the engine which has no parser here. Read as an expression, its next word
     /// would be an alias and `CHECKPOINT db` a column (sqlglot does that).
     fn opens_unparsed_statement(&self) -> bool {
@@ -475,6 +538,7 @@ impl Parser {
             while let Some(lateral) = self.parse_lateral()? {
                 laterals.push(lateral);
             }
+            self.read_bar_pipes();
         }
 
         // Hive supports multi-table inserts: FROM x INSERT ... SELECT ... [INSERT ... SELECT ...]
@@ -574,6 +638,7 @@ impl Parser {
                 self.ast.set(relation, "only", true);
             }
             self.match_(TokenType::STAR);
+            self.read_bar_pipes();
             let star = make!(self.ast, Kind::Star);
             let from = make!(self.ast, Kind::From, this = relation);
             let id = make!(

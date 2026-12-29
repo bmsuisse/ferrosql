@@ -335,6 +335,7 @@ Statements which sqlglot changes without a word, kept by ferrosql:
 - The `NEAREST .. BY` join is read for Databricks, and for DuckDB also with `EXACT` and without a count (1 in both).
   Written to Databricks it names `EXACT` or `APPROX`, as Databricks requires.
 - Pipe operators which sqlglot rejects: `SET`, `DROP`, `RENAME`, `OFFSET`, `WINDOW`, `WITH`, `MATCH_RECOGNIZE`,
-  `VALUES .. |>` and `UNION ALL TABLE u`. Databricks and Spark assign `SET` one column after the other, BigQuery all
+  `CALL`, `VALUES .. |>` and `UNION ALL TABLE u`, and for Databricks `|` in place of `|>` after `FROM t` or
+  `TABLE t`. Databricks and Spark assign `SET` one column after the other, BigQuery all
   from the input. `* REPLACE` / `* RENAME` are reported as unsupported where the dialect lacks them.
   <https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-syntax-qry-select-pipeop>

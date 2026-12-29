@@ -3214,6 +3214,32 @@ impl Parser {
                 }
                 self.pipe_cte_of_all(query)?
             }
+            // The input is the first argument of the table function
+            _ if self.match_text_seq(&["CALL"]) => {
+                let table = self.parse_table_parts_default()?;
+                let call = table.and_then(|table| self.ast.child(table, "this"));
+                let (Some(table), Some(call)) = (table, call) else {
+                    self.raise_error("Expected a table function")?;
+                    return Ok(None);
+                };
+                if !self.ast.is(call, Kind::Anonymous) {
+                    self.raise_error("Unsupported function in a pipe syntax CALL")?;
+                }
+                if let Some(alias) = self.parse_table_alias(None)? {
+                    self.ast.set(table, "alias", alias);
+                }
+                let query = self.pipe_cte_of_all(query)?;
+                if let Some(from) = self.ast.child(query, "from_")
+                    && let Some(source) = self.ast.child(from, "this")
+                {
+                    let argument = node!(self, Kind::TableArgument, this = source)?;
+                    let mut arguments = vec![argument];
+                    arguments.extend(self.projections(call));
+                    self.ast.set(call, "expressions", arguments);
+                    self.ast.set(from, "this", table);
+                }
+                self.pipe_cte_of_all(query)?
+            }
             _ if self.match_text_seq(&["RENAME"]) => {
                 let renamed = self.parse_csv(|p| {
                     let column = p.parse_pipe_column()?;
