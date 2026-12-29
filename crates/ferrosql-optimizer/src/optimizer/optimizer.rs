@@ -3,7 +3,7 @@
 use super::annotate_types::annotate_types;
 use super::canonicalize::canonicalize;
 use super::eliminate_ctes::eliminate_ctes;
-use super::eliminate_joins::eliminate_joins;
+use super::eliminate_joins::eliminate_typed_joins;
 use super::eliminate_subqueries::eliminate_subqueries;
 use super::isolate_table_selects::isolate_table_selects;
 use super::merge_subqueries::{self, merge_subqueries};
@@ -182,7 +182,7 @@ pub fn optimize(
                 };
                 merge_subqueries(ast, expression, arguments)?
             }
-            Rule::EliminateJoins => eliminate_joins(ast, expression)?,
+            Rule::EliminateJoins => eliminate_typed_joins(ast, expression, Some(&mut *schema))?,
             Rule::EliminateCtes => eliminate_ctes(ast, expression, None)?,
             Rule::QuoteIdentifiers => quote_identifiers(ast, expression, dialect, options.identify),
             Rule::AnnotateTypes => annotate_types(ast, expression, schema, true)?,

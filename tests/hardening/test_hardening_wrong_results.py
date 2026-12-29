@@ -203,7 +203,6 @@ def test_bigquery_index_is_not_guessed():
     assert transpiled("SELECT x[1] FROM t", "bigquery", "duckdb") == "SELECT x[1] FROM t"
 
 
-
 JOINED = {"a": {"id": "INT"}, "b": {"k": "VARCHAR", "n": "INT"}, "c": {"id": "INT"}}
 
 
@@ -229,8 +228,16 @@ def joined():
         "SELECT * FROM a, b JOIN c ON b.n = c.id RIGHT JOIN a AS d ON d.id = b.n",
         "SELECT s.x, s.z FROM (SELECT a.id AS x, c.id AS z FROM a, b RIGHT JOIN c ON b.n = c.id) AS s RIGHT JOIN a AS d ON d.id = s.z",
         "SELECT s.x, d.id FROM (SELECT a.id AS x, c.id AS z FROM a, b RIGHT JOIN c ON b.n = c.id) AS s FULL JOIN a AS d ON d.id = s.x",
+        # '1' and '01' are distinct keys which both equal 1 (sqlglot #8910)
+        "SELECT a.id FROM a LEFT JOIN (SELECT DISTINCT k FROM b) AS q ON a.id = q.k",
+        "SELECT a.id FROM a LEFT JOIN (SELECT k FROM b GROUP BY k) AS q ON q.k = a.id",
     ],
 )
 def test_optimized_joins_and_predicates(joined, sql):
     out = optimized(sql, JOINED)
     assert sorted(joined.execute(out).fetchall(), key=repr) == sorted(joined.execute(sql).fetchall(), key=repr), out
+
+
+def test_unused_join_on_matching_types_still_goes():
+    sql = "SELECT a.id FROM a LEFT JOIN (SELECT DISTINCT n FROM b) AS q ON a.id = q.n"
+    assert "JOIN" not in optimized(sql, JOINED)
