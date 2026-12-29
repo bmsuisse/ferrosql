@@ -50,7 +50,7 @@ Cycle detection is enforced both across tables and within each file's lineage gr
   - `GET /api/trace?table=<id>&column=<name>` returns `{ table, column, steps, consumers, used_by, used_by_unknown, truncated }` (404 if table/column is missing).
   - `POST /api/reload` rescans the folder using the configured dialect (returns `409 Conflict` if a reload is already in progress).
   - Like every `/api` route, these require the session token and a local `Host`. Request bodies are capped at 256 KiB of SQL (+ 16 KiB JSON framing); `/api/sql` rejects files larger than 1 MiB with `413 Payload Too Large`.
-- MCP: the tools which list (`tables`, `search`, `duplicates`, `summary`, `impact`, `lineage`) answer `next_offset` while entries are left; pass it as `offset`.
+- MCP: `tables`, `search`, `duplicates`, `summary`, `impact`, `lineage` and `sql` answer `next_offset` while entries are left; pass it as `offset`.
 - MCP: tools `summary` and `impact` include the same `coverage` metadata; `trace(table, column)` returns the same JSON payload, bounded by the MCP response size cap. Passing `--dialect <name>` sets the default dialect for analysis, `check`, `optimize`, `transpile`, and `duplicates`.
 
 ## Web UI

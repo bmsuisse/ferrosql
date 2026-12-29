@@ -67,6 +67,9 @@ struct LineageParams {
 struct SqlParams {
     /// Table ID as returned by `tables`.
     table: String,
+    /// Bytes of the file to skip: pass `next_offset` of the previous answer.
+    #[serde(default)]
+    offset: Option<usize>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -230,6 +233,9 @@ struct SqlResponse {
     table: String,
     file: String,
     sql: String,
+    offset: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next_offset: Option<usize>,
     truncated: bool,
 }
 
@@ -568,11 +574,10 @@ impl LineageMcp {
             tables: matched,
         };
         let text = fit_json(&mut resp, |r| {
-            // never the last entry, or `next_offset` would not move
-            if r.tables.len() <= 1 {
+            let Some(len) = shorter(&[r.tables.len()]) else {
                 return false;
-            }
-            r.tables.pop();
+            };
+            r.tables.truncate(len);
             r.returned = r.tables.len();
             r.next_offset = next_offset(r.offset, &[(r.returned, r.total)]);
             r.truncated = true;
@@ -698,10 +703,10 @@ impl LineageMcp {
             truncated,
         };
         let text = fit_json(&mut resp, |r| {
-            if r.columns.len() <= 1 {
+            let Some(len) = shorter(&[r.columns.len()]) else {
                 return false;
-            }
-            r.columns.pop();
+            };
+            r.columns.truncate(len);
             r.next_offset = next_offset(r.offset, &[(r.columns.len(), r.total_columns)]);
             r.truncated = true;
             true
@@ -740,7 +745,7 @@ impl LineageMcp {
     }
 
     #[tool(
-        description = "Read the SQL file which writes a table, by table id (e.g. schema.name, not a file path). Source tables have none.",
+        description = "Read the SQL file which writes a table, by table id (e.g. schema.name, not a file path). Source tables have none. Returns up to 48 KiB; while `next_offset` is present, call again with it as `offset`.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -763,12 +768,18 @@ impl LineageMcp {
             Ok(text) => text,
             Err(err) => return tool_error(format!("failed to read {rel}: {err}")),
         };
-        let (sql, truncated) = truncate_utf8(&text, MAX_SQL_BYTES);
+        let mut offset = params.offset.unwrap_or(0).min(text.len());
+        while !text.is_char_boundary(offset) {
+            offset -= 1;
+        }
+        let (sql, cut) = truncate_utf8(&text[offset..], MAX_SQL_BYTES);
         ok_json(&SqlResponse {
             table: params.table,
             file: rel.to_owned(),
             sql: sql.to_owned(),
-            truncated,
+            offset,
+            next_offset: cut.then(|| offset + sql.len()),
+            truncated: cut || offset > 0,
         })
     }
 
@@ -809,10 +820,10 @@ impl LineageMcp {
             duplicates: taken,
         };
         let text = fit_json(&mut resp, |r| {
-            if r.duplicates.len() <= 1 {
+            let Some(len) = shorter(&[r.duplicates.len()]) else {
                 return false;
-            }
-            r.duplicates.pop();
+            };
+            r.duplicates.truncate(len);
             r.returned = r.duplicates.len();
             r.next_offset = next_offset(r.offset, &[(r.returned, r.total)]);
             r.truncated = true;
@@ -837,7 +848,7 @@ impl LineageMcp {
     }
 
     #[tool(
-        description = "Transitive downstream blast radius for a table (and optionally a column): returns affected tables by hop depth, affected downstream columns, non-output `used_by` / `used_by_unknown` references, and static-analysis `coverage` (`parse_errors`, `write_gaps`, `hook_files`, `ambiguous_names`, `complete`). `total_tables`, `total_columns`, `total_used_by` and `total_used_by_unknown` count all of them; while `next_offset` is present, call again with it as `offset`. Scope & Coverage: static analysis of the folder's SQL files only; check `unresolved`, `used_by_unknown`, `coverage`, and external non-SQL consumers before dropping or renaming columns.",
+        description = "Transitive downstream blast radius for a table (and optionally a column): returns affected tables by hop depth, affected downstream columns, non-output `used_by` / `used_by_unknown` references, and static-analysis `coverage` (`parse_errors`, `write_gaps`, `hook_files`, `ambiguous_names`, `complete`). `total_tables`, `total_columns`, `total_used_by` and `total_used_by_unknown` count all of them; while `next_offset` is present, call again with it as `offset`. `truncated` without `next_offset` on a first page means that the walk stopped at `max_depth` (default 16, max 32) and more may lie beyond: raise it. Scope & Coverage: static analysis of the folder's SQL files only; check `unresolved`, `used_by_unknown`, `coverage`, and external non-SQL consumers before dropping or renaming columns.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -865,17 +876,22 @@ impl LineageMcp {
             params.limit.unwrap_or(MAX_IMPACT_ENTRIES),
         );
         let text = fit_json(&mut resp, |r| {
-            let popped = shorten(&mut [
-                &mut r.affected_columns,
-                &mut r.affected_tables,
-                &mut r.used_by,
-                &mut r.used_by_unknown,
-            ]);
-            if popped {
-                r.truncated = true;
-                r.mark_page();
-            }
-            popped
+            let lengths = [
+                r.affected_columns.len(),
+                r.affected_tables.len(),
+                r.used_by.len(),
+                r.used_by_unknown.len(),
+            ];
+            let Some(len) = shorter(&lengths) else {
+                return false;
+            };
+            r.affected_columns.truncate(len);
+            r.affected_tables.truncate(len);
+            r.used_by.truncate(len);
+            r.used_by_unknown.truncate(len);
+            r.truncated = true;
+            r.mark_page();
+            true
         });
         ok_text(text)
     }
@@ -894,11 +910,14 @@ impl LineageMcp {
         let offset = params.offset.unwrap_or(0);
         let mut resp = self.graph.search(&params.query, offset, limit);
         let text = fit_json(&mut resp, |r| {
-            let popped = shorten(&mut [&mut r.sql, &mut r.columns, &mut r.tables]);
-            if popped {
-                r.mark_page();
-            }
-            popped
+            let Some(len) = shorter(&[r.sql.len(), r.columns.len(), r.tables.len()]) else {
+                return false;
+            };
+            r.sql.truncate(len);
+            r.columns.truncate(len);
+            r.tables.truncate(len);
+            r.mark_page();
+            true
         });
         ok_text(text)
     }
@@ -1212,34 +1231,12 @@ pub(crate) fn truncate_utf8(s: &str, max_bytes: usize) -> (&str, bool) {
     (&s[..end], true)
 }
 
-trait Shrink {
-    fn len(&self) -> usize;
-    fn shorten(&mut self, len: usize);
-}
-
-impl<T> Shrink for Vec<T> {
-    fn len(&self) -> usize {
-        Vec::len(self)
-    }
-
-    fn shorten(&mut self, len: usize) {
-        self.truncate(len);
-    }
-}
-
-/// Cuts the lists to one length, shorter than the longest, so that the next page repeats nothing.
-/// Never to none, or `next_offset` would not move.
-fn shorten(lists: &mut [&mut dyn Shrink]) -> bool {
-    let longest = lists.iter().map(|l| l.len()).max().unwrap_or(0);
-    if longest <= 1 {
-        return false;
-    }
+/// The length to cut lists to, shorter than the longest. One length for all, so that the next page
+/// repeats nothing, and never none, or `next_offset` would not move.
+fn shorter(lengths: &[usize]) -> Option<usize> {
+    let longest = lengths.iter().copied().max()?;
     // a step which grows with the list, to serialize a long one only a few times
-    let len = longest - (longest / 16).max(1);
-    for list in lists {
-        list.shorten(len);
-    }
-    true
+    (longest > 1).then(|| longest - (longest / 16).max(1))
 }
 
 fn fit_json<T: Serialize>(

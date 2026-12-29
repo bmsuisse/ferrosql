@@ -682,6 +682,9 @@ fn mcp_every_cut_list_can_be_paged() {
         .map(|i| format!("1 as column_number_{i:04}"))
         .collect();
     dir.write("base/wide.sql", format!("select {}", wide.join(", ")));
+    // longer than one `sql` answer, and cut inside a character
+    let long = format!("select 1 as one -- {}", "é".repeat(60_000));
+    dir.write("base/long.sql", &long);
 
     let mut child = Command::new(env!("CARGO_BIN_EXE_ferrosql-lineage"))
         .arg("mcp")
@@ -764,7 +767,7 @@ fn mcp_every_cut_list_can_be_paged() {
     let hit = |h: &Value| format!("{}:{}{}{}", h["id"], h["table"], h["column"], h["line"]);
     for (query, list, total) in [
         ("column_number_", "columns", 1500),
-        ("base", "tables", 602),
+        ("base", "tables", 603),
         ("qty > 0", "sql", 600),
     ] {
         let args = json!({ "query": query, "limit": 100 });
@@ -830,6 +833,22 @@ fn mcp_every_cut_list_can_be_paged() {
     let args = json!({ "table": "wide" });
     let found = all_pages(&mut call, "lineage", args, "columns", |c| text(&c["name"]));
     once(found, 1500);
+
+    // sql: the whole file
+    let (mut offset, mut text_read) = (0, String::new());
+    loop {
+        let page = call("sql", json!({ "table": "long", "offset": offset }));
+        text_read.push_str(page["sql"].as_str().unwrap());
+        let Some(next) = page["next_offset"].as_u64() else {
+            break;
+        };
+        assert!(next > offset);
+        offset = next;
+    }
+    assert!(offset > 0);
+    assert_eq!(text_read, long);
+    let end = call("sql", json!({ "table": "long", "offset": long.len() + 9 }));
+    assert_eq!((&end["sql"], end.get("next_offset")), (&json!(""), None));
 
     drop(stdin);
     drop(stdout);
