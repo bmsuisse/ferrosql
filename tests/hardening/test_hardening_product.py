@@ -118,7 +118,7 @@ def test_check(tmp_path):
     assert (status, err) == (1, "")
     # one line each, though the tokenizer quotes SQL which has a line break
     assert len(out.splitlines()) == 3 and out.startswith(findings)
-    assert out.splitlines()[2].startswith(f"{script}:7:11: Error tokenizing ")
+    assert out.splitlines()[2].startswith(f"{script}:7:10: Error tokenizing ")
 
     # a file is checked against the current folder, or against `--schema`
     query = tmp_path / "query.sql"
