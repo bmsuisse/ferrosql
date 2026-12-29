@@ -442,3 +442,26 @@ def test_sqlite_grouping_is_kept_for_other_dialects() -> None:
     [out] = ferrosql.transpile("SELECT 5 < 3 LIKE 0", read="sqlite", write="postgres")
 
     assert out == "SELECT (5 < 3) LIKE 0"
+
+
+FLOAT_CHAINS = [
+    "3 * (t.d * t.k) * 0.1",
+    "3 + (t.d + t.k) + 0.1",
+    "3 * (t.k * t.d) * 7",
+    "t.m * ((1e0 * 2) * t.i)",
+]
+
+
+@pytest.mark.parametrize("expression", [*FLOAT_CHAINS, "3 * x * 7 FROM (SELECT d * k AS x FROM t) AS t"])
+def test_constants_are_not_regrouped_around_a_float(expression: str) -> None:
+    schema = {"t": {"d": "DOUBLE", "k": "DECIMAL(9,4)", "i": "INT", "m": "BIGINT"}}
+    sql = f"SELECT {expression}" + ("" if "FROM" in expression else " FROM t")
+    db = duckdb.connect()
+    db.execute("CREATE TABLE t(d DOUBLE, k DECIMAL(9,4), i INT, m BIGINT)")
+    db.executemany(
+        "INSERT INTO t VALUES (?, ?, ?, ?)",
+        [(0.1, "0.1250", 2_000_000_000, 3), (0.7, "1.1000", 7, 4_000_000_000)],
+    )
+    out = optimize(sql, schema=schema, dialect="duckdb").sql("duckdb")
+
+    assert db.execute(out).fetchall() == db.execute(sql).fetchall()

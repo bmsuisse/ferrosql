@@ -136,7 +136,9 @@ them unless said otherwise. No `FIXES` entry:
   (`pushdown_predicates` moves nothing: it runs before types are known). `dc / 3` of a decimal is a `DOUBLE`, so
   no decimal is trusted in a statement that divides.
 - Constants of a chain are not regrouped over a float (`d + 0.1 + 0.2`), or over an unknown type when one is not
-  an integer.
+  an integer. sqlglot types `DOUBLE * DECIMAL` as `DECIMAL`, engines as `DOUBLE`: a decimal in a statement with a
+  float counts as one.
+- A literal with an exponent is not folded (`1e0 * 2`): sqlglot folds it in decimal arithmetic into the integer `2`.
 - `a * (b * c)` and `a + (b + c)` keep their parentheses where an operand is a float, which rounds by grouping,
   or `c` has a wider type than `a` and `b`, so that `a * b` can overflow. sqlglot drops them for every product and
   every numeric sum. Where no type is known they are dropped as there.

@@ -365,7 +365,11 @@ fn positional(number: &str) -> Option<String> {
 fn regroups_inexactly(ast: &Ast, parent: NodeId, this: NodeId) -> bool {
     let operands = [(parent, "this"), (this, "this"), (this, "expression")];
     let [a, b, c] = operands.map(|(node, key)| {
-        let typed = ast.child(node, key).and_then(|child| ast.type_of(child));
+        let child = ast.child(node, key);
+        if child.is_some_and(|child| is_float(ast, child)) {
+            return Some(DType::DOUBLE);
+        }
+        let typed = child.and_then(|child| ast.type_of(child));
         let dtype = typed.and_then(|typed| ast.this(typed).as_dtype())?;
         let numeric = SIGNED_INTEGER_TYPES.contains(&dtype)
             || UNSIGNED_INTEGER_TYPES.contains(&dtype)
@@ -392,6 +396,19 @@ fn holds_bitwise_not(ast: &Ast, parent: Option<NodeId>, node: NodeId) -> bool {
         && ast.walk(node, true).any(|n| ast.is(n, Kind::BitwiseNot))
 }
 
+fn statement(ast: &Ast, id: NodeId) -> NodeId {
+    let root = std::iter::successors(Some(id), |&node| ast[node].parent).last();
+    root.unwrap_or(id)
+}
+
+/// The annotator ranks `DECIMAL` above the floats and engines do the opposite, so beside a float
+/// anywhere in the statement (a CTE can hide it) a decimal is one.
+fn is_float(ast: &Ast, id: NodeId) -> bool {
+    let float = |node| ast.is_type(node, &FLOAT_TYPES);
+    float(id)
+        || ast.is_type(id, &EXACT_DECIMAL_TYPES) && ast.walk(statement(ast, id), true).any(float)
+}
+
 fn is_exact(ast: &Ast, id: NodeId) -> bool {
     let divides = |from| ast.walk(from, true).any(|node| ast.is(node, Kind::Div));
     if ast.is_type(id, &SIGNED_INTEGER_TYPES) || ast.is_type(id, &UNSIGNED_INTEGER_TYPES) {
@@ -399,8 +416,7 @@ fn is_exact(ast: &Ast, id: NodeId) -> bool {
     }
     // Engines divide decimals as DOUBLE, or round, whatever the annotator says, and a column can
     // hide the division in a CTE: so no decimal is trusted in a statement that divides.
-    let root = std::iter::successors(Some(id), |&node| ast[node].parent).last();
-    ast.is_type(id, &EXACT_DECIMAL_TYPES) && !divides(root.unwrap_or(id))
+    ast.is_type(id, &EXACT_DECIMAL_TYPES) && !divides(statement(ast, id)) && !is_float(ast, id)
 }
 
 fn is_numeric(ast: &Ast, id: NodeId) -> bool {
@@ -1986,16 +2002,21 @@ impl<'a> Simplifier<'a> {
             } else {
                 return Ok(eval_boolean(ast, expression, &num_a, &num_b));
             };
-            let folded = ast.literal_number(&result.to_string());
             // Engines read `1E-7` as a float; operands without an exponent are decimals
-            let digits = |id| match ast.child(id, "this") {
+            let digits = |ast: &Ast, id| match ast.child(id, "this") {
                 Some(literal) if ast.is(id, Kind::Neg) => literal,
                 _ => id,
             };
-            let exact = !ast.name(digits(a)).contains(['e', 'E'])
-                && !ast.name(digits(b)).contains(['e', 'E']);
-            let digits = digits(folded);
-            if let Some(plain) = positional(ast.name(digits)).filter(|_| exact) {
+            // A float folded in decimal arithmetic would round differently and become an integer
+            if [a, b]
+                .iter()
+                .any(|&id| ast.name(digits(ast, id)).contains(['e', 'E']))
+            {
+                return Ok(None);
+            }
+            let folded = ast.literal_number(&result.to_string());
+            let digits = digits(ast, folded);
+            if let Some(plain) = positional(ast.name(digits)) {
                 ast.set(digits, "this", plain);
             }
             return Ok(Some(folded));
@@ -2508,7 +2529,7 @@ impl<'a> Simplifier<'a> {
                 let integers = numbers.iter().all(|op| ast.is_int(*op));
                 if others
                     .iter()
-                    .any(|op| ast.is_type(*op, &FLOAT_TYPES) || (!integers && !is_exact(ast, *op)))
+                    .any(|op| is_float(ast, *op) || (!integers && !is_exact(ast, *op)))
                 {
                     return Ok(expression);
                 }
