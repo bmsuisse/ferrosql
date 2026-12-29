@@ -3075,17 +3075,30 @@ impl Parser {
             "where", "group", "having", "qualify", "distinct", "order", "limit", "offset", "sample",
         ];
         let mut query = self.pipe_cut(query, &held, false)?;
-        let source = |ast: &Ast, query| {
-            ast.child(query, "from_")
-                .and_then(|from| ast.child(from, "this"))
-        };
-        if source(&self.ast, query).is_some_and(|table| self.ast.get(table, "pivots").truthy()) {
+        if self
+            .source_table(query)
+            .is_some_and(|table| self.ast.get(table, "pivots").truthy())
+        {
             query = self.pipe_cte_keeping_name(query)?;
         }
-        if let Some(table) = source(&self.ast, query) {
+        if let Some(table) = self.source_table(query) {
             self.ast.set(table, "pivots", pivots);
         }
         self.pipe_cte_of_all(query)
+    }
+
+    /// What `query` reads from, to put a pivot or a match on. After `|> AS z` that is the
+    /// `TableAlias` itself, which takes neither.
+    fn source_table(&mut self, query: NodeId) -> Option<NodeId> {
+        let from = self.ast.child(query, "from_")?;
+        let source = self.ast.child(from, "this")?;
+        if !self.ast.is(source, Kind::TableAlias) {
+            return Some(source);
+        }
+        let name = self.ast.child(source, "this")?;
+        let table = make!(self.ast, Kind::Table, this = name);
+        self.ast.set(from, "this", table);
+        Some(table)
     }
 
     // py: parser.py::Parser._parse_pipe_syntax_extend
@@ -3232,8 +3245,8 @@ impl Parser {
             }
             TokenType::MATCH_RECOGNIZE => {
                 let query = self.pipe_cte_keeping_name(query)?;
-                if let Some(from) = self.ast.child(query, "from_")
-                    && let Some(table) = self.ast.child(from, "this")
+                if let Some(table) = self.source_table(query)
+                    && let Some(from) = self.ast.child(query, "from_")
                 {
                     let matched = self.parse_match_recognize(table)?;
                     self.ast.set(from, "this", matched);

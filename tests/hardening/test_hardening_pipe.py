@@ -147,6 +147,15 @@ def test_an_ordinal_of_a_pipe_aggregate_counts_input_columns(con, pipe: str, pla
         ferrosql.transpile(pipe, read="databricks", write="databricks", unsupported_level=ErrorLevel.RAISE)
 
 
+@pytest.mark.parametrize(
+    "operator", ["PIVOT (SUM(c) FOR b IN (10, 20))", "UNPIVOT (v FOR n IN (b, c))"]
+)
+def test_a_pivot_after_as_stays(con, operator: str) -> None:
+    out = translate(f"FROM t |> AS z |> {operator}")
+    want = con.execute(f"SELECT * FROM t {operator}").fetchall()
+    assert sorted(con.execute(out).fetchall(), key=repr) == sorted(want, key=repr)
+
+
 def step(r, cols, ordered, n, join):
     """(pipe text, reference SQL with {p} for the previous query, columns, ordered)"""
     x, y = r.choice(cols), r.choice(cols)
