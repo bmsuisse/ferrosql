@@ -398,3 +398,47 @@ def test_column_aliases_keep_the_sort_key_on_its_column() -> None:
     [out] = ferrosql.transpile(sql, read="duckdb", write="sqlite")
 
     assert "ORDER BY c0" in out
+
+
+SQLITE_GROUPING = [
+    "a < b LIKE c",
+    "a < b GLOB c",
+    "a < b IS c",
+    "a < b IS NULL",
+    "a < b IN (0, 3)",
+    "a < b BETWEEN c AND d",
+    "a < b MATCH c",
+    "a < b REGEXP c",
+    "a = b LIKE c",
+    "a = b NOT LIKE c",
+    "a = b BETWEEN c AND d",
+    "a LIKE b < c",
+    "a LIKE b ESCAPE '!' < b",
+    "- a < b LIKE 3",
+    "NOT a < b GLOB 3",
+    "a NOT IN (1) = 0",
+    "a IS b LIKE c",
+    "NOT c IN (1, 3) & a",
+    "a BETWEEN b AND c < d",
+    "a || b * c",
+]
+
+
+@pytest.mark.parametrize("expression", SQLITE_GROUPING)
+def test_sqlite_output_keeps_the_grouping_sqlite_reads(expression: str) -> None:
+    db = sqlite3.connect(":memory:")
+    db.create_function("regexp", 2, lambda p, s: int(str(p) in str(s)))
+    db.create_function("match", 2, lambda p, s: int(str(p)[:1] == str(s)[:1]))
+    db.execute("CREATE TABLE t(a, b, c, d)")
+    rows = [(5, 3, 0, 1), (1, 1, 1, 2), (7, -7, 2, 8), (0, 2, 3, 1), (None, 1, 0, 1)]
+    db.executemany("INSERT INTO t VALUES (?, ?, ?, ?)", rows)
+    sql = f"SELECT {expression} FROM t"
+    [out] = ferrosql.transpile(sql, read="sqlite", write="sqlite")
+
+    assert db.execute(out).fetchall() == db.execute(sql).fetchall()
+
+
+def test_sqlite_grouping_is_kept_for_other_dialects() -> None:
+    [out] = ferrosql.transpile("SELECT 5 < 3 LIKE 0", read="sqlite", write="postgres")
+
+    assert out == "SELECT (5 < 3) LIKE 0"

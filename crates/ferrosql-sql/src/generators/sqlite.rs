@@ -177,7 +177,9 @@ fn precedence(kind: Kind) -> u8 {
         | Kind::ILike
         | Kind::Glob
         | Kind::Between
-        | Kind::RegexpLike => 3,
+        | Kind::RegexpLike
+        | Kind::Match
+        | Kind::Escape => 3,
         Kind::LT | Kind::LTE | Kind::GT | Kind::GTE => 4,
         Kind::BitwiseAnd | Kind::BitwiseOr | Kind::BitwiseLeftShift | Kind::BitwiseRightShift => 5,
         Kind::Add | Kind::Sub => 6,
@@ -211,13 +213,17 @@ pub(crate) fn parenthesize(ast: &mut crate::ast::Ast, root: NodeId) {
         let left = ast.child(node, "this");
         for operand in operands {
             let inner = precedence(ast[operand].kind);
-            // An equal one on the right regroups, except in a chain of `||`. Not among comparisons:
-            // `a = b LIKE c` is read from SQLite text as PostgreSQL groups it, which is written back
+            // An equal one on the right regroups, except in a chain of `||`.
             // A tree which nests `a * (b * c)` without parentheses is written flat, as by sqlglot
             let chain = ast[operand].kind == kind && matches!(kind, Kind::Add | Kind::Mul);
             let right =
                 !chain && !matches!(kind, Kind::Concat | Kind::ConcatWs) && left != Some(operand);
-            if inner < own || (inner == own && right && !matches!(own, 3 | 8)) {
+            // Arithmetic on a bare `NOT` only comes from SQLite text like `NOT a IN (1) & b`,
+            // where the `NOT` covers it all: it stays as written
+            if ast[operand].kind == Kind::Not && left == Some(operand) && own > 4 {
+                continue;
+            }
+            if inner < own || (inner == own && right && own != 8) {
                 // `paren` would move the operand before it can be replaced
                 let wrapped = ast.push(Kind::Paren);
                 ast.replace(operand, wrapped);

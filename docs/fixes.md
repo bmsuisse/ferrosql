@@ -169,8 +169,11 @@ them unless said otherwise. No `FIXES` entry:
   name, and knows the columns only the right operand has. It still raises, as sqlglot's tests pin, for a column of
   the left operand which a narrower right one lacks.
 - [#9717](https://github.com/tobymao/sqlglot/issues/9717): SQLite binds `||` tighter than arithmetic, so its output
-  parenthesizes the operands it would take apart. Not among comparisons: SQLite's `a = b LIKE c` is read as
-  PostgreSQL groups it and is written back as is.
+  parenthesizes the operands it would take apart.
+- SQLite binds `<` and `>` tighter than `=`, `IS`, `IN`, `LIKE`, `GLOB`, `MATCH`, `REGEXP` and `BETWEEN`, which
+  group left to right ([lang_expr](https://www.sqlite.org/lang_expr.html)). sqlglot reads the predicates tighter:
+  `5 < 3 LIKE 0` became `5 < (3 LIKE 0)`. SQLite text is grouped as SQLite groups it, with parentheses, so other
+  dialects and SQLite itself read the same. Comparisons right after `ESCAPE` belong to the escape character.
 
 A literal index between 0-based and 1-based dialects (`x[1]` of DuckDB, Postgres or Presto to Spark or Databricks,
 and `x[0]` of Spark or Databricks back), where sqlglot shifts only what it sees to be a list:
