@@ -202,9 +202,9 @@ nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and a compati
 
 - `GET /api/health` returns `{ status, version, files, tables, columns, unresolved, errors }`.
 - `GET /api/summary` and `GET /api/impact` include `coverage`: `{ parse_errors, write_gaps,
-  hook_files, complete }`, where `complete` is `true` only when `parse_errors == 0`,
-  `write_gaps == 0`, `hook_files == 0`, and (on `impact`) the queried item has no `unresolved` or
-  `used_by_unknown` entries.
+  hook_files, ambiguous_names, complete }`, where `complete` is `true` only when `parse_errors == 0`,
+  `write_gaps == 0`, `hook_files == 0`, `ambiguous_names == 0`, and (on `impact`) the queried item
+  has no `unresolved` or `used_by_unknown` entries.
 - Query bounds: `/api/neighborhood` clamps `up` and `down` to `0..=16`; `/api/impact` clamps `depth`
   to `1..=32`.
 - Size limits: POST JSON bodies are limited to 256 KiB of SQL (+ 16 KiB framing) and `/api/sql`
@@ -228,6 +228,10 @@ table the same file creates, if another file writes to the table, or if a file w
   back to the lowercased file stem without `.sql` — or `b.c_name` when the file is nested exactly
   three directories deep (`a/b/c/name.sql`). Colliding base names are disambiguated as
   `<base> (<rel_path without .sql>)` (with `#2`, `#3`, ... if still needed).
+- **Two directories deep:** `a/b/name.sql` without a `CREATE` is the table `a.b_name` if a file reads
+  or writes that name, no file already has it, and nothing else can be meant. If two files give the
+  same name, or the file is also read as `name`, nothing is linked: `summary` lists it under
+  `ambiguous_names` and `coverage.complete` is `false`.
 - **Function files:** a file which only creates functions is no table. The tables their bodies read
   are its upstream. A file which calls such a function (matched by name) is its consumer: its columns
   are `unresolved`, and it is in `used_by_unknown` of the tables the function reads. If a body is a string which may read tables (Python, or SQL in quotes), calls a

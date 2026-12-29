@@ -215,8 +215,8 @@ pub(crate) fn table_unknown(graph: &LineageGraph, table: &str) -> Vec<UsedByUnkn
     unknown
 }
 
-/// The consumers whose reads of `table` cannot be followed by column: the callers of a function
-/// which reads it.
+/// The consumers whose reads of `table` cannot be followed by column: those not linked because a
+/// name may mean several things, and the callers of a function which reads it.
 pub(crate) fn unlinked_unknown(graph: &LineageGraph, table: &str) -> Vec<UsedByUnknown> {
     let mut unknown = Vec::new();
     let mut push = |id: &str, reason: String| {
@@ -244,6 +244,18 @@ pub(crate) fn unlinked_unknown(graph: &LineageGraph, table: &str) -> Vec<UsedByU
                 if graph.is_function_file(caller) {
                     functions.push(caller);
                 }
+            }
+        }
+    }
+    for (name, files) in graph.ambiguous() {
+        if analyze::names_table(table, name) {
+            for id in files {
+                push(id, format!("may be the file of {name}"));
+            }
+        } else if files.iter().any(|id| id == table) {
+            let other = graph.mentioned_as_other(name).into_iter().map(|(f, _)| f);
+            for reader in graph.mentioned_by(name).chain(other) {
+                push(reader, format!("reads {name}, which may be this table"));
             }
         }
     }

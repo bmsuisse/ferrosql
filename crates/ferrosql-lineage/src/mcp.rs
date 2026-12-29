@@ -746,7 +746,7 @@ impl LineageMcp {
     }
 
     #[tool(
-        description = "High-level codebase summary: counts by layer, total tables/edges/columns/unresolved/errors, root sources, leaf tables, top upstream/downstream hubs, tables with parse errors, and static-analysis `coverage` (`parse_errors`, `write_gaps`, `hook_files`, `complete`).",
+        description = "High-level codebase summary: counts by layer, total tables/edges/columns/unresolved/errors, root sources, leaf tables, top upstream/downstream hubs, tables with parse errors, names which may mean several tables (`ambiguous_names`), and static-analysis `coverage` (`parse_errors`, `write_gaps`, `hook_files`, `ambiguous_names`, `complete`).",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -759,7 +759,7 @@ impl LineageMcp {
     }
 
     #[tool(
-        description = "Transitive downstream blast radius for a table (and optionally a column): returns affected tables by hop depth, affected downstream columns, non-output `used_by` / `used_by_unknown` references, and static-analysis `coverage` (`parse_errors`, `write_gaps`, `hook_files`, `complete`). Scope & Coverage: static analysis of the folder's SQL files only; check `unresolved`, `used_by_unknown`, `coverage`, and external non-SQL consumers before dropping or renaming columns.",
+        description = "Transitive downstream blast radius for a table (and optionally a column): returns affected tables by hop depth, affected downstream columns, non-output `used_by` / `used_by_unknown` references, and static-analysis `coverage` (`parse_errors`, `write_gaps`, `hook_files`, `ambiguous_names`, `complete`). Scope & Coverage: static analysis of the folder's SQL files only; check `unresolved`, `used_by_unknown`, `coverage`, and external non-SQL consumers before dropping or renaming columns.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,

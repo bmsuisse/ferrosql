@@ -107,6 +107,13 @@ pub struct ErrorTable {
 }
 
 #[derive(Clone, Serialize)]
+pub struct AmbiguousName {
+    pub name: String,
+    /// The tables of the files it may mean.
+    pub tables: Vec<String>,
+}
+
+#[derive(Clone, Serialize)]
 pub struct CodebaseSummary {
     pub tables: usize,
     pub edges: usize,
@@ -119,6 +126,8 @@ pub struct CodebaseSummary {
     pub top_upstream: Vec<HubTable>,
     pub top_downstream: Vec<HubTable>,
     pub error_tables: Vec<ErrorTable>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub ambiguous_names: Vec<AmbiguousName>,
     pub coverage: Coverage,
 }
 
@@ -527,6 +536,15 @@ pub(crate) fn codebase_summary(graph: &LineageGraph) -> CodebaseSummary {
         top_upstream,
         top_downstream,
         error_tables,
+        ambiguous_names: graph
+            .ambiguous()
+            .iter()
+            .take(MAX_ERROR_TABLES)
+            .map(|(name, tables)| AmbiguousName {
+                name: name.clone(),
+                tables: tables.clone(),
+            })
+            .collect(),
         coverage: graph.coverage(),
     }
 }

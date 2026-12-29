@@ -79,6 +79,8 @@ pub struct Coverage {
     pub parse_errors: usize,
     pub write_gaps: usize,
     pub hook_files: usize,
+    /// Referenced names which may be the table of a file, so the two are not linked.
+    pub ambiguous_names: usize,
     pub complete: bool,
 }
 
@@ -96,6 +98,8 @@ pub struct LineageGraph {
     hook_file_count: usize,
     hooks_by_last: HashMap<String, Vec<usize>>,
     error_tables: Vec<(String, Option<String>)>,
+    /// A referenced name, and the ids of the files whose table it may be.
+    ambiguous: Vec<(String, Vec<String>)>,
     /// The files which only create functions: they define no table.
     functions: HashSet<String>,
     pub(crate) usage: Mutex<HashMap<String, Arc<FileUsage>>>,
@@ -208,11 +212,13 @@ impl LineageGraph {
         let parse_errors = self.error_tables.len();
         let write_gaps = self.write_gaps.len();
         let hook_files = self.hook_file_count;
+        let ambiguous_names = self.ambiguous.len();
         Coverage {
             parse_errors,
             write_gaps,
             hook_files,
-            complete: parse_errors == 0 && write_gaps == 0 && hook_files == 0,
+            ambiguous_names,
+            complete: parse_errors + write_gaps + hook_files + ambiguous_names == 0,
         }
     }
 
@@ -310,6 +316,10 @@ impl LineageGraph {
 
     pub(crate) fn error_tables(&self) -> &[(String, Option<String>)] {
         &self.error_tables
+    }
+
+    pub(crate) fn ambiguous(&self) -> &[(String, Vec<String>)] {
+        &self.ambiguous
     }
 
     pub(crate) fn is_function_file(&self, id: &str) -> bool {
@@ -493,12 +503,13 @@ pub fn analyze_with_dialect(
 
     let hook_parsed = parse_all(&hooks, &dialect);
 
-    let base_names: Vec<String> = files
+    let mut base_names: Vec<String> = files
         .iter()
         .zip(&parsed)
         .map(|(file, p)| p.base_name.clone().unwrap_or_else(|| file.id.clone()))
         .collect();
     let referenced = referenced_names(parsed.iter().chain(&hook_parsed), &base_names);
+    let ambiguous = match_by_path(&files, &parsed, &mut base_names, &referenced);
     // a table which is read by the name of a function file is not that file
     let taken: Vec<bool> = parsed
         .iter()
@@ -899,6 +910,24 @@ pub fn analyze_with_dialect(
             }
         }
     }
+    let ambiguous: Vec<(String, Vec<String>)> = ambiguous
+        .into_iter()
+        .map(|(name, found)| (name, found.iter().map(|&i| files[i].id.clone()).collect()))
+        .collect();
+    for (name, ids) in &ambiguous {
+        let paths: Vec<&str> = ids
+            .iter()
+            .filter_map(|id| file_map.get(id).map(|(rel, _)| rel.as_str()))
+            .collect();
+        let gap = format!("{name} may be the table of {}", paths.join(" or "));
+        for table in tables.values_mut() {
+            if table.file.is_none() && names_table(&table.id, name) {
+                for column in &mut table.columns {
+                    column.unresolved.push(gap.clone());
+                }
+            }
+        }
+    }
     carry_unresolved(&mut tables);
 
     for (id, overrides) in meta::load(root) {
@@ -964,6 +993,7 @@ pub fn analyze_with_dialect(
             hook_file_count,
             hooks_by_last,
             error_tables,
+            ambiguous,
             functions,
             usage: Mutex::default(),
             trace_cache: Mutex::default(),
@@ -978,6 +1008,12 @@ pub fn analyze_with_dialect(
 
 fn is_function_file(file: &ParsedFile) -> bool {
     matches!(file.body, Ok(Body::Functions(..)))
+}
+
+/// Whether the table `id` is `name`, with or without a catalog.
+pub(crate) fn names_table(id: &str, name: &str) -> bool {
+    id.strip_suffix(name)
+        .is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
 }
 
 /// The table names the files read or write; also without the catalog if no file has all of it.
@@ -1010,6 +1046,49 @@ fn referenced_names<'a>(
         .collect();
     names.extend(short);
     names
+}
+
+/// `a/b/name.sql` without a CREATE is the table `a.b_name` if that name is referenced, no file has
+/// it and nothing else can be meant. Returns the names which could mean several things.
+fn match_by_path(
+    files: &[SqlFile],
+    parsed: &[ParsedFile],
+    base_names: &mut [String],
+    referenced: &HashSet<String>,
+) -> Vec<(String, Vec<usize>)> {
+    let owned: HashSet<String> = base_names
+        .iter()
+        .zip(parsed)
+        .filter(|(_, p)| !is_function_file(p))
+        .map(|(name, _)| name.clone())
+        .collect();
+    let mut by_path: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    for (i, (file, p)) in files.iter().zip(parsed).enumerate() {
+        if p.base_name.is_some() || is_function_file(p) {
+            continue;
+        }
+        let mut parts = file.rel_path.split('/');
+        if let (Some(a), Some(b), Some(_), None) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        {
+            let name = format!("{a}.{b}_{}", file.id).to_lowercase();
+            by_path.entry(name).or_default().push(i);
+        }
+    }
+    let mut ambiguous = Vec::new();
+    for (name, found) in by_path {
+        if owned.contains(&name) || !referenced.contains(&name) {
+            continue;
+        }
+        // `cat.a.b_name` of another file may be meant as well
+        let elsewhere = owned.iter().any(|id| names_table(id, &name));
+        match found[..] {
+            // not if the file is also read by the name it has
+            [i] if !elsewhere && !referenced.contains(&base_names[i]) => base_names[i] = name,
+            _ => ambiguous.push((name, found)),
+        }
+    }
+    ambiguous
 }
 
 pub(crate) fn is_star(column: &str) -> bool {

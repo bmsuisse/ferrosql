@@ -872,6 +872,72 @@ fn a_recursive_cte_is_not_the_table_of_its_name() {
 }
 
 #[test]
+fn a_two_level_file_is_the_table_which_is_read_by_its_path_name() {
+    let (_dir, graph) = scan(
+        "by-path",
+        &[
+            ("gold/core/dim/item.sql", "select id from raw.items"),
+            ("export/shop/product.sql", "select id from core.dim_item"),
+            (
+                "export/shop/feed.sql",
+                "select id from main.export.shop_product",
+            ),
+            // nothing reads export.shop_feed, so the file keeps its name
+            ("export/shop/unread.sql", "select id from raw.items"),
+        ],
+    );
+    assert!(graph.sql_file("export.shop_product").is_some());
+    assert!(graph.sql_file("unread").is_some());
+    assert!(graph.sql_file("core.dim_item").is_some());
+    let impact = graph.impact("raw.items", Some("id"), 8).unwrap();
+    assert!(impact.coverage.complete);
+    assert!(
+        impact
+            .affected_columns
+            .iter()
+            .any(|c| c.table == "main.export.shop_product" || c.table == "feed")
+    );
+}
+
+#[test]
+fn a_name_which_may_mean_two_things_links_neither_and_says_so() {
+    for files in [
+        // two paths give a.b_c_d
+        vec![
+            ("a/b_c/d.sql", "select id from raw.x"),
+            ("a/b/c_d.sql", "select id from raw.x"),
+            ("r/reader.sql", "select id from a.b_c_d"),
+        ],
+        // another file has the name in a catalog
+        vec![
+            ("a/b_c/d.sql", "select id from raw.x"),
+            (
+                "r/owner.sql",
+                "create view cat.a.b_c_d as select id from raw.x",
+            ),
+            ("r/reader.sql", "select id from a.b_c_d"),
+        ],
+        // the file is also read by the name it has
+        vec![
+            ("a/b_c/d.sql", "select id from raw.x"),
+            ("r/other.sql", "select id from d"),
+            ("r/reader.sql", "select id from a.b_c_d"),
+        ],
+    ] {
+        let (_dir, graph) = scan("ambiguous", &files);
+        assert!(graph.sql_file("a.b_c_d").is_none());
+        assert_eq!(graph.coverage().ambiguous_names, 1);
+        assert!(!graph.coverage().complete);
+        assert_eq!(graph.codebase_summary().ambiguous_names[0].name, "a.b_c_d");
+        let reader = graph.trace("reader", "id").unwrap();
+        assert!(!reader.steps[0].unresolved.is_empty());
+        let impact = graph.impact("raw.x", None, 8).unwrap();
+        assert!(!impact.coverage.complete);
+        assert!(impact.used_by_unknown.iter().any(|u| u.table == "reader"));
+    }
+}
+
+#[test]
 fn a_file_which_only_creates_a_function_is_no_error() {
     let (_dir, graph) = scan(
         "functions",
