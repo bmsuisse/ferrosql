@@ -311,28 +311,45 @@ reads differently. No `FIXES` entry.
 
 - A date truncated to a day or finer is the date: Spark's `TRUNC(d, 'DAY')` is NULL. `ISOWEEK` is `WEEK`; decades and
   coarser are reported as unsupported. <https://docs.databricks.com/aws/en/sql/language-manual/functions/trunc>
-- A DuckDB negative list index counts from the end: `l[-1]` is `TRY_ELEMENT_AT(l, -1)` (`ELEMENT_AT` for Spark 2).
-  Shifting it like a positive one gave `-2`. <https://docs.databricks.com/aws/en/sql/language-manual/functions/try_element_at>
-- Fields of a date. Spark and Databricks `date_part('dow', d)` count from 1 on Sunday, `dow_iso` is `ISODOW`, and
-  `second` has a fraction, which DuckDB reads from `microsecond`. DuckDB's `second` is whole: `CAST(.. AS INT)`.
-  <https://docs.databricks.com/aws/en/sql/language-manual/functions/date_part>
+- The other way round, `trunc` and `date_trunc` with a unit Spark does not know (`trunc(d, 'dd')`, `'Q'` for either)
+  are `CAST(NULL AS ..)` in DuckDB and PostgreSQL; `MM` and `yy` are spelled out. Plural units (`days`), which Spark
+  does not know either, are written in the singular. <https://docs.databricks.com/aws/en/sql/language-manual/functions/date_trunc>
+- A DuckDB negative list index counts from the end: `[10, 20][-1]` is `TRY_ELEMENT_AT(ARRAY(10, 20), -1)`
+  (`ELEMENT_AT` for Spark 2). Only for a literal index on what is known to be a list: `l[-1]` of a column of unknown
+  type stays, and fails in Spark. <https://docs.databricks.com/aws/en/sql/language-manual/functions/try_element_at>
+- Fields of a date. Spark and Databricks `date_part('dow', d)` count from 1 on Sunday, and `dow_iso` is `ISODOW`.
+  Their `second` has a fraction, DuckDB's is whole. DuckDB's becomes `CAST(.. AS INT)`, unless an integer cast
+  around it truncates anyway. Spark's is read from `microsecond` only where it reaches the result, a comparison
+  or an integer cast; under `DIV`, another function, a subquery or a CTE it is DuckDB's
+- `EXTRACT(EPOCH FROM ts)` and `date_part('epoch', ts)`, which Spark lacks, become
+  `UNIX_MICROS(ts + INTERVAL '0' SECOND) / 1000000` where the value is used as it is. A TIME plus seconds is
+  still a TIME, which `UNIX_MICROS` rejects.
+- A fraction cast to an integer: Spark and Databricks truncate, DuckDB and PostgreSQL round (a DECIMAL half
+  away from zero, a DOUBLE half to even). `CAST`, `TRY_CAST`, `INT(x)` and `x::BIGINT` of a visibly fractional
+  value become `CAST(TRUNC(x) AS INT)`, and DuckDB's become `ROUND` or `RINT`. Spark's `rint` is
+  `ROUND_EVEN(x, 0)`. Limits: a column or function of unknown type is left as it is, without a warning, and
+  so is a string such as `'12.75'`, which Spark rejects and DuckDB rounds. DuckDB's decimal combined with an
+  unknown `x`, as in `x * 2.5`, is rounded as a DECIMAL: a DOUBLE `x` differs at an exact half.
+  <https://docs.databricks.com/aws/en/sql/language-manual/functions/cast>
+  <https://duckdb.org/docs/current/sql/data_types/typecasting>
 - The index of a lambda, `(x, i) -> ..` in `filter` and `transform`, starts at 0 in Spark and Databricks and at 1 in
-  DuckDB: `i` is read as `(i - 1)` or `(i + 1)`. In a subscript that is not shifted either (`a[i]`), it stays.
-  <https://docs.databricks.com/aws/en/sql/language-manual/functions/transform>
+  DuckDB: `i` is read as `(i - 1)` or `(i + 1)`, and a subscript of the result is shifted. Where `i` is itself a
+  subscript which is not shifted (`a[i]`), it stays. <https://docs.databricks.com/aws/en/sql/language-manual/functions/transform>
 - DuckDB `left(s, -n)` and `right(s, -n)` drop `n` characters (Spark: empty), and `substring(s, 0, n)` takes `n - 1`,
   as position 0 is before the string. Literal arguments only. <https://duckdb.org/docs/current/sql/functions/text>
 - Smaller ones: `WITH ORDINALITY` towards BigQuery is reported (`WITH OFFSET` counts from 0); PostgreSQL `TO_CHAR`
   `Day` and `Dy` become `%A` and `%a` towards DuckDB (blank padding and upper case are reported); Databricks
-  `last(x, true)` becomes `LAST(x) FILTER(WHERE NOT x IS NULL)`, its units `MM` and `yy` are spelled out for DuckDB;
-  `EXTRACT(EPOCH FROM ts)` is written like `epoch(ts)` for Databricks, which has no such field.
+  `last(x, true)` becomes `LAST(x) FILTER(WHERE NOT x IS NULL)`.
 - Databricks generators read in `FROM` or `LATERAL` name their columns for DuckDB: `explode(a) AS t` is
-  `UNNEST(a) AS t(col)` (a map: `key`, `value`); `explode_outer`, `inline` and `inline_outer` are unnested too.
+  `UNNEST(a) AS t(col)` (a map: `key`, `value`); `explode_outer`, `inline`, and `inline_outer` in `FROM` or `LATERAL`
+  are unnested too; `LATERAL VIEW inline_outer(..)` is not.
   <https://docs.databricks.com/aws/en/sql/language-manual/functions/explode>
+- Backslash escapes a `LIKE` pattern by default in Spark, Databricks and PostgreSQL, not in DuckDB: a pattern with a
+  literal or raw backslash gets `ESCAPE '\'` towards DuckDB, and DuckDB's own literals which are pattern text (also
+  through `||`, `concat`, `CASE` and `coalesce`) have their backslashes doubled. What a column or another function
+  gives is not handled. <https://docs.databricks.com/aws/en/sql/language-manual/functions/like>
+- Spark and Databricks bind `<<`/`>>` above `&` above `^` above `|`; DuckDB and PostgreSQL read `&`, `|`, `<<` and `>>`
+  from left to right. The source's grouping is parenthesized for another dialect.
+  <https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-functions-builtin#operator-precedence>
 
 sqlglot's tests pin the `TRUNC(x, 'DAY')` and the copied lambda index, so `tests/conformance/deviations.json` lists both.
-- Backslash escapes a `LIKE` pattern by default in Spark, Databricks and PostgreSQL, not in DuckDB: a literal pattern
-  with a backslash gets `ESCAPE '\'` towards DuckDB, and DuckDB's own has its backslashes doubled. A column or an
-  expression as the pattern is not handled. <https://docs.databricks.com/aws/en/sql/language-manual/functions/like>
-- Spark and Databricks bind `<<`/`>>` above `&` above `^` above `|`; DuckDB and PostgreSQL read `&`, `|`, `<<` and `>>`
-  from left to right. Parentheses keep the source's grouping, also when the dialect stays.
-  <https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-functions-builtin#operator-precedence>

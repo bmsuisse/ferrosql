@@ -1,7 +1,7 @@
 use super::{Expressions, Generator, Sql, csv, is_space, prefixed, push_prefixed};
 use std::borrow::Cow;
 
-use crate::ast::{Ast, DType, FROM_SPARK, Kind, LIKE_ESCAPE, NodeId, Value, str_repr};
+use crate::ast::{Ast, DType, FROM_DUCKDB, FROM_SPARK, Kind, LIKE_ESCAPE, NodeId, Value, str_repr};
 use crate::dialects::helpers::{generator_format_time, unit_to_str};
 use crate::dialects::{Dialect, GeneratorClass};
 use crate::errors::SqlglotError;
@@ -962,6 +962,11 @@ impl Generator {
         ];
         if self.ast.is_type(this, &[DType::ARRAY]) || containers.contains(&self.ast[this].kind) {
             return true;
+        }
+        // their index lambdas are rebased, which a subscript left as written would not cancel
+        if self.ast.is_any(this, &[Kind::Transform, Kind::ArrayFilter]) {
+            let meta = &self.ast[this].meta;
+            return meta.get(FROM_SPARK).truthy() || meta.get(FROM_DUCKDB).truthy();
         }
         if !self.ast.is_type(this, &[DType::VARIANT, DType::STRUCT]) {
             return false;

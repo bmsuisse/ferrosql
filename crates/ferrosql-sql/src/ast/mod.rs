@@ -104,8 +104,12 @@ pub const VALUE_WORDS: &[&str] = &[
     "user",
 ];
 
-/// The meta key of a bitwise operation written as a function call.
+/// The meta key of a bitwise operation written as a function call, or of parentheses which the
+/// parser added for Spark's precedence.
 pub const GROUPED: &str = "grouped";
+
+/// The meta key of a truncation whose unit Spark wrote as a string: whether Spark knows it.
+pub const KNOWN_UNIT: &str = "known_unit";
 
 /// The meta key of a `LIKE` whose pattern has a backslash: `true` where it escapes by default.
 pub const LIKE_ESCAPE: &str = "like_escape";

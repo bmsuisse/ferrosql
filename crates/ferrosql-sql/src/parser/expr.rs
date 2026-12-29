@@ -2,7 +2,7 @@
 
 use super::statement::SelectArgs;
 use super::{ExprChain, Parser, Res, token_get, upper_text, with_upper};
-use crate::ast::{DType, Kind, NodeId, Value};
+use crate::ast::{DType, GROUPED, Kind, NodeId, Value};
 use crate::dialects::{Entry, IsPredicatePrecedence};
 use crate::expressions::{Name, PyScalar};
 use crate::not_ported;
@@ -1100,10 +1100,12 @@ impl Parser {
             this = self.binary(next, this, expression, Vec::new())?;
             grouped = true;
         }
-        match grouped {
-            true => node!(self, Kind::Paren, this).map(Some),
-            false => Ok(this),
+        if !grouped {
+            return Ok(this);
         }
+        let paren = node!(self, Kind::Paren, this)?;
+        self.ast[paren].meta.insert(GROUPED.into(), true);
+        Ok(Some(paren))
     }
 
     // py: parser.py::Parser._parse_bitwise

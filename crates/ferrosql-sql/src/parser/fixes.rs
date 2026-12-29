@@ -5,6 +5,7 @@ use crate::ast::{
     VALUE_WORD, VALUE_WORDS,
 };
 use crate::dialects::ParserClass;
+use crate::generator::INTEGER_TYPES;
 
 use super::Parser;
 
@@ -278,12 +279,27 @@ impl Parser {
         };
         let pattern = self.ast.child(like, "expression");
         let backslash = pattern.is_some_and(|pattern| {
-            self.ast
-                .walk(pattern, false)
-                .any(|node| self.ast.is_string(node) && self.ast.name(node).contains('\\'))
+            self.ast.walk(pattern, false).any(|node| {
+                (self.ast.is_string(node)
+                    || self.ast.is_any(node, &[Kind::RawString, Kind::ByteString]))
+                    && self.ast.name(node).contains('\\')
+            })
         });
         if backslash {
             self.ast[like].meta.insert(LIKE_ESCAPE.into(), escapes);
+        }
+    }
+
+    /// Notes where an integer cast was written: the engines differ on a fraction.
+    pub(crate) fn note_cast(&mut self, cast: NodeId) {
+        let source = match self.dialect.data.name {
+            "spark" | "spark2" | "databricks" => FROM_SPARK,
+            "duckdb" => FROM_DUCKDB,
+            _ => return,
+        };
+        let to = self.ast.child(cast, "to");
+        if to.is_some_and(|to| self.ast.is_type(to, &INTEGER_TYPES)) {
+            self.ast[cast].meta.insert(source.into(), true);
         }
     }
 
@@ -354,10 +370,12 @@ impl Parser {
         ) {
             self.note_spark(call);
         }
-        // the fields of a date are named and counted differently
-        if self.ast.is(call, Kind::Extract)
+        // the fields of a date are named and counted differently; DuckDB has no `RINT`
+        if self.ast.is_any(call, &[Kind::Extract, Kind::Rint])
             || self.ast.is(call, Kind::Anonymous)
-                && self.ast.name(call).eq_ignore_ascii_case("DATE_PART")
+                && ["DATE_PART", "DATEPART"]
+                    .iter()
+                    .any(|name| self.ast.name(call).eq_ignore_ascii_case(name))
         {
             self.note_spark(call);
         }

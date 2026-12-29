@@ -819,7 +819,9 @@ impl Parser {
             ));
         }
         let id = self.ast.create(kind, args);
-        self.finish(id, Vec::new())
+        let cast = self.finish(id, Vec::new())?;
+        self.note_cast(cast);
+        Ok(cast)
     }
 
     // py: parser.py::Parser._parse_char_charset

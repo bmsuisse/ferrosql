@@ -1,7 +1,7 @@
 use super::arg;
 use super::hive::{of_date, of_first};
 use super::{FunctionFn, Key, ParseFn, ParserPort, Table};
-use crate::ast::{DType, Kind, NodeId, Value};
+use crate::ast::{DType, KNOWN_UNIT, Kind, NodeId, Value};
 use crate::expressions::{Name, TypeMapping};
 use crate::parser::statement::SelectArgs;
 use crate::parser::{Parser, ParserHooks, Res};
@@ -88,7 +88,9 @@ fn pivot_column_names(p: &mut Parser, aggregations: &[NodeId]) -> Res<Vec<String
 // py: parsers/spark2.py::build_as_cast
 pub(super) fn build_as_cast(p: &mut Parser, to: DType, args: &[NodeId]) -> NodeId {
     let to = make!(p.ast, Kind::DataType, this = to, nested = false);
-    make!(p.ast, Kind::Cast, this = arg(args, 0), to)
+    let cast = make!(p.ast, Kind::Cast, this = arg(args, 0), to);
+    p.note_cast(cast);
+    cast
 }
 
 fn zoned(p: &mut Parser, kind: Kind, args: &[NodeId]) -> Res<NodeId> {
@@ -119,6 +121,38 @@ fn build_trim(p: &mut Parser, args: &[NodeId], is_left: bool) -> NodeId {
         expression = expression.copied(),
         position
     )
+}
+
+const TRUNC_UNITS: [&str; 8] = [
+    "YEAR", "YYYY", "YY", "QUARTER", "MONTH", "MM", "MON", "WEEK",
+];
+const DATE_TRUNC_UNITS: [&str; 15] = [
+    "YEAR",
+    "YYYY",
+    "YY",
+    "QUARTER",
+    "MONTH",
+    "MM",
+    "MON",
+    "WEEK",
+    "DAY",
+    "DD",
+    "HOUR",
+    "MINUTE",
+    "SECOND",
+    "MILLISECOND",
+    "MICROSECOND",
+];
+
+/// Notes whether Spark knows the unit of a truncation: it is NULL for any other, and the
+/// constructor turns `Q` or `M` into units it does know (docs/fixes.md).
+fn note_unit(p: &mut Parser, trunc: NodeId, written: Option<NodeId>, known: &[&str]) {
+    let written = written.filter(|&unit| p.ast.is_string(unit));
+    if let Some(unit) = written {
+        let name = p.ast.name(unit);
+        let known = known.iter().any(|unit| unit.eq_ignore_ascii_case(name));
+        p.ast[trunc].meta.insert(KNOWN_UNIT.into(), known);
+    }
 }
 
 /// A string or a bare date part.
@@ -168,6 +202,8 @@ fn function(name: &str) -> Option<FunctionFn> {
                 None => Some(p.ast.var(Name::Str(""))?),
             };
             let node = make!(p.ast, Kind::TimestampTrunc, this = arg(&args, 1), unit);
+            let written = args.first().copied();
+            note_unit(p, node, written, &DATE_TRUNC_UNITS);
             // set afterwards: the constructor reads a plain column as the unit's name
             if let Some(column) = column {
                 p.ast.set(node, "unit", column);
@@ -204,7 +240,15 @@ fn function(name: &str) -> Option<FunctionFn> {
             )),
         },
         "TO_UTC_TIMESTAMP" => |p, args| zoned(p, Kind::FromTimeZone, &args),
-        "TRUNC" => positional!(DateTrunc, ["unit": 1, "this": 0], []),
+        "TRUNC" => |p, args| {
+            let written = args.get(1).copied();
+            let node = p.ast.create(
+                Kind::DateTrunc,
+                [("unit", arg(&args, 1)), ("this", arg(&args, 0))],
+            );
+            note_unit(p, node, written, &TRUNC_UNITS);
+            Ok(node)
+        },
         "WEEKOFYEAR" => |p, args| Ok(of_date(p, Kind::WeekOfYear, &args)),
         _ => return None,
     })

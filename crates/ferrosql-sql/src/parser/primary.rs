@@ -586,6 +586,7 @@ impl Parser {
                     match self.parse_types(false, false, true, false)? {
                         Some(to) => {
                             let cast = node!(self, Kind::Cast, this, to)?;
+                            self.note_cast(cast);
                             this = Some(cast);
                         }
                         None => self.raise_error("Expected type after '::'")?,
@@ -1142,7 +1143,7 @@ impl Parser {
                 // DuckDB counts a negative index from the end
                 if self.dialect.data.name == "duckdb"
                     && let &[Value::Node(index)] = self.ast.expressions(bracket)
-                    && self.ast.is(index, Kind::Neg)
+                    && self.ast.is_any(index, &[Kind::Neg, Kind::Paren])
                 {
                     self.ast[bracket].meta.insert(FROM_DUCKDB.into(), true);
                 }

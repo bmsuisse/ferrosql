@@ -1312,6 +1312,14 @@ impl Parser<'_> {
                     self.expect(T::Close)?;
                 }
                 self.expect(T::Close)?;
+                // an integer cast of anything but a column may truncate or round a fraction
+                let integer = matches!(
+                    TYPES[usize::from(ty)],
+                    "INT" | "INTEGER" | "BIGINT" | "SMALLINT" | "TINYINT"
+                );
+                if integer && self.nodes[value as usize].kind != N::Column {
+                    return None;
+                }
                 let found = self.push(N::Cast, 0, 0, value, args);
                 self.nodes[found as usize].at = ty;
                 found

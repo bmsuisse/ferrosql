@@ -1,10 +1,10 @@
 use crate::ast::{
-    DType, FROM_DUCKDB, FROM_SPARK, GROUP_SYNTAX, GROUPED, GroupSyntax, Kind, LIKE_ESCAPE, NodeId,
-    VALUE_WORD, VALUE_WORDS, Value, nodes,
+    DType, FROM_DUCKDB, FROM_SPARK, GROUP_SYNTAX, GROUPED, GroupSyntax, KNOWN_UNIT, Kind,
+    LIKE_ESCAPE, NodeId, VALUE_WORD, VALUE_WORDS, Value, nodes,
 };
 use crate::dialects::GeneratorClass;
 
-use super::{Generator, Sql};
+use super::{Generator, INTEGER_TYPES, Sql};
 use crate::dialects::PropertiesLocation;
 use crate::dialects::helpers::int_value;
 use crate::errors::SqlglotError;
@@ -175,7 +175,13 @@ impl Generator {
             }
             Kind::Group if postgres => return self.group_by_all_sql(id),
             Kind::Table => return self.generator_source_sql(id),
-            Kind::Lateral if !postgres => self.name_generator_columns(id)?,
+            Kind::Cast | Kind::TryCast if self.ast[id].meta.get(FROM_SPARK).truthy() => {
+                return self.integer_cast_sql(id, true);
+            }
+            Kind::Lateral if !postgres => {
+                self.lateral_inline_outer(id);
+                self.name_generator_columns(id)?;
+            }
             Kind::Create => self.fix_function(id)?,
             Kind::DefaultColumnConstraint
                 if self
@@ -326,6 +332,39 @@ impl Generator {
         };
         self.ast.set(alias, "columns", columns);
         Ok(())
+    }
+
+    /// `LATERAL inline_outer(x)`: the `inline` of a list which has a row of NULLs when empty.
+    fn lateral_inline_outer(&mut self, lateral: NodeId) {
+        let call = self.ast.child(lateral, "this");
+        let Some(call) = call.filter(|&call| self.is_inline_outer(call)) else {
+            return;
+        };
+        let value = self.ast.expressions(call).first().and_then(Value::as_node);
+        let Some(value) = value.filter(|_| !self.flag(lateral, "view")) else {
+            return;
+        };
+        let again = self.ast.copy(value);
+        let length = self.ast.create(
+            Kind::Anonymous,
+            [("this", "LEN".into()), ("expressions", vec![again].into())],
+        );
+        let zero = Convert::Node(self.ast.number("0"));
+        let filled = self.ast.binop(length, Kind::GT, &zero, false);
+        let value = self.ast.copy(value);
+        let branch = self
+            .ast
+            .create(Kind::If, [("this", filled.into()), ("true", value.into())]);
+        let null = self.ast.create(Kind::Null, []);
+        let row = self
+            .ast
+            .create(Kind::Array, [("expressions", vec![null].into())]);
+        let rows = self.ast.create(
+            Kind::Case,
+            [("ifs", vec![branch].into()), ("default", row.into())],
+        );
+        let inline = self.ast.create(Kind::Inline, [("this", rows.into())]);
+        self.ast.set(lateral, "this", inline);
     }
 
     /// A generator as a source: `FROM EXPLODE(m) AS t(k, v)`.
@@ -776,16 +815,48 @@ impl Generator {
             return Ok(None);
         }
         if target {
-            let literals: Vec<NodeId> = self
-                .ast
-                .walk(pattern, false)
-                .filter(|&node| self.ast.is_string(node))
-                .collect();
+            // the literals which are pattern text: not the arguments of a function, nor conditions
+            let (mut parts, mut literals) = (vec![pattern], Vec::new());
+            while let Some(part) = parts.pop() {
+                let keys: &[&str] = match self.ast[part].kind {
+                    Kind::Paren => &["this"],
+                    Kind::DPipe => &["this", "expression"],
+                    Kind::Concat => &["expressions"],
+                    Kind::Coalesce => &["this", "expressions"],
+                    Kind::Case => &["ifs", "default"],
+                    Kind::If => &["true", "false"],
+                    Kind::ByteString => {
+                        literals.push(part);
+                        &[]
+                    }
+                    _ => {
+                        if self.ast.is_string(part) {
+                            literals.push(part);
+                        }
+                        &[]
+                    }
+                };
+                for &key in keys {
+                    match self.ast.get(part, key) {
+                        &Value::Node(node) => parts.push(node),
+                        Value::List(nodes) => parts.extend(nodes.iter().filter_map(Value::as_node)),
+                        _ => {}
+                    }
+                }
+            }
             for literal in literals {
                 let doubled = self.ast.name(literal).replace('\\', "\\\\");
                 self.ast.set(literal, "this", doubled);
             }
             self.ast[id].meta.insert(LIKE_ESCAPE.into(), true);
+            return Ok(None);
+        }
+        // a lone backslash at the end fails with the clause, and is read as it is without
+        let lone = self.ast.is_string(pattern) && {
+            let written = self.ast.name(pattern);
+            (written.len() - written.trim_end_matches('\\').len()) % 2 == 1
+        };
+        if lone {
             return Ok(None);
         }
         // `LIKE ANY` is written as one `LIKE` for each pattern, which gets the clause
@@ -933,23 +1004,15 @@ impl Generator {
             }
             Kind::ArgMax => self.with_count(id, "MAX_BY"),
             Kind::ArgMin => self.with_count(id, "MIN_BY"),
-            Kind::Anonymous => self.renamed_function(id),
-            // Spark has no `EPOCH` field, so it is written like DuckDB's `epoch`
-            Kind::Extract
+            Kind::Extract | Kind::Anonymous
                 if !self.ast[id].meta.get(FROM_SPARK).truthy()
-                    && self.ast.child(id, "this").is_some_and(|field| {
-                        self.ast.is(field, Kind::Var)
-                            && self.ast.name(field).eq_ignore_ascii_case("EPOCH")
-                    }) =>
+                    && self
+                        .date_field(id)
+                        .is_some_and(|(field, _)| field == "epoch") =>
             {
-                let Some(value) = self.ast.child(id, "expression") else {
-                    return Ok(None);
-                };
-                let epoch = self.ast.create(Kind::TimeToUnix, [("this", value.into())]);
-                self.ast[epoch].meta.insert(FROM_DUCKDB.into(), true);
-                self.ast.replace(id, epoch);
-                self.sql(epoch).map(Some)
+                self.epoch_sql(id)
             }
+            Kind::Anonymous => self.renamed_function(id),
             Kind::Log => self.log10(id),
             Kind::Dayname => self.full_name(id, "EEEE"),
             Kind::Monthname => self.full_name(id, "MMMM"),
@@ -993,6 +1056,19 @@ impl Generator {
         }
     }
 
+    /// Parentheses the parser added around what Spark reads that way without them.
+    fn is_needless_paren(&self, paren: NodeId) -> bool {
+        let level = |node: NodeId| self.ast[node].kind.spark_bitwise_level();
+        let parent = self.ast[paren].parent;
+        self.ast[paren].meta.get(GROUPED).truthy()
+            && parent.is_some_and(|parent| {
+                self.ast.child(parent, "expression") == Some(paren)
+                    && self.ast.child(paren, "this").is_some_and(|inner| {
+                        level(parent).is_some_and(|outer| level(inner) > Some(outer))
+                    })
+            })
+    }
+
     /// What Spark and Databricks wrote and can read back, where sqlglot loses part of it.
     fn spark_sql(&mut self, id: NodeId) -> Result<Option<String>, super::SqlglotError> {
         // DuckDB's map literal: Spark writes none.
@@ -1006,11 +1082,26 @@ impl Generator {
         if self.ast[id].meta.get(FROM_DUCKDB).truthy() {
             self.duckdb_string_bounds(id)?;
         }
+        if self.ast.is(id, Kind::Paren) && self.is_needless_paren(id) {
+            return self.sql_key(id, "this").map(Some);
+        }
         // not for a shift, which Spark writes as a call
         if let Some(level @ ..3) = self.ast[id].kind.spark_bitwise_level() {
             self.group_looser_bitwise(id, level);
         }
         if !self.ast[id].meta.get(FROM_SPARK).truthy() {
+            match self.ast[id].kind {
+                Kind::DateTrunc | Kind::TimestampTrunc => self.singular_unit(id),
+                Kind::Cast | Kind::TryCast => {
+                    if let Some(sql) = self.seconds_back(id)? {
+                        return Ok(Some(sql));
+                    }
+                    if self.ast[id].meta.get(FROM_DUCKDB).truthy() {
+                        return self.integer_cast_sql(id, false);
+                    }
+                }
+                _ => {}
+            }
             return Ok(None);
         }
         match self.ast[id].kind {
@@ -1068,13 +1159,17 @@ impl Generator {
             Kind::DateTrunc | Kind::TimestampTrunc
                 if self.ast[id].meta.get(FROM_SPARK).truthy() =>
             {
-                self.spell_unit(id);
-                Ok(None)
+                self.spell_unit(id)
             }
             Kind::IgnoreNulls => self.last_value_of_all(id),
             Kind::TimeToStr if !marked(id) => {
                 self.day_names(id)?;
                 Ok(None)
+            }
+            Kind::Rint if self.ast[id].meta.get(FROM_SPARK).truthy() => {
+                let value = self.ast.get(id, "this").clone();
+                let zero = self.ast.number("0");
+                self.func("ROUND_EVEN", &[value, zero.into()]).map(Some)
             }
             Kind::Extract | Kind::Anonymous if self.ast[id].meta.get(FROM_SPARK).truthy() => {
                 self.spark_date_part(id)
@@ -1412,7 +1507,7 @@ impl Generator {
                     return Ok(());
                 };
                 if self.volatile(this)? {
-                    return self.unsupported("A negative length needs the value twice");
+                    return Ok(());
                 }
                 let this = self.ast.copy(this);
                 let length = self.ast.create(Kind::Length, [("this", this.into())]);
@@ -1520,18 +1615,103 @@ impl Generator {
         }
     }
 
-    /// Databricks' short unit names which DuckDB does not know.
-    fn spell_unit(&mut self, id: NodeId) {
+    /// Databricks' short unit names which DuckDB does not know, and NULL for a unit which
+    /// Databricks itself does not know.
+    fn spell_unit(&mut self, id: NodeId) -> Result<Option<String>, super::SqlglotError> {
+        let kind = match self.ast[id].kind {
+            Kind::DateTrunc => "DATE",
+            _ => "TIMESTAMP",
+        };
+        match *self.ast[id].meta.get(KNOWN_UNIT) {
+            Value::Bool(true) => {}
+            Value::Bool(false) => return Ok(Some(format!("CAST(NULL AS {kind})"))),
+            // no string: a column of that name is left as it was
+            _ => return Ok(None),
+        }
+        if let Some(unit) = self.ast.child(id, "unit") {
+            let full = match self.ast.name(unit).to_ascii_uppercase().as_str() {
+                "YY" | "YYYY" => Some("YEAR"),
+                "MM" | "MON" => Some("MONTH"),
+                "DD" => Some("DAY"),
+                _ => None,
+            };
+            if let Some(full) = full {
+                self.ast.set(unit, "this", full);
+            }
+        }
+        if kind != "DATE" {
+            return Ok(None);
+        }
+        // Spark's `TRUNC` gives a date, DuckDB's and PostgreSQL's `DATE_TRUNC` a timestamp
+        self.ast[id].meta.insert(KNOWN_UNIT.into(), Value::None);
+        let sql = self.sql(id);
+        self.ast[id]
+            .meta
+            .insert(KNOWN_UNIT.into(), Value::Bool(true));
+        Ok(Some(format!("CAST({} AS DATE)", sql?)))
+    }
+
+    /// Spark is NULL for `days` or `weeks`, which DuckDB and PostgreSQL read.
+    fn singular_unit(&mut self, id: NodeId) {
         let Some(unit) = self.ast.child(id, "unit") else {
             return;
         };
-        let full = match self.ast.name(unit).to_ascii_uppercase().as_str() {
-            "YY" | "YYYY" => "YEAR",
-            "MM" | "MON" => "MONTH",
-            "DD" => "DAY",
-            _ => return,
+        let written = self.ast.name(unit).to_ascii_uppercase();
+        let one = written.strip_suffix('S').filter(|one| {
+            [
+                "YEAR",
+                "QUARTER",
+                "MONTH",
+                "WEEK",
+                "DAY",
+                "HOUR",
+                "MINUTE",
+                "SECOND",
+                "MILLISECOND",
+                "MICROSECOND",
+            ]
+            .contains(one)
+        });
+        if let Some(one) = one {
+            let one = one.to_owned();
+            self.ast.set(unit, "this", one);
+        }
+    }
+
+    /// The exact seconds as Spark's are written for DuckDB, back to `EXTRACT(SECOND ..)`: Spark
+    /// knows no `MICROSECOND` field.
+    fn seconds_back(&mut self, cast: NodeId) -> Result<Option<String>, super::SqlglotError> {
+        let to = self.ast.child(cast, "to");
+        let division = self.ast.child(cast, "this");
+        let (Some(to), Some(division)) = (to, division) else {
+            return Ok(None);
         };
-        self.ast.set(unit, "this", full);
+        let sizes: Vec<&str> = self
+            .ast
+            .expressions(to)
+            .iter()
+            .filter_map(Value::as_node)
+            .map(|size| self.ast.name(size))
+            .collect();
+        if !self.ast.is_type(to, &[DType::DECIMAL])
+            || sizes != ["8", "6"]
+            || !self.ast.is(division, Kind::Div)
+            || self
+                .ast
+                .child(division, "expression")
+                .is_none_or(|by| self.ast.name(by) != "1000000")
+        {
+            return Ok(None);
+        }
+        let micros = self.ast.child(division, "this");
+        let micros = micros.filter(|&call| self.ast[call].meta.get(FROM_DUCKDB).truthy());
+        let Some((field, value)) = micros.and_then(|call| self.date_field(call)) else {
+            return Ok(None);
+        };
+        if field != "microsecond" {
+            return Ok(None);
+        }
+        Ok(Some(format!("EXTRACT(SECOND FROM {})", self.sql(value)?)))
     }
 
     /// Spark's `last(x, true)` outside a window: DuckDB's `last` takes no `IGNORE NULLS`.
@@ -1594,11 +1774,360 @@ impl Generator {
         Ok(Some(match field.as_str() {
             "dow" | "dayofweek" => format!("(DAYOFWEEK({}) + 1)", self.sql(date)?),
             "dow_iso" | "dayofweek_iso" | "dayofweekiso" => format!("ISODOW({})", self.sql(date)?),
-            field if SECONDS.contains(&field) => {
+            field if SECONDS.contains(&field) && self.exact_fraction(id, true) => {
                 let date = self.sql(date)?;
                 format!("CAST(DATE_PART('MICROSECOND', {date}) / 1000000 AS DECIMAL(8, 6))")
             }
             _ => return Ok(None),
+        }))
+    }
+
+    /// The lower case field and the operand of `EXTRACT` or `date_part`.
+    fn date_field(&self, id: NodeId) -> Option<(String, NodeId)> {
+        let (field, value) = match (self.ast[id].kind, self.ast.expressions(id)) {
+            (Kind::Extract, _) => (
+                self.ast.child(id, "this")?,
+                self.ast.child(id, "expression")?,
+            ),
+            (Kind::Anonymous, &[Value::Node(field), Value::Node(value)])
+                if is_date_part(self.ast.text(id, "this")) =>
+            {
+                (field, value)
+            }
+            _ => return None,
+        };
+        // not a column or a path which happens to have the name of a field
+        (self.ast.is(field, Kind::Var) || self.ast.is_string(field))
+            .then(|| (self.ast.name(field).to_ascii_lowercase(), value))
+    }
+
+    /// Whether the fraction of `id` reaches the result or a comparison as it is. DuckDB rounds a
+    /// fraction cast to an integer where Spark truncates it, so whatever may flow into such a
+    /// cast keeps the whole seconds, or the loud text, of before. Spark writes a large DOUBLE in
+    /// scientific notation, so `text` is only for a DECIMAL.
+    fn reaches_as_is(&self, id: NodeId, text: bool) -> bool {
+        let mut node = id;
+        while let Some(above) = self.ast[node].parent {
+            match self.ast[above].kind {
+                // compared or counted, not passed on
+                Kind::EQ
+                | Kind::NEQ
+                | Kind::GT
+                | Kind::GTE
+                | Kind::LT
+                | Kind::LTE
+                | Kind::NullSafeEQ
+                | Kind::NullSafeNEQ
+                | Kind::Between
+                | Kind::In
+                | Kind::Is
+                | Kind::Count => return true,
+                Kind::Case if self.ast.child(above, "this") == Some(node) => return true,
+                Kind::Paren
+                | Kind::Alias
+                | Kind::Add
+                | Kind::Sub
+                | Kind::Mul
+                | Kind::Div
+                | Kind::Mod
+                | Kind::Neg
+                | Kind::Abs
+                | Kind::Round
+                | Kind::Floor
+                | Kind::Ceil
+                | Kind::Trunc
+                | Kind::Sqrt
+                | Kind::Exp
+                | Kind::Ln
+                | Kind::Log
+                | Kind::Pow
+                | Kind::Nullif
+                | Kind::Coalesce
+                | Kind::Greatest
+                | Kind::Least
+                | Kind::Sum
+                | Kind::Max
+                | Kind::Min
+                | Kind::Avg
+                | Kind::Distinct
+                | Kind::Case
+                | Kind::If
+                | Kind::Window
+                | Kind::Filter
+                | Kind::Ordered
+                | Kind::Order
+                | Kind::Group => {}
+                Kind::Concat | Kind::DPipe if text => {}
+                Kind::Cast | Kind::TryCast if self.is_integer_cast(above) => {
+                    // the cast truncates or rounds as its source did (`integer_cast_sql`); of
+                    // Spark's seconds alone, DuckDB's whole `second` is exactly that
+                    let meta = &self.ast[above].meta;
+                    let direct = self.unparen(self.ast.child(above, "this")) == Some(id);
+                    return meta.get(FROM_DUCKDB).truthy()
+                        || meta.get(FROM_SPARK).truthy() && !direct;
+                }
+                Kind::Cast | Kind::TryCast => {
+                    let to = self.ast.child(above, "to");
+                    let fraction = [DType::DECIMAL, DType::DOUBLE, DType::FLOAT];
+                    let written = [DType::TEXT, DType::VARCHAR, DType::CHAR];
+                    let keeps = to.is_some_and(|to| {
+                        self.ast.is_type(to, &fraction) || text && self.ast.is_type(to, &written)
+                    });
+                    if !keeps {
+                        return false;
+                    }
+                }
+                // up to the result, also as a scalar subquery; what a CTE or a source of rows
+                // gives may be cast anywhere
+                Kind::Select | Kind::Union | Kind::Intersect | Kind::Except | Kind::Subquery => {}
+                _ => return false,
+            }
+            node = above;
+        }
+        true
+    }
+
+    /// `reaches_as_is`, and the same for every like field of a SELECT which groups by one: the
+    /// GROUP BY has to repeat the projection.
+    fn exact_fraction(&self, id: NodeId, text: bool) -> bool {
+        if !self.reaches_as_is(id, text) {
+            return false;
+        }
+        let Some((field, _)) = self.date_field(id) else {
+            return true;
+        };
+        let alike = |node: NodeId| {
+            self.date_field(node)
+                .is_some_and(|(other, _)| other == field)
+        };
+        let select = self
+            .ast
+            .ancestors(id)
+            .find(|&above| self.ast.is(above, Kind::Select));
+        let group = select.and_then(|select| self.ast.child(select, "group"));
+        let (Some(select), Some(group)) = (select, group) else {
+            return true;
+        };
+        !self.ast.walk(group, false).any(alike)
+            || self
+                .ast
+                .walk(select, false)
+                .all(|node| !alike(node) || self.reaches_as_is(node, text))
+    }
+
+    /// Spark has no `EPOCH` field. `UNIX_MICROS` takes no TIME, and adding seconds to one leaves
+    /// it a TIME, so that stays the error it was; a date or string becomes a timestamp first.
+    fn epoch_sql(&mut self, id: NodeId) -> Result<Option<String>, super::SqlglotError> {
+        let Some((_, value)) = self.date_field(id) else {
+            return Ok(None);
+        };
+        if !self.exact_fraction(id, false) {
+            self.unsupported("EPOCH is only translated where its value is used as it is")?;
+            return Ok(None);
+        }
+        let value = self.operand(value)?;
+        let seconds = format!("UNIX_MICROS({value} + INTERVAL '0' SECOND) / 1000000");
+        let operand = self.ast[id]
+            .parent
+            .is_some_and(|parent| self.ast.is_any(parent, &[Kind::Binary, Kind::Unary]));
+        Ok(Some(match operand {
+            true => format!("({seconds})"),
+            false => seconds,
+        }))
+    }
+
+    fn unparen(&self, mut node: Option<NodeId>) -> Option<NodeId> {
+        while let Some(paren) = node.filter(|&node| self.ast.is(node, Kind::Paren)) {
+            node = self.ast.child(paren, "this");
+        }
+        node
+    }
+
+    pub(super) fn is_integer_cast(&self, id: NodeId) -> bool {
+        self.ast.is_any(id, &[Kind::Cast, Kind::TryCast])
+            && self
+                .ast
+                .child(id, "to")
+                .is_some_and(|to| self.ast.is_type(to, &INTEGER_TYPES))
+    }
+
+    /// What kind of number `id` is, as far as the statement and known types show it.
+    #[recursive::recursive]
+    fn number(&self, id: NodeId, spark: bool) -> Number {
+        if self.ast.is_type(id, &[DType::DECIMAL]) {
+            return Number::Decimal;
+        }
+        if self.ast.is_type(id, &[DType::DOUBLE, DType::FLOAT]) {
+            return Number::Double;
+        }
+        if self.ast.is_type(id, &INTEGER_TYPES) {
+            return Number::Whole;
+        }
+        let part = |key| {
+            self.ast
+                .child(id, key)
+                .map_or(Number::Whole, |part| self.number(part, spark))
+        };
+        let all = |key| match self.ast.get(id, key) {
+            Value::List(nodes) => nodes
+                .iter()
+                .filter_map(Value::as_node)
+                .fold(Number::Whole, |all, node| {
+                    all.with(self.number(node, spark))
+                }),
+            _ => Number::Whole,
+        };
+        match self.ast[id].kind {
+            Kind::Literal if self.ast.is_string(id) => Number::Unknown,
+            Kind::Literal if self.ast.name(id).contains(['e', 'E']) => Number::Double,
+            Kind::Literal if self.ast.name(id).contains('.') => Number::Decimal,
+            Kind::Literal | Kind::Null | Kind::Length | Kind::Count | Kind::Rint => Number::Whole,
+            Kind::Paren
+            | Kind::Neg
+            | Kind::Abs
+            | Kind::Window
+            | Kind::Filter
+            | Kind::Distinct
+            | Kind::Alias
+            | Kind::Sum
+            | Kind::Max
+            | Kind::Min
+            | Kind::Nullif => part("this"),
+            // without digits Spark's result is whole, DuckDB's keeps the type of a fraction
+            Kind::Round | Kind::Floor | Kind::Ceil | Kind::Trunc
+                if spark && self.ast.child(id, "decimals").is_none() =>
+            {
+                Number::Whole
+            }
+            Kind::Round | Kind::Trunc => part("this"),
+            // and DuckDB's of an integer is a DOUBLE
+            Kind::Floor | Kind::Ceil => match part("this") {
+                Number::Whole => Number::Double,
+                of => of,
+            },
+            Kind::Div
+            | Kind::Avg
+            | Kind::Sqrt
+            | Kind::Exp
+            | Kind::Ln
+            | Kind::Log
+            | Kind::Pow
+            | Kind::Cbrt
+            | Kind::Rand
+            | Kind::Stddev
+            | Kind::StddevPop
+            | Kind::StddevSamp
+            | Kind::Variance
+            | Kind::VariancePop => Number::Double,
+            // DuckDB's `//`, which `DIV` becomes, keeps the fraction of fractions
+            Kind::Add | Kind::Sub | Kind::Mul | Kind::Mod | Kind::IntDiv => {
+                part("this").with(part("expression"))
+            }
+            Kind::Coalesce | Kind::Greatest | Kind::Least => part("this").with(all("expressions")),
+            Kind::Case => all("ifs").with(part("default")),
+            Kind::If => part("true").with(part("false")),
+            Kind::TimeToUnix if self.ast[id].meta.get(FROM_DUCKDB).truthy() => {
+                match self.parses_whole_seconds(self.ast.child(id, "this")) {
+                    true => Number::Whole,
+                    false => Number::Double,
+                }
+            }
+            // doubled parentheses nest one subquery in another
+            Kind::Subquery => match self.ast.child(id, "this") {
+                Some(query) if self.ast.is(query, Kind::Select) => {
+                    match self.ast.expressions(query) {
+                        &[Value::Node(only)] => self.number(only, spark),
+                        _ => Number::Unknown,
+                    }
+                }
+                _ => part("this"),
+            },
+            Kind::Extract | Kind::Anonymous => match self.date_field(id) {
+                Some((field, _)) if field == "epoch" => Number::Double,
+                Some((field, _)) if !SECONDS.contains(&field.as_str()) => Number::Whole,
+                // Spark's seconds have the fraction
+                Some(_) if self.ast[id].meta.get(FROM_SPARK).truthy() => Number::Decimal,
+                Some(_) => Number::Whole,
+                None => Number::Unknown,
+            },
+            _ => Number::Unknown,
+        }
+    }
+
+    /// Rounded to a whole number, whatever its type: nothing is left for a cast to round.
+    fn is_rounded(&self, value: NodeId) -> bool {
+        match self.ast[value].kind {
+            Kind::Round | Kind::Floor | Kind::Ceil => self.ast.child(value, "decimals").is_none(),
+            Kind::Anonymous => self.ast.name(value).eq_ignore_ascii_case("ROUND_EVEN"),
+            _ => false,
+        }
+    }
+
+    /// DuckDB's `strptime` with a format which reads no fraction of a second.
+    fn parses_whole_seconds(&self, value: Option<NodeId>) -> bool {
+        value.is_some_and(|value| {
+            let format = self.ast.child(value, "format");
+            self.ast.is(value, Kind::StrToTime)
+                && format.is_some_and(|format| {
+                    let format = self.ast.name(format);
+                    !format.contains("%f") && !format.contains("%n")
+                })
+        })
+    }
+
+    /// Spark truncates a fraction it casts to an integer. DuckDB rounds it, a DECIMAL half away
+    /// from zero and a DOUBLE half to even, and so does PostgreSQL.
+    fn integer_cast_sql(
+        &mut self,
+        id: NodeId,
+        from_spark: bool,
+    ) -> Result<Option<String>, super::SqlglotError> {
+        let (Some(to), Some(value)) = (
+            self.ast.child(id, "to"),
+            self.unparen(self.ast.child(id, "this")),
+        ) else {
+            return Ok(None);
+        };
+        if !self.is_integer_cast(id) || self.ast.child(id, "format").is_some() {
+            return Ok(None);
+        }
+        let truncation =
+            self.ast.is(value, Kind::Trunc) && self.ast.child(value, "decimals").is_none();
+        let (value, call) = if from_spark {
+            // PostgreSQL's keep the fraction
+            let second = self.dialect.data.name == "duckdb"
+                && self
+                    .date_field(value)
+                    .is_some_and(|(field, _)| SECONDS.contains(&field.as_str()));
+            match self.number(value, true) {
+                // the whole `second` which DuckDB has is what the cast would give
+                Number::Decimal | Number::Double | Number::Fraction if !second => (value, "TRUNC"),
+                _ => return Ok(None),
+            }
+        } else if truncation {
+            // `CAST` of Spark truncates by itself
+            let Some(inner) = self.ast.child(value, "this") else {
+                return Ok(None);
+            };
+            (inner, "")
+        } else if self.is_rounded(value) {
+            return Ok(None);
+        } else {
+            match self.number(value, false) {
+                // an unknown type beside a DECIMAL is more often a DECIMAL or a whole number
+                Number::Decimal | Number::Fraction => (value, "ROUND"),
+                Number::Double => (value, "RINT"),
+                _ => return Ok(None),
+            }
+        };
+        let cast = match self.ast.is(id, Kind::TryCast) {
+            true => "TRY_CAST",
+            false => "CAST",
+        };
+        let (value, to) = (self.sql(value)?, self.sql(to)?);
+        Ok(Some(match call {
+            "" => format!("{cast}({value} AS {to})"),
+            _ => format!("{cast}({call}({value}) AS {to})"),
         }))
     }
 
@@ -1640,7 +2169,17 @@ impl Generator {
             args[1] = "'utf-8'".into();
             return self.func(&name, &args).map(Some);
         }
-        if name == "DATE_PART" {
+        if name == "ROUND_EVEN"
+            && self.ast[id].meta.get(FROM_DUCKDB).truthy()
+            && let [value, places] = args.as_slice()
+            && places
+                .as_node()
+                .is_some_and(|node| self.ast.name(node) == "0")
+        {
+            let value = value.clone();
+            return self.func("RINT", &[value]).map(Some);
+        }
+        if is_date_part(&name) {
             return self.weekday_part(id);
         }
         let renamed = match (name.as_str(), args.len()) {
@@ -1670,7 +2209,37 @@ impl Generator {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Number {
+    /// Nothing shows a fraction.
+    Unknown,
+    Whole,
+    Decimal,
+    Double,
+    /// A fraction, whether DECIMAL or DOUBLE is not known.
+    Fraction,
+}
+
+impl Number {
+    fn with(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Double, _) | (_, Self::Double) => Self::Double,
+            (Self::Fraction, _)
+            | (_, Self::Fraction)
+            | (Self::Decimal, Self::Unknown)
+            | (Self::Unknown, Self::Decimal) => Self::Fraction,
+            (Self::Decimal, _) | (_, Self::Decimal) => Self::Decimal,
+            (Self::Unknown, _) | (_, Self::Unknown) => Self::Unknown,
+            _ => Self::Whole,
+        }
+    }
+}
+
 pub(super) const SECONDS: [&str; 5] = ["second", "seconds", "s", "sec", "secs"];
+
+fn is_date_part(name: &str) -> bool {
+    name.eq_ignore_ascii_case("DATE_PART") || name.eq_ignore_ascii_case("DATEPART")
+}
 
 fn translate(replacement: &str, source: GroupSyntax, whole: &str) -> Option<String> {
     let mut out = String::new();

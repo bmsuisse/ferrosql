@@ -214,6 +214,19 @@ fn date_trunc_sql(g: &mut Generator, id: NodeId) -> Sql {
     g.func("TRUNC", &[this, unit.into()])
 }
 
+/// `-1`, `(-1)` or `-(1)`.
+fn is_negative(g: &Generator, mut index: NodeId) -> bool {
+    let mut negative = false;
+    while g.ast.is_any(index, &[Kind::Paren, Kind::Neg]) {
+        negative ^= g.ast.is(index, Kind::Neg);
+        match g.ast.child(index, "this") {
+            Some(this) => index = this,
+            None => break,
+        }
+    }
+    negative && helpers::int_value(&g.ast, index).is_some_and(|index| index > 0)
+}
+
 fn or_default(g: &mut Generator, id: NodeId, key: &str, number: &str) -> Value {
     match g.ast.child(id, key) {
         Some(node) => node.into(),
@@ -435,7 +448,7 @@ pub(super) fn bracket_sql(g: &mut Generator, id: NodeId) -> Sql {
     // only DuckDB's negative indexes are marked: they count from the end, as `ELEMENT_AT`'s do
     if g.ast[id].meta.get(FROM_DUCKDB).truthy()
         && let &[Value::Node(index)] = g.ast.expressions(id)
-        && helpers::int_value(&g.ast, index).is_some_and(|index| index < 0)
+        && is_negative(g, index)
         && g.shifts_container(g.ast.child(id, "this"))?
     {
         let args = [value(g, id, "this"), index.into()];

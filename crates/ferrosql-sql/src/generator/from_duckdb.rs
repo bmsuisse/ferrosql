@@ -38,6 +38,14 @@ impl Generator {
                 }) =>
             {
                 let seconds = self.written_as_usual(id)?;
+                // an integer cast around it truncates the same
+                let mut above = self.ast[id].parent;
+                while let Some(paren) = above.filter(|&above| self.ast.is(above, Kind::Paren)) {
+                    above = self.ast[paren].parent;
+                }
+                if above.is_some_and(|above| self.is_integer_cast(above)) {
+                    return Ok(seconds);
+                }
                 Ok(seconds.map(|seconds| format!("CAST({seconds} AS INT)")))
             }
             // DuckDB averages in DOUBLE, Databricks keeps a DECIMAL to four more places.
