@@ -424,7 +424,7 @@ impl LineageGraph {
         })
     }
 
-    pub fn check_sql(&self, sql: &str, dialect: &Dialect, _dialect_key: &str) -> Vec<Diagnostic> {
+    pub fn check_sql(&self, sql: &str, dialect: &Dialect) -> Vec<Diagnostic> {
         self.check_sql_in(sql, dialect, &Known::default())
     }
 
