@@ -71,19 +71,21 @@ print(execute("SELECT SUM(n) AS s FROM t", tables={"t": [{"n": 1}, {"n": 2}]}).r
 
 ## Performance
 
-Measured on `0.5.1` (`8eb6b2a`, PGO wheel, single core, nothing cached) against `sqlglot[c]==30.41.0`
-(compiled C extension) and pure `sqlglot==30.41.0`, AMD Ryzen 9 7900X3D (24 threads), Python 3.13.17,
-median over 3 rounds, load 1.3–2.3.
+How many times faster ferrosql 0.6.2 is than sqlglot 30.41.0, on one core with nothing cached.
+`sqlglot[c]` is sqlglot's compiled version.
 
-<p>
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/bmsuisse/ferrosql/main/assets/speed-dark.svg">
-    <img alt="Single-core speed: ferrosql vs sqlglot[c] vs sqlglot" src="https://raw.githubusercontent.com/bmsuisse/ferrosql/main/assets/speed.svg" width="760">
-  </picture>
-</p>
+| Operation | vs `sqlglot[c]` | vs `sqlglot` |
+|---|--:|--:|
+| Tokenize | 11x | 60x |
+| Parse | 8x | 34x |
+| Generate | 13x | 32x |
+| Transpile | 39x | 125x |
+| Optimize | 14x | 22x |
+| Lineage | 13x | 22x |
 
-See [the performance page](https://bmsuisse.github.io/ferrosql/performance.html) for per-query
-latencies, multi-core batch throughput, caching, and how to reproduce.
+Averages over the 121 queries of TPC-H and TPC-DS. See
+[the performance page](https://bmsuisse.github.io/ferrosql/performance.html) for the method, batches on many
+cores and caching.
 
 ## SQL templating
 
