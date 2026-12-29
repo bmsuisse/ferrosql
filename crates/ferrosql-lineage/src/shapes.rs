@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use ferrosql::ast::{Ast, Kind, NodeId, Value, nodes};
 use ferrosql::partial_lineage::TableSchema;
 
+use crate::analyze::last_part;
 use crate::writes::{self, Effect, table_name};
 
 #[derive(Clone, Default)]
@@ -219,7 +220,14 @@ pub(crate) fn shapes(ast: &Ast, statements: &[Option<NodeId>]) -> BTreeMap<Strin
                 }
                 add(word, Shape::unknown());
             }
-            names.into_iter().for_each(|n| add(n, Shape::unknown()));
+            // `ALTER SCHEMA s TRANSFER r.t` makes `s.t`, which it does not name
+            let moved = names.iter().any(|n| n == "transfer");
+            for name in names {
+                if moved {
+                    add(last_part(&name).to_owned(), Shape::unknown());
+                }
+                add(name, Shape::unknown());
+            }
         }
         for node in ast.walk(stmt, true) {
             if ast.is(node, Kind::Into)

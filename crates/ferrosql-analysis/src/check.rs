@@ -104,8 +104,24 @@ fn is_system(catalog: Option<&str>, db: Option<&str>, name: &str) -> bool {
         || ["dual", "syscolumns", "sysindexes", "sysobjects"]
             .iter()
             .any(|view| name.eq_ignore_ascii_case(view))
+        // T-SQL: the system databases
+        || catalog.is_some_and(|c| ["master", "msdb"].iter().any(|d| d.eq_ignore_ascii_case(c)))
         // BigQuery: a wildcard over many tables
         || name.ends_with('*')
+}
+
+/// A source which is no table and no query, such as `(PIVOT ..)` or `(DESCRIBE t)`: neither its
+/// name nor its columns are known.
+fn is_other_source(ast: &Ast, node: NodeId) -> bool {
+    let queries = [Kind::Select, Kind::SetOperation, Kind::Subquery];
+    ast.is(node, Kind::Subquery)
+        && ast
+            .child(node, "this")
+            .is_some_and(|body| match ast.is(body, Kind::Table) {
+                // `(SHOW TABLES)` is read as a table with an alias
+                true => ast.name(body).eq_ignore_ascii_case("show"),
+                false => !ast.is_any(body, &queries),
+            })
 }
 
 /// What a [`Diagnostic`] is about.
@@ -388,6 +404,9 @@ fn check_statement(
     schema: &mut Lookup<'_>,
     report: &mut Report,
 ) {
+    if ast.walk(statement, true).any(|n| is_other_source(ast, n)) {
+        return;
+    }
     // `WITH d AS (DELETE .. RETURNING ..)`, a `PIVOT` or a value: tables of unknown columns
     let opaque: Vec<String> = ast
         .walk(statement, true)
@@ -802,7 +821,11 @@ impl Checker<'_, '_, '_, '_> {
             && parts.last().is_some_and(|last| {
                 last.eq_ignore_ascii_case("nextval") || last.eq_ignore_ascii_case("currval")
             });
-        if sequence || parts.iter().any(positional) {
+        // the column which `GROUP BY window(..)` and `session_window(..)` make
+        let window = parts.first().is_some_and(|first| {
+            first.eq_ignore_ascii_case("window") || first.eq_ignore_ascii_case("session_window")
+        });
+        if window || sequence || parts.iter().any(positional) {
             return;
         }
         if star
@@ -960,10 +983,8 @@ impl Checker<'_, '_, '_, '_> {
         let query = self.analysis.scopes[scope].expression;
         let joins = nodes(self.analysis.ast, query, "joins");
         let ast = &*self.analysis.ast;
-        let mut merging = joins
-            .iter()
-            .filter(|&&join| !ast.is_semi_or_anti_join(join));
-        let merges = merging.any(|&join| {
+        // DuckDB takes a key of a semi or anti join for one column too
+        let merges = joins.iter().any(|&join| {
             ast.join_method(join) == "NATURAL"
                 || nodes(ast, join, "using")
                     .iter()
