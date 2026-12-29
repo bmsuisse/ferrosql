@@ -152,13 +152,11 @@ fn check(read: &str, write: &str, sqls: &[String]) -> (usize, Vec<String>) {
         let short =
             compact::transpile(sql, &read, &write, &Default::default(), &Default::default())?;
         let normal = normal(&read, &write, sql);
-        let same = normal
-            .as_ref()
-            .is_some_and(|normal| *normal == [short.clone()]);
+        let same = normal.as_ref().is_some_and(|normal| *normal == short);
         Some(if same {
             None
         } else {
-            Some(format!("{sql}\n  {normal:?}\n  {short}"))
+            Some(format!("{sql}\n  {normal:?}\n  {short:?}"))
         })
     });
     let answered = found.iter().flatten().count();
@@ -211,7 +209,7 @@ fn other_dialects_and_settings_take_the_normal_way() {
         options.pretty = pretty;
         compact::transpile(sql, read, write, &Default::default(), &options)
     };
-    assert_eq!(found(&duckdb, &duckdb, false).as_deref(), Some(sql));
+    assert_eq!(found(&duckdb, &duckdb, false), Some(vec![sql.to_owned()]));
     assert_eq!(found(&duckdb, &duckdb, true), None);
     for name in [
         "bigquery",
@@ -526,6 +524,69 @@ impl Grammar {
     }
 }
 
+/// Scripts whose statements are taken one by one, some the compact way and some the normal one.
+#[test]
+fn scripts_are_written_as_the_normal_way_does() {
+    let mut grammar = Grammar(11);
+    let sqls: Vec<_> = (0..30_000)
+        .map(|n| {
+            let mut script = grammar.query(n % 3);
+            for _ in 0..grammar.pick(4) {
+                script += grammar.of(&[
+                    "; ",
+                    ";",
+                    " ;\n",
+                    ";\r\n\r\n",
+                    ";",
+                    ";",
+                    ";;",
+                    " ",
+                    "; -- c\n",
+                ]);
+                script += &match grammar.pick(4) {
+                    // Unknown to `compact`
+                    0 => grammar
+                        .of(&[
+                            "SELECT SUM(a) OVER (PARTITION BY b) FROM t",
+                            "SELECT [1, 2], {'a': 1}",
+                            "SELECT a::INT, IFNULL(b, ';') FROM t",
+                            "select strftime(a, '%Y') from t qualify row_number() over () = 1",
+                            "WITH RECURSIVE c AS (SELECT 1) SELECT * FROM c",
+                            "SELECT EPOCH_MS(a), ARRAY_AGG(b ORDER BY c) FROM t",
+                            "SELECT APPROX_QUANTILE(a, 0.5) FROM t",
+                            "SELECT é FROM \"t;u\"",
+                        ])
+                        .to_owned(),
+                    _ => grammar.query(n % 2),
+                };
+            }
+            script + grammar.of(&["", "", ";", " ; ", ";;", "; /* c */"])
+        })
+        .collect();
+    let mut with_warnings = 0;
+    for (read, write) in PAIRS {
+        let (read, write) = (
+            Dialect::get_or_raise(read).unwrap(),
+            Dialect::get_or_raise(write).unwrap(),
+        );
+        // Output and warnings, in their order
+        let found = parallel(&sqls, 0, |sql| {
+            log::take();
+            let options = Default::default();
+            let short = compact::transpile(sql, &read, &write, &Default::default(), &options)?;
+            let warned = log::take();
+            let (mut ast, roots) = read.parse(sql, Default::default()).unwrap();
+            let normal = write.generate_all(&mut ast, &roots, &options).unwrap();
+            assert_eq!((short, &warned), (normal, &log::take()), "{sql}");
+            Some(!warned.is_empty())
+        });
+        let answered = found.iter().flatten().count();
+        with_warnings += found.iter().flatten().filter(|warned| **warned).count();
+        assert!(answered > 500, "{answered}");
+    }
+    assert!(with_warnings > 0);
+}
+
 #[test]
 fn queries_of_the_grammar_are_written_as_the_normal_way_does() {
     let rounds = std::env::var("FERROSQL_FUZZ").map_or(2, |rounds| rounds.parse().unwrap());
@@ -618,26 +679,18 @@ fn double_literals_match_normal() {
             let short = compact::transpile(sql, read, write, &opts, &gen_opts)
                 .unwrap_or_else(|| panic!("expected compact answer for {sql}"));
             let expected = normal(read, write, sql);
-            assert_eq!(
-                expected.as_deref(),
-                Some(std::slice::from_ref(&short)),
-                "{sql}"
-            );
+            assert_eq!(expected, Some(short), "{sql}");
         }
         for sql in edge_cases {
             if let Some(short) = compact::transpile(sql, read, write, &opts, &gen_opts) {
                 let expected = normal(read, write, sql);
-                assert_eq!(
-                    expected.as_deref(),
-                    Some(std::slice::from_ref(&short)),
-                    "{sql}"
-                );
+                assert_eq!(expected, Some(short), "{sql}");
             }
         }
     }
     if let Some(short) = compact::transpile("SELECT 1.0D", &duckdb, &databricks, &opts, &gen_opts) {
         let expected = normal(&duckdb, &databricks, "SELECT 1.0D");
-        assert_eq!(expected.as_deref(), Some(std::slice::from_ref(&short)));
+        assert_eq!(expected, Some(short));
     }
 }
 
@@ -651,6 +704,10 @@ fn wave3b_constructs_match_normal() {
         "SELECT a FROM t ; ",
         "SELECT a\r\nFROM t\r\n;\r\n",
         "SELECT 1 UNION ALL SELECT 2;",
+        "SELECT a FROM t; SELECT 1",
+        "SELECT a FROM t;\nSELECT b, c FROM u WHERE b = 'x;y';\n\nSELECT 'z';",
+        "WITH c AS (SELECT 1) SELECT * FROM c; WITH d AS (SELECT 2) SELECT * FROM d",
+        "SELECT a FROM t ORDER BY a; SELECT a FROM t LIMIT 1",
         "SELECT a % b FROM t",
         "SELECT a % 2, (a + 1) % b, a * b % c, a % b * c, a % b = 0 FROM t",
         "SELECT a % (b % c), a % -1 FROM t",
@@ -674,7 +731,12 @@ fn wave3b_constructs_match_normal() {
     ];
     let must_reject = [
         "SELECT a FROM t;;",
-        "SELECT a FROM t; SELECT 1",
+        ";SELECT a FROM t",
+        "SELECT a FROM t; -- c",
+        "SELECT a FROM t; SELECT 1 SELECT 2",
+        "SELECT a FROM t; DROP TABLE t",
+        "SELECT a FROM t; SELECT FROM WHERE (",
+        "SELECT a FROM t; (SELECT 1)",
         "SELECT - -1 FROM t",
     ];
     for (read_name, write_name) in PAIRS {
@@ -684,11 +746,7 @@ fn wave3b_constructs_match_normal() {
             let short = compact::transpile(sql, &read, &write, &opts, &gen_opts);
             let expected = normal(&read, &write, sql);
             if let Some(short) = short {
-                assert_eq!(
-                    expected.as_deref(),
-                    Some(std::slice::from_ref(&short)),
-                    "{read_name}->{write_name}: {sql}"
-                );
+                assert_eq!(expected, Some(short), "{read_name}->{write_name}: {sql}");
             } else if read_name == write_name {
                 panic!("expected compact answer for {read_name}->{write_name}: {sql}");
             }
@@ -696,11 +754,7 @@ fn wave3b_constructs_match_normal() {
         for sql in maybe_answer {
             if let Some(short) = compact::transpile(sql, &read, &write, &opts, &gen_opts) {
                 let expected = normal(&read, &write, sql);
-                assert_eq!(
-                    expected.as_deref(),
-                    Some(std::slice::from_ref(&short)),
-                    "{read_name}->{write_name}: {sql}"
-                );
+                assert_eq!(expected, Some(short), "{read_name}->{write_name}: {sql}");
             }
         }
         for sql in must_reject {
@@ -718,7 +772,7 @@ fn wave3b_constructs_match_normal() {
         let short = compact::transpile(sql, &duckdb, write, &opts, &gen_opts)
             .unwrap_or_else(|| panic!("expected compact answer for {sql}"));
         let expected = normal(&duckdb, write, sql);
-        assert_eq!(expected.as_deref(), Some(std::slice::from_ref(&short)));
+        assert_eq!(expected, Some(short));
     }
 }
 

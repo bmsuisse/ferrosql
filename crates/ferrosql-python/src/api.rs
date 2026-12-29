@@ -454,9 +454,12 @@ fn transpile(
     }
     let options = generator_options(py, copied.as_ref().or(opts));
     if let (Ok(options), None) = (&options, &schema)
-        && let Some(found) = compact::transpile(sql, &read, &write, &parser, options)
+        && let Some(found) = unlocked_for(py, &write, sql.len(), || {
+            compact::transpile(sql, &read, &write, &parser, options)
+        })
     {
-        return Ok(vec![found]);
+        emit_logs(py)?;
+        return Ok(found);
     }
     let target = Target::Statements;
     let (mut ast, statements) = typed(py, sql, &read, parser, target, schema.as_ref())?;
