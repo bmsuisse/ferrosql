@@ -15,6 +15,7 @@
     `lineage` re-exports.
   - Builders keep the node passed to them, as sqlglot does: `from_`, `select`, `join`, `order_by`, `limit`,
     `returning` and the like copy only the query they are called on. A later change of the argument shows.
+  - Assigning into `selects` of a `UNION`, `INTERSECT`, `EXCEPT`, subquery or `CREATE .. AS` changes the tree.
 
 ## 0.6.1
 

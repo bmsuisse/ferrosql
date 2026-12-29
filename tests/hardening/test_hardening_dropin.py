@@ -336,3 +336,22 @@ def test_a_later_change_of_the_argument_is_seen():
 def test_the_builders_that_copy_their_argument(call):
     node = parse_one("select z")
     assert not any(found is node for found in call(node).walk())
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "select A from t union all select B from t",
+        "(select A from t union select B from t) except select C from t",
+        "select * from (select A from t) as s",
+        "create table x as select A from t",
+    ],
+)
+def test_assigning_into_selects_changes_the_tree(sql):
+    query = parse_one(sql)
+    if isinstance(query, exp.Create):
+        selects = query.selects
+    else:
+        selects = query.find(exp.Subquery).selects if "* from (" in sql else query.selects
+    selects[0] = exp.alias_(exp.column("A"), "a", quoted=True)
+    assert 'SELECT A AS "a"' in query.sql()
