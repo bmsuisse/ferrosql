@@ -174,7 +174,11 @@ a `PARSE_JSON`, `MAX_BY`, `TO_CHAR` or `COLLATE` of another source is written as
   `PERCENTILE` (<https://docs.databricks.com/aws/en/sql/language-manual/functions/max_by>,
   <https://docs.databricks.com/aws/en/sql/language-manual/functions/parse_json>,
   <https://docs.databricks.com/aws/en/sql/language-manual/functions/to_char>,
-  <https://docs.databricks.com/aws/en/sql/language-manual/functions/percentile>).
+  <https://docs.databricks.com/aws/en/sql/language-manual/functions/percentile>). A `TO_JSON` around a kept
+  `PARSE_JSON` stays.
+- `v:a` becomes `GET_JSON_OBJECT`, which reads a string, so a statement that uses it leaves its `PARSE_JSON` out.
+  This works per statement, not per value: a view's `VARIANT` column read with `v:a` in a later statement fails on
+  Spark (<https://docs.databricks.com/aws/en/sql/language-manual/functions/colonsign>).
 - Spark `DATE_TRUNC(unit, ts)` with a column or parameter as unit keeps it instead of its name
   (<https://docs.databricks.com/aws/en/sql/language-manual/functions/date_trunc>).
 - Spark writes a quoted collation as `COLLATE(x, 'name')`; its operator takes only a name

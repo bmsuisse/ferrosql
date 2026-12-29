@@ -66,6 +66,10 @@ fn json_format_sql(g: &mut Generator, id: NodeId) -> Sql {
         .child(this, "this")
         .filter(|&json| g.ast.is_string(json));
     let Some(json) = string else {
+        // a PARSE_JSON which stays gives a VARIANT, so TO_JSON has to stay too
+        if g.keeps_parse_json(this) {
+            return func_of(g, id, "TO_JSON", &["this", "options"]);
+        }
         return g.sql(this);
     };
     // FROM_JSON requires a nested type, so the string is wrapped in an array

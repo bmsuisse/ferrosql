@@ -129,3 +129,24 @@ def test_spark_column_as_trunc_unit_stays_a_column_in_duckdb() -> None:
               "spark", "duckdb")
     assert "'GRAIN'" not in sql
     assert str(duckdb.sql(sql).fetchall()[0][0]).startswith("2024-05-01")
+
+
+@pytest.mark.parametrize("read", ["spark", "databricks"])
+@pytest.mark.parametrize("write", ["spark", "databricks"])
+def test_to_json_stays_around_a_kept_parse_json(read: str, write: str) -> None:
+    sql = "SELECT TO_JSON(PARSE_JSON(x)) = TO_JSON(PARSE_JSON(y)) FROM t"
+    assert one(sql, read, write) == sql
+
+
+@pytest.mark.parametrize("dialect", ["oracle", "trino", "postgres"])
+@pytest.mark.parametrize("value", ["-1", "NULL", "TRUE", "CASE WHEN a THEN 1 END", ":p", "value"])
+def test_json_object_key_keyword_is_read_first(dialect: str, value: str) -> None:
+    out = one(f"SELECT JSON_OBJECT(KEY value VALUE {value})", dialect)
+    assert out == one(f"SELECT JSON_OBJECT(value: {value})", dialect)
+
+
+def test_pipe_distinct_after_limit_keeps_the_table_name() -> None:
+    sql = one("FROM t |> ORDER BY a |> LIMIT 2 |> SELECT DISTINCT t.a", "bigquery", "duckdb")
+    db = duckdb.connect()
+    db.execute("CREATE TABLE t AS FROM (VALUES (1), (1), (2)) AS v(a)")
+    assert db.execute(sql).fetchall() == [(1,)]

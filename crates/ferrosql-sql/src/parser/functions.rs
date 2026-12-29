@@ -1469,35 +1469,20 @@ impl Parser {
         }
     }
 
-    /// `KEY` starts `KEY k VALUE v`, but is the column in `(key, v)` and `(key VALUE v)`.
-    fn key_is_a_column(&mut self) -> bool {
-        if matches!(
-            self.next_type(),
-            TokenType::COMMA | TokenType::COLON | TokenType::R_PAREN
-        ) {
-            return true;
-        }
-        let word = |p: &Self, ahead| {
-            let token = p.token(p.index + ahead);
-            token.token_type == TokenType::VAR && token.text.eq_ignore_ascii_case("VALUE")
-        };
-        // `KEY value VALUE v`: the column after KEY is the one named `value`
-        let operand_after_both = word(self, 2)
-            && matches!(
-                self.token(self.index + 3).token_type,
-                TokenType::VAR
-                    | TokenType::IDENTIFIER
-                    | TokenType::STRING
-                    | TokenType::NUMBER
-                    | TokenType::L_PAREN
-            );
-        word(self, 1) && !operand_after_both
-    }
-
     // py: parser.py::Parser._parse_json_key_value
     pub fn parse_json_key_value(&mut self) -> Res {
         self.reach("_parse_json_key_value");
-        if !self.key_is_a_column() {
+        // `KEY k VALUE v` is read first; only where that fails is `key` a column, as in
+        // postgres `JSON_OBJECT(key VALUE value)`
+        let pair = self.try_parse(false, Option::is_some, |p| p.key_value_pair(true))?;
+        match pair {
+            Some(_) => Ok(pair),
+            None => self.key_value_pair(false),
+        }
+    }
+
+    fn key_value_pair(&mut self, keyword: bool) -> Res {
+        if keyword {
             self.match_text_seq(&["KEY"]);
         }
         let key = self.parse_column()?;

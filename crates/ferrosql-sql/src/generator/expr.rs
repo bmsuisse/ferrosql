@@ -3003,12 +3003,18 @@ impl Generator {
         self.func("SCOPE_RESOLUTION", &[this, rhs.into()])
     }
 
+    /// A PARSE_JSON which Spark wrote, for a target that reads it back.
+    pub(crate) fn keeps_parse_json(&self, id: NodeId) -> bool {
+        self.ast.is(id, Kind::ParseJSON)
+            && self.class.lineage().contains(&GeneratorClass::Spark)
+            && self.ast[id].meta.get(FROM_SPARK).truthy()
+    }
+
     // py: generator.py::Generator.parsejson_sql
     pub fn parsejson_sql(&mut self, id: NodeId) -> Sql {
         // unlike the Spark 3 that sqlglot targets, Spark 4 has PARSE_JSON (docs/fixes.md)
-        let spark = self.class.lineage().contains(&GeneratorClass::Spark)
-            && self.ast[id].meta.get(FROM_SPARK).truthy();
-        let Some(name) = self.flags.parse_json_name.or(spark.then_some("PARSE_JSON")) else {
+        let spark = self.keeps_parse_json(id).then_some("PARSE_JSON");
+        let Some(name) = self.flags.parse_json_name.or(spark) else {
             return self.sql_key(id, "this");
         };
         let args = ["this", "expression"].map(|key| self.arg(id, key));

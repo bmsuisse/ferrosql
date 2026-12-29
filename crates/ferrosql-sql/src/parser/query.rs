@@ -2620,6 +2620,27 @@ impl Parser {
         self.build_pipe_cte(query, &[star], None)
     }
 
+    /// `pipe_cte_of_all`, under the name of the single source, so that `t.a` still resolves.
+    fn pipe_cte_keeping_name(&mut self, query: NodeId) -> Res<NodeId> {
+        let name = self
+            .ast
+            .child(query, "from_")
+            .filter(|_| !self.ast.get(query, "joins").truthy())
+            .and_then(|from| self.ast.child(from, "this"))
+            .map(|source| self.ast.alias_or_name(source).to_owned())
+            .filter(|name| !name.is_empty() && !name.starts_with("__tmp"));
+        let cut = self.pipe_cte_of_all(query)?;
+        if let Some(name) = name
+            && let Some(from) = self.ast.child(cut, "from_")
+            && let Some(table) = self.ast.child(from, "this")
+        {
+            let this = self.ast.identifier(&name, None);
+            let alias = make!(self.ast, Kind::TableAlias, this);
+            self.ast.set(table, "alias", alias);
+        }
+        Ok(cut)
+    }
+
     // py: parser.py::Parser._parse_pipe_syntax_select
     fn parse_pipe_syntax_select(&mut self, query: NodeId) -> Res<NodeId> {
         let select = self.parse_select(SelectArgs {
@@ -2636,7 +2657,7 @@ impl Parser {
             .iter()
             .any(|key| self.ast.child(query, key).is_some());
         let query = match distinct.truthy() && limited {
-            true => self.pipe_cte_of_all(query)?,
+            true => self.pipe_cte_keeping_name(query)?,
             false => query,
         };
         let query = self.ast.query_select(query, &projections, false, true)?;
