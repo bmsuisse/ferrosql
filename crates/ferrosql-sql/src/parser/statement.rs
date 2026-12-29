@@ -188,14 +188,16 @@ impl Parser {
     }
 
     /// Databricks 18 writes `|` for `|>`. It is read so only after a `FROM` or `TABLE` which
-    /// could not go on otherwise, and then for the rest of that query.
-    fn read_bar_pipes(&mut self) {
+    /// could not go on otherwise, and then for the rest of that query. `ahead`: before the
+    /// `FROM` is parsed, from the first `|` whose next word cannot be an operand.
+    fn read_bar_pipes(&mut self, ahead: bool) {
         let Ok(start) = usize::try_from(self.index) else {
             return;
         };
-        if self.dialect.data.name != "databricks" || !self.opens_bar_operator(start) {
+        if self.dialect.data.name != "databricks" || !(ahead || self.opens_bar_operator(start)) {
             return;
         }
+        let mut found = !ahead;
         let mut depth = 0_usize;
         for index in start..self.tokens.len() {
             match self.tokens[index].token_type {
@@ -203,7 +205,19 @@ impl Parser {
                 TokenType::R_PAREN | TokenType::SEMICOLON if depth == 0 => break,
                 TokenType::R_PAREN => depth -= 1,
                 TokenType::PIPE if depth == 0 && self.opens_bar_operator(index) => {
-                    self.tokens[index].token_type = TokenType::PIPE_GT;
+                    found = found
+                        || self.tokens.get(index + 1).is_some_and(|next| {
+                            matches!(
+                                next.token_type,
+                                TokenType::WHERE
+                                    | TokenType::SELECT
+                                    | TokenType::ORDER_BY
+                                    | TokenType::LIMIT
+                            )
+                        });
+                    if found {
+                        self.tokens[index].token_type = TokenType::PIPE_GT;
+                    }
                 }
                 _ => {}
             }
@@ -529,6 +543,8 @@ impl Parser {
         }
 
         let mut from = if self.peek(TokenType::FROM) {
+            // before a condition of a join takes `|` as its operator
+            self.read_bar_pipes(true);
             self.parse_from(true, false, true)?
         } else {
             None
@@ -538,7 +554,7 @@ impl Parser {
             while let Some(lateral) = self.parse_lateral()? {
                 laterals.push(lateral);
             }
-            self.read_bar_pipes();
+            self.read_bar_pipes(false);
         }
 
         // Hive supports multi-table inserts: FROM x INSERT ... SELECT ... [INSERT ... SELECT ...]
@@ -638,7 +654,7 @@ impl Parser {
                 self.ast.set(relation, "only", true);
             }
             self.match_(TokenType::STAR);
-            self.read_bar_pipes();
+            self.read_bar_pipes(false);
             let star = make!(self.ast, Kind::Star);
             let from = make!(self.ast, Kind::From, this = relation);
             let id = make!(

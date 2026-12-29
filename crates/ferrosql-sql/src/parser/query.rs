@@ -3024,23 +3024,22 @@ impl Parser {
 
     fn unwrapped_subquery(&mut self, node: Option<NodeId>) -> Res<NodeId> {
         let node = node.ok_or_else(|| SqlglotError::Value("missing query".to_owned()))?;
+        let has_clause = |ast: &Ast, query| {
+            ["order", "limit", "offset"]
+                .iter()
+                .any(|key| ast.child(query, key).is_some())
+        };
         // `UNION ALL TABLE u`, or a query without parentheses
-        let clauses = ["order", "limit", "offset"];
         if !self.ast.is(node, Kind::Subquery)
             && self.ast.is(node, Kind::Query)
-            && !clauses
-                .iter()
-                .any(|key| self.ast.child(node, key).is_some())
+            && !has_clause(&self.ast, node)
         {
             return Ok(node);
         }
         let subquery = self.ast.assert_is(node, Kind::Subquery)?;
         let inner = self.ast.unnest(subquery);
         // Without parentheses these would bind to the whole set operation
-        let bound = ["order", "limit", "offset"]
-            .iter()
-            .any(|key| self.ast.child(inner, key).is_some())
-            || self.ast.is(inner, Kind::SetOperation);
+        let bound = has_clause(&self.ast, inner) || self.ast.is(inner, Kind::SetOperation);
         Ok(if bound { subquery } else { inner })
     }
 
@@ -3362,6 +3361,10 @@ impl Parser {
         self.reach("_parse_pipe_syntax_query");
         let mut query = query;
         if self.ast.is(query, Kind::Subquery) {
+            query = self.select_star_from(query);
+        }
+        if self.ast.is(query, Kind::Values) {
+            // In parentheses of its own an alias would end up inside them
             query = self.select_star_from(query);
         }
         if !self.ast.get(query, "from_").truthy() {

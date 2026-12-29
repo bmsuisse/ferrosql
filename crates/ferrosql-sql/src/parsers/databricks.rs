@@ -176,7 +176,8 @@ fn parse_constraint(p: &mut Parser) -> Res {
 fn parse_create(p: &mut Parser) -> Res {
     let index = p.index;
     if p.match_text_seq(&["FLOW"])
-        && let Some(flow) = parse_flow(p)?
+        // `CREATE FLOW drop AS SELECT 1` stays a command
+        && let Some(flow) = p.try_parse(false, Option::is_some, parse_flow)?
     {
         return Ok(Some(flow));
     }

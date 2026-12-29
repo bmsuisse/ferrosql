@@ -478,3 +478,21 @@ def test_what_databricks_temporary_tables_lack_is_reported(sql: str, out: str) -
     assert one(sql, "postgres", "databricks") == out
     with pytest.raises(SqlglotError):
         ferrosql.transpile(sql, read="postgres", write="databricks", unsupported_level=ErrorLevel.RAISE)
+
+
+def test_a_flow_without_a_name_stays_a_command() -> None:
+    sql = "CREATE FLOW drop AS SELECT 1"
+    assert isinstance(ferrosql.parse_one(sql, read="databricks"), exp.Command)
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "INSERT INTO t REPLACE ON t.a = s.a (SELECT a FROM src) AS s",
+        "CREATE FLOW f AS INSERT INTO t BY NAME SELECT a FROM src",
+    ],
+)
+def test_analysis_sees_the_query_of_a_replace_and_a_flow(sql: str) -> None:
+    ferrosql.query_blocks(sql, dialect="databricks")
+    result = ferrosql.partial_lineage(sql, dialect="databricks")
+    assert [column.name for column in result.columns] == ["a"]

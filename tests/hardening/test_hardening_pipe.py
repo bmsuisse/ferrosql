@@ -156,6 +156,19 @@ def test_a_pivot_after_as_stays(con, operator: str) -> None:
     assert sorted(con.execute(out).fetchall(), key=repr) == sorted(want, key=repr)
 
 
+@pytest.mark.parametrize(
+    ("sql", "plain"),
+    [
+        ("VALUES (0), (1) tab(col) |> WHERE col = 1", "SELECT 1"),
+        ("FROM t JOIN u ON t.a = u.k | WHERE t.a > 1 | SELECT b, w", "SELECT b, w FROM t JOIN u ON a = k WHERE a > 1"),
+        ("FROM t JOIN u ON t.a | u.k = t.a | SELECT b, w", "SELECT b, w FROM t JOIN u ON (a | k) = a"),
+    ],
+)
+def test_values_alias_and_bar_after_a_join_condition(con, sql: str, plain: str) -> None:
+    out = ferrosql.transpile(sql, read="databricks", write="duckdb")[0]
+    assert sorted(con.execute(out).fetchall()) == sorted(con.execute(plain).fetchall())
+
+
 def step(r, cols, ordered, n, join):
     """(pipe text, reference SQL with {p} for the previous query, columns, ordered)"""
     x, y = r.choice(cols), r.choice(cols)
