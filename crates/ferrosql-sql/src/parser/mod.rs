@@ -1545,24 +1545,32 @@ impl Parser {
     }
 }
 
-/// A comment on the `(` of a CTE, `IN`, `EXISTS`, `ALL`, `ARRAY` or `WITH` query is lost or moves
+/// A comment on the `(` of a CTE, `IN`, `EXISTS`, `ARRAY`, `WITH` or set operation query is lost or moves
 /// again on the next pass: it goes to the query's first word (docs/fixes.md).
 fn keep_query_comments(tokens: &mut [Token]) {
-    for i in 2..tokens.len() {
+    for i in 1..tokens.len() {
         if tokens[i - 1].token_type != TokenType::L_PAREN || tokens[i - 1].comments.is_empty() {
             continue;
         }
-        let before = &tokens[i - 2];
+        // `None`: the `(` starts the statement
+        let before = i.checked_sub(2).map(|at| &tokens[at]);
         let opens = match tokens[i].token_type {
-            TokenType::WITH => true,
-            TokenType::SELECT => {
+            TokenType::WITH => before.is_some(),
+            TokenType::SELECT => before.is_none_or(|before| {
                 matches!(
                     before.token_type,
-                    TokenType::ALIAS | TokenType::IN | TokenType::EXISTS | TokenType::ALL
+                    TokenType::ALIAS
+                        | TokenType::IN
+                        | TokenType::EXISTS
+                        | TokenType::ALL
+                        | TokenType::UNION
+                        | TokenType::EXCEPT
+                        | TokenType::INTERSECT
+                        | TokenType::SEMICOLON
                 ) || ["ARRAY", "MATERIALIZED"]
                     .iter()
                     .any(|word| before.text.eq_ignore_ascii_case(word))
-            }
+            }),
             _ => false,
         };
         if opens {

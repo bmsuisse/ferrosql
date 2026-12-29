@@ -515,10 +515,20 @@ impl Generator {
         if self.depth >= MAX_DEPTH || self.ast.over_limit() {
             return Err(too_deep());
         }
+        let warnings = self.unsupported_messages.len();
         self.depth += 1;
         let sql = self.dispatch(id);
         self.depth -= 1;
-        let sql = sql?;
+        let mut sql = sql?;
+        // a function the target cannot write stays a call: never a gap in the list around it
+        if sql.is_empty()
+            && self.unsupported_messages.len() > warnings
+            && self.user.is_none()
+            && self.ast[id].parent.is_some()
+            && self.ast.is(id, Kind::Func)
+        {
+            sql = self.function_fallback_sql(id)?;
+        }
         if self.options.comments && comment && !self.ast[id].comments.is_empty() {
             return Ok(self.maybe_comment(sql, id));
         }
