@@ -176,7 +176,10 @@ impl Parser {
             None => self.parse_select(SelectArgs::default())?,
         };
         let expression = match expression {
-            Some(query) if self.peek(TokenType::PIPE_GT) && self.ast.is(query, Kind::Subquery) => {
+            Some(query)
+                if self.peek(TokenType::PIPE_GT)
+                    && (self.ast.is(query, Kind::Subquery) || self.ast.is(query, Kind::Values)) =>
+            {
                 Some(self.parse_pipe_syntax_query(query)?)
             }
             expression => expression,

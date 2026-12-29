@@ -2718,6 +2718,15 @@ impl Parser {
         let Some(order) = self.ast.child(query, "order") else {
             return false;
         };
+        // A position or `ALL` sorts by whatever the projections are
+        let positional = self.projections(order).iter().any(|&key| {
+            self.ast.child(key, "this").is_some_and(|this| {
+                self.ast.is(this, Kind::Literal) || self.ast.name(this).eq_ignore_ascii_case("ALL")
+            })
+        });
+        if positional {
+            return true;
+        }
         let sorted: Vec<&str> = (self.ast.find_all(order, &[Kind::Column], true))
             .map(|id| self.ast.name(id))
             .collect();
@@ -2989,6 +2998,16 @@ impl Parser {
 
     fn unwrapped_subquery(&mut self, node: Option<NodeId>) -> Res<NodeId> {
         let node = node.ok_or_else(|| SqlglotError::Value("missing query".to_owned()))?;
+        // `UNION ALL TABLE u`, or a query without parentheses
+        let clauses = ["order", "limit", "offset"];
+        if !self.ast.is(node, Kind::Subquery)
+            && self.ast.is(node, Kind::Query)
+            && !clauses
+                .iter()
+                .any(|key| self.ast.child(node, key).is_some())
+        {
+            return Ok(node);
+        }
         let subquery = self.ast.assert_is(node, Kind::Subquery)?;
         let inner = self.ast.unnest(subquery);
         // Without parentheses these would bind to the whole set operation
@@ -3087,6 +3106,124 @@ impl Parser {
         self.ast.child(cte, "this").filter(|_| reads)
     }
 
+    /// `SELECT * <op>` over `query`: `items` under `key` of a `*` which has nothing else.
+    fn pipe_star(&mut self, query: NodeId, key: &'static str, items: Vec<NodeId>) -> Res<NodeId> {
+        let bare = matches!(self.projections(query)[..], [star]
+            if self.ast.is(star, Kind::Star) && self.ast[star].args.iter().next().is_none());
+        let computed = ["group", "having", "qualify", "distinct"];
+        let cut = !bare
+            || computed.iter().any(|key| self.ast.get(query, key).truthy())
+            || self.disturbs_order(query, &items);
+        let query = match cut {
+            true => self.pipe_cte_keeping_name(query)?,
+            false => query,
+        };
+        if let Some(star) = self.projections(query).first().copied() {
+            self.ast.set(star, key, items);
+        }
+        self.pipe_cte_of_all(query)
+    }
+
+    /// The column an operator changes, then whatever follows it.
+    fn parse_pipe_column(&mut self) -> Res<NodeId> {
+        match self.parse_column()? {
+            Some(column) if self.ast.is(column, Kind::Column) => Ok(column),
+            _ => {
+                self.raise_error("Expected a column")?;
+                Ok(self.ast.var(Name::Str(""))?)
+            }
+        }
+    }
+
+    fn pipe_alias(&mut self, this: NodeId, alias: Option<NodeId>) -> Res<NodeId> {
+        if alias.is_none() {
+            self.raise_error("Expected a new name or value")?;
+        }
+        node!(self, Kind::Alias, this, alias)
+    }
+
+    /// The operators of BigQuery and Databricks which sqlglot does not have; `None` for others.
+    fn parse_pipe_syntax_more(&mut self, query: NodeId) -> Res {
+        Ok(Some(match self.curr_type() {
+            TokenType::OFFSET => self.parse_pipe_syntax_limit(query)?,
+            TokenType::SET => {
+                self.advance();
+                let replaced = self.parse_csv(|p| {
+                    let column = p.parse_pipe_column()?;
+                    // a field of a struct would be read as the column of that name
+                    if p.ast.child(column, "table").is_some() {
+                        p.raise_error("Expected a column without a qualifier")?;
+                    }
+                    if !p.match_(TokenType::EQ) {
+                        p.raise_error("Expected =")?;
+                    }
+                    let value = match p.parse_disjunction()? {
+                        Some(value) => value,
+                        None => p.ast.var(Name::Str(""))?,
+                    };
+                    let name = p.ast.child(column, "this");
+                    p.pipe_alias(value, name).map(Some)
+                })?;
+                // Spark and Databricks assign one after the other, so a later value reads the
+                // earlier ones; BigQuery computes them all from the input
+                if matches!(self.dialect.data.name, "spark" | "databricks") {
+                    let mut query = query;
+                    for alias in replaced {
+                        query = self.pipe_star(query, "replace", vec![alias])?;
+                    }
+                    query
+                } else {
+                    self.pipe_star(query, "replace", replaced)?
+                }
+            }
+            TokenType::DROP => {
+                self.advance();
+                let columns = self.parse_csv(|p| p.parse_pipe_column().map(Some))?;
+                self.pipe_star(query, "except_", columns)?
+            }
+            TokenType::WINDOW => {
+                self.advance();
+                self.parse_pipe_syntax_extend(query)?
+            }
+            TokenType::WITH => {
+                let Some(with) = self.parse_with(false)? else {
+                    return Ok(None);
+                };
+                // After a cut, so that a new name cannot capture what was read before
+                let query = self.pipe_cte_keeping_name(query)?;
+                if let Some(held) = self.ast.child(query, "with_") {
+                    let mut ctes = self.projections(held);
+                    ctes.extend(self.projections(with));
+                    self.ast.set(held, "expressions", ctes);
+                    if self.ast.get(with, "recursive").truthy() {
+                        self.ast.set(held, "recursive", true);
+                    }
+                }
+                query
+            }
+            TokenType::MATCH_RECOGNIZE => {
+                let query = self.pipe_cte_keeping_name(query)?;
+                if let Some(from) = self.ast.child(query, "from_")
+                    && let Some(table) = self.ast.child(from, "this")
+                {
+                    let matched = self.parse_match_recognize(table)?;
+                    self.ast.set(from, "this", matched);
+                }
+                self.pipe_cte_of_all(query)?
+            }
+            _ if self.match_text_seq(&["RENAME"]) => {
+                let renamed = self.parse_csv(|p| {
+                    let column = p.parse_pipe_column()?;
+                    p.match_(TokenType::ALIAS);
+                    let name = p.parse_id_var_default()?;
+                    p.pipe_alias(column, name).map(Some)
+                })?;
+                self.pipe_star(query, "rename", renamed)?
+            }
+            _ => return Ok(None),
+        }))
+    }
+
     // py: parser.py::Parser.PIPE_SYNTAX_TRANSFORM_PARSERS
     /// `None` when there is no transform for the name.
     fn parse_pipe_syntax_transform(&mut self, name: &str, query: NodeId) -> Res {
@@ -3166,7 +3303,10 @@ impl Parser {
         while self.match_(TokenType::PIPE_GT) {
             let start = self.index;
             let text = self.curr().text.clone();
-            let handled = with_upper(&text, |name| self.parse_pipe_syntax_transform(name, query))?;
+            let handled = match self.parse_pipe_syntax_more(query)? {
+                Some(next) => Some(next),
+                None => with_upper(&text, |name| self.parse_pipe_syntax_transform(name, query))?,
+            };
             if let Some(next) = handled {
                 query = next;
                 continue;

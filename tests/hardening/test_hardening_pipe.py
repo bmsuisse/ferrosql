@@ -6,7 +6,7 @@ import duckdb
 import pytest
 
 import ferrosql
-from ferrosql.errors import ParseError
+from ferrosql.errors import ErrorLevel, ParseError, UnsupportedError
 
 
 @pytest.fixture(scope="module")
@@ -68,17 +68,63 @@ def test_misplaced_clause_is_not_dropped() -> None:
         translate("FROM t |> SELECT a WHERE a > 1")
 
 
+@pytest.mark.parametrize(
+    ("read", "pipe", "plain"),
+    [
+        ("bigquery", "FROM t |> SET a = b, b = a", "SELECT b, a, c FROM t"),
+        ("databricks", "FROM t |> SET a = b, b = a", "SELECT b, b, c FROM t"),
+        ("databricks", "FROM t |> ORDER BY ALL |> LIMIT 2 |> DROP a", "SELECT b, c FROM (SELECT * FROM t ORDER BY ALL LIMIT 2)"),
+        ("databricks", "FROM t |> ORDER BY 1, 2 |> SELECT b |> LIMIT 1", "SELECT b FROM t ORDER BY a, b LIMIT 1"),
+        ("databricks", "FROM t |> WHERE a > 1 |> WITH v AS (SELECT 1 AS k) |> JOIN v ON TRUE",
+         "SELECT *, 1 FROM t WHERE a > 1"),
+        ("databricks", "FROM t |> WITH t AS (SELECT 100 AS a) |> UNION ALL (SELECT a, a, a FROM t)",
+         "SELECT * FROM t UNION ALL SELECT 100, 100, 100"),
+        ("bigquery", "FROM t |> WINDOW SUM(a) OVER () AS s", "SELECT *, SUM(a) OVER () FROM t"),
+        ("databricks", "FROM t |> UNION ALL TABLE u_wide", "SELECT * FROM t UNION ALL SELECT * FROM u_wide"),
+        ("databricks", "VALUES (1), (2) |> AGGREGATE COUNT(*)", "SELECT 2"),
+    ],
+)
+def test_more_operators(con, read: str, pipe: str, plain: str) -> None:
+    con.execute("CREATE OR REPLACE VIEW u_wide AS SELECT k, w, k AS x FROM u")
+    out = ferrosql.transpile(pipe, read=read, write="duckdb")[0]
+    assert sorted(con.execute(out).fetchall()) == sorted(con.execute(plain).fetchall())
+
+
+@pytest.mark.parametrize("pipe", ["FROM t |> SET a = 1", "FROM t |> RENAME a AS b"])
+def test_star_modifiers_which_databricks_lacks_are_reported(pipe: str) -> None:
+    with pytest.raises(UnsupportedError):
+        ferrosql.transpile(pipe, read="databricks", write="databricks", unsupported_level=ErrorLevel.RAISE)
+
+
+@pytest.mark.parametrize("pipe", ["FROM t |> SET s.a = 1", "FROM t |> DROP", "FROM t |> RENAME a"])
+def test_incomplete_operators_raise(pipe: str) -> None:
+    with pytest.raises(ParseError):
+        translate(pipe)
+
+
 def step(r, cols, ordered, n, join):
     """(pipe text, reference SQL with {p} for the previous query, columns, ordered)"""
     x, y = r.choice(cols), r.choice(cols)
     new = f"n{n}"
-    ops = ["where", "select", "extend", "agg", "order", "distinct", "as", "shadow", "window", "selgroup", "union"]
+    ops = ["where", "select", "extend", "agg", "order", "distinct", "as", "shadow", "window", "selgroup", "union", "set", "rename"]
+    if len(cols) > 1:
+        ops.append("drop")
     if ordered:
-        ops += ["limit"] * 4
+        ops += ["limit"] * 4 + ["offset"]
     if "a" in cols and join:
         ops += ["join"] * 2
     op = r.choice(ops)
     f = "FROM ({p}) AS s"
+    if op == "set":
+        e = f"{y} + 1 AS {x}"
+        return f"SET {x} = {y} + 1", f"SELECT * REPLACE ({e}) {f}", cols, ordered
+    if op == "rename":
+        return f"RENAME {x} AS {new}", f"SELECT * RENAME ({x} AS {new}) {f}", [new if c == x else c for c in cols], ordered
+    if op == "drop":
+        return f"DROP {x}", f"SELECT * EXCLUDE ({x}) {f}", [c for c in cols if c != x], ordered
+    if op == "offset":
+        text = f"OFFSET {r.randint(0, 3)}"
+        return text, f"SELECT * {f} {text}", cols, ordered
     if op == "where":
         cond = f"{x} > {r.randint(0, 3)}" + (f" OR {y} < 2" if r.random() < .3 else "")
         return f"WHERE {cond}", f"SELECT * {f} WHERE {cond}", cols, ordered
@@ -124,6 +170,8 @@ def step(r, cols, ordered, n, join):
         keys = [k + r.choice(["", " DESC"]) for k in keys]
         text = ", ".join(keys)
         nulls = ", ".join(k + (" NULLS LAST" if k.endswith("DESC") else " NULLS FIRST") for k in keys)
+        if r.random() < .3:  # the same keys by position
+            text = ", ".join(str(cols.index(k.split()[0]) + 1) + k[len(k.split()[0]):] for k in keys)
         return f"ORDER BY {text}", f"SELECT * {f} ORDER BY {nulls}", cols, True
     if op == "limit":
         text = f"LIMIT {r.randint(0, 5)}" + (f" OFFSET {r.randint(1, 3)}" if r.random() < .4 else "")
