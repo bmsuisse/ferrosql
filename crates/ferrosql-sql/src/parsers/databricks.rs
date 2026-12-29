@@ -1,6 +1,6 @@
 use super::hive::{formatted_time, parse_distinct_arg_function};
 use super::{ColumnOperatorFn, FunctionFn, Key, ParseFn, ParserPort, Table, duckdb};
-use crate::ast::{Kind, NodeId, Value};
+use crate::ast::{BLOCK_SAMPLE, Kind, NodeId, Value};
 use crate::dialects::{TokenSet, helpers};
 use crate::errors::SqlglotError;
 use crate::expressions::Name;
@@ -25,6 +25,7 @@ fn hooks(hooks: &mut ParserHooks) {
     hooks.ddl.parse_create = parse_create;
     hooks.primary.parse_column_constraint = parse_column_constraint;
     hooks.query.parse_join = parse_join;
+    hooks.query.parse_table_sample = parse_table_sample;
     hooks.statement.parse_table_alias = parse_table_alias;
 }
 
@@ -33,6 +34,17 @@ fn parse_table_alias(p: &mut Parser, alias_tokens: Option<TokenSet>) -> Res {
         return Ok(None);
     }
     p.parse_table_alias_base(alias_tokens)
+}
+
+fn parse_table_sample(p: &mut Parser, as_modifier: bool) -> Res {
+    let sample = p.parse_table_sample_base(as_modifier)?;
+    if let Some(sample) = sample
+        && let Some(method) = p.ast.child(sample, "method")
+        && p.ast.name(method).eq_ignore_ascii_case("SYSTEM")
+    {
+        p.ast[sample].meta.insert(BLOCK_SAMPLE.into(), true);
+    }
+    Ok(sample)
 }
 
 /// A join, with Databricks' `NEAREST .. BY` ranking.

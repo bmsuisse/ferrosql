@@ -440,3 +440,16 @@ def test_unknown_arithmetic_on_the_tsql_current_date_is_reported(sql: str, out: 
     assert one(sql, "postgres", "tsql") == out
     with pytest.raises(SqlglotError):
         ferrosql.transpile(sql, read="postgres", write="tsql", unsupported_level=ErrorLevel.RAISE)
+
+
+@pytest.mark.parametrize(
+    "sql", ["SELECT * FROM t USING SAMPLE 10%", "SELECT * FROM t TABLESAMPLE SYSTEM (10 PERCENT)"]
+)
+def test_system_sampling_is_written_only_for_databricks_input(sql: str) -> None:
+    for write in ("databricks", "spark"):
+        assert "SYSTEM" not in one(sql, "duckdb", write)
+
+
+def test_system_sampling_of_a_databricks_pipe() -> None:
+    sql = "FROM t |> TABLESAMPLE SYSTEM (10 PERCENT)"
+    assert "TABLESAMPLE SYSTEM" in one(sql, "databricks", "databricks")

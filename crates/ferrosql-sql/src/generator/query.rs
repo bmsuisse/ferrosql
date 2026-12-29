@@ -1936,9 +1936,11 @@ impl Generator {
             return Ok(String::new());
         }
         let mut method = self.sql_key(id, "method")?;
-        // Databricks samples blocks with `SYSTEM`, rows without
+        // Databricks samples blocks with `SYSTEM`, rows without. Elsewhere it is the default
+        // method, and Spark rejects the word in many places
         let written = self.flags.tablesample_with_method
-            || self.dialect.data.name == "databricks" && method.eq_ignore_ascii_case("SYSTEM");
+            || self.dialect.data.name == "databricks"
+                && self.ast[id].meta.get(crate::ast::BLOCK_SAMPLE).truthy();
         method = match !method.is_empty() && written {
             true => format!("{method} "),
             false => String::new(),

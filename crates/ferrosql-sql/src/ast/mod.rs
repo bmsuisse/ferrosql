@@ -80,6 +80,8 @@ pub const FROM_DUCKDB: &str = "from_duckdb";
 
 /// The same for a call or type written in Spark or Databricks.
 pub const FROM_SPARK: &str = "from_spark";
+/// A `TABLESAMPLE SYSTEM` which Databricks read, where it means blocks and not rows.
+pub const BLOCK_SAMPLE: &str = "block_sample";
 
 /// The meta key of an unquoted name which PostgreSQL reads as a value: `true` where the source
 /// reads a name, `false` where that is not known (docs/fixes.md).
