@@ -67,3 +67,13 @@ def test_execute_keeps_other_errors():
     with pytest.raises(ferrosql.OptimizeError, match="Column 'm' could not be resolved"):
         ferrosql.executor.execute("WITH x AS (SELECT n FROM t) SELECT m FROM x", tables=ROWS)
     assert ferrosql.executor.execute("WITH x AS (SELECT * FROM t) SELECT * FROM x", tables=ROWS).rows == [(1,)]
+
+
+@pytest.mark.parametrize("call", [ferrosql.parse_one, ferrosql.parse, ferrosql.transpile, ferrosql.tokenize])
+def test_token_error_says_where(call):
+    sql = "select 1,\n 'ab"
+    with pytest.raises(ferrosql.TokenError) as raised:
+        call(sql)
+    # as sqlglot: the offsets of the quoted context
+    start, end = raised.value.start, raised.value.end
+    assert str(raised.value) == f"Error tokenizing '{sql[start:end]}'"

@@ -1,8 +1,7 @@
 //! Composable SQL template clause combinators with empty elision.
 
-use ferrosql::template::{
-    Param, TemplateError, asc, comma_all, desc, opt, or_all, order_by, set_all, where_all,
-};
+use ferrosql::template::{Param, set_all};
+use ferrosql::template::{TemplateError, asc, comma_all, desc, opt, or_all, order_by, where_all};
 use ferrosql::{bind, fragment};
 
 // ANCHOR: main

@@ -24,6 +24,7 @@ TYPED_DICTS = {"OutputSchemaResult"}
 # Set on the instance, so the class does not show them
 INSTANCE = {
     "ParseError": {"errors"},
+    "TokenError": {"start", "end"},
     "Parser": {"errors"},
     "Dialect": {"version", "settings", "normalization_strategy"},
     "GraphHTML": {"imports", "options", "nodes", "edges"},
