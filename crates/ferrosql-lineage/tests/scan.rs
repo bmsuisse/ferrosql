@@ -870,3 +870,92 @@ fn a_recursive_cte_is_not_the_table_of_its_name() {
     let trace = graph.trace("tree", "lvl").expect("trace");
     assert!(trace.used_by.is_empty(), "{:?}", trace.used_by);
 }
+
+#[test]
+fn a_file_which_only_creates_a_function_is_no_error() {
+    let (_dir, graph) = scan(
+        "functions",
+        &[
+            ("m/item.sql", "select id from raw.items"),
+            (
+                "fn/double.sql",
+                "create or replace function udf_double(x int) returns int return x * 2",
+            ),
+            (
+                "fn/top.sql",
+                "drop function if exists f; create function f() returns int \
+                 return (select max(id) from raw.items where qty > 0)",
+            ),
+            (
+                "fn/py.sql",
+                "create function g(x int) returns int language python as $$\nfrom math import sqrt\nreturn sqrt(x)\n$$",
+            ),
+            // read by its name, so it is not the function file of that name
+            ("m/named.sql", "select id from double"),
+        ],
+    );
+    assert_eq!(graph.codebase_summary().errors, 0);
+    assert!(graph.coverage().complete);
+    assert!(graph.sql_file("double").is_none());
+    let id = graph.trace("raw.items", "id").unwrap();
+    assert!(id.used_by_unknown.is_empty());
+    assert!(id.used_by.iter().any(|u| u.table == "top"));
+    let qty = graph.trace("raw.items", "qty").unwrap();
+    assert_eq!(qty.used_by[0].clause, "where");
+    let impact = graph.impact("raw.items", None, 8).unwrap();
+    assert!(impact.affected_tables.iter().any(|t| t.id == "top"));
+}
+
+#[test]
+fn the_callers_of_a_function_which_reads_a_table_are_its_consumers() {
+    let (_dir, graph) = scan(
+        "function-callers",
+        &[
+            (
+                "fn/top.sql",
+                "create function s.top_id() returns int return (select max(id) from raw.items)",
+            ),
+            (
+                "fn/next.sql",
+                "create function next_id() returns int return s.top_id() + 1",
+            ),
+            ("m/a.sql", "select s.top_id() as t from raw.other"),
+            ("m/b.sql", "select next_id() as n from raw.other"),
+            ("m/c.sql", "select t from a"),
+            // a function which has the name of a built-in one
+            (
+                "fn/upper.sql",
+                "create function s.upper(x string) returns string \
+                 return (select max(name) from raw.items where name = x)",
+            ),
+            ("m/d.sql", "select s.upper(name) as u from raw.other"),
+        ],
+    );
+    let impact = graph.impact("raw.items", Some("id"), 8).unwrap();
+    assert!(!impact.coverage.complete);
+    for id in ["a", "b", "c", "d", "next", "top", "upper"] {
+        assert!(impact.affected_tables.iter().any(|t| t.id == id), "{id}");
+    }
+    let seen = graph.trace("raw.items", "id").unwrap();
+    for id in ["a", "b", "next"] {
+        assert!(seen.used_by_unknown.iter().any(|u| u.table == id), "{id}");
+    }
+    let through = graph.trace("c", "t").unwrap();
+    assert!(!through.steps[0].unresolved.is_empty());
+}
+
+#[test]
+fn a_function_file_which_may_read_unseen_is_still_an_error() {
+    for body in [
+        "create function f() returns int language sql as 'select count(*) from raw.items'",
+        "create function f() returns int language python as $$\nreturn spark.table('t')\n$$",
+        "create function f() returns int language sql as $$\nselect count(*)\nfrom items import\n$$",
+        "create function f() returns int language python as $$\nfrom pyspark.sql import SparkSession\nreturn q\n$$",
+        "create function f(x int) returns table(a int) return select * from table(g(x))",
+        "use s; create function f() returns int return (select max(id) from items)",
+        "create function f(x int) returns int return x; insert into t values (1)",
+    ] {
+        let (_dir, graph) = scan("opaque-function", &[("fn/f.sql", body)]);
+        assert_eq!(graph.coverage().parse_errors, 1, "{body}");
+    }
+}

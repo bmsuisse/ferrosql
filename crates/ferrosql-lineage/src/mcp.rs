@@ -180,6 +180,9 @@ struct TableLineageResponse {
     error: Option<String>,
     upstream_tables: Vec<String>,
     downstream_tables: Vec<String>,
+    /// What may read any of the columns, listed once.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    used_by_unknown: Vec<UsedByUnknown>,
     columns: Vec<ColumnSummaryLineage>,
     truncated: bool,
 }
@@ -527,7 +530,7 @@ impl LineageMcp {
     }
 
     #[tool(
-        description = "Upstream and downstream table and column lineage. Paths follow values into output columns; `used_by` lists where other files read a column in WHERE, JOIN, GROUP BY, window and other non-output positions, so renaming or unused-column questions need both. `used_by_unknown` lists places which cannot be determined; do not treat them as unused. Scope & Coverage: static analysis of the folder's SQL files only; check `unresolved`, `used_by_unknown`, `coverage`, and external non-SQL consumers before dropping or renaming columns.",
+        description = "Upstream and downstream table and column lineage. Paths follow values into output columns; `used_by` lists where other files read a column in WHERE, JOIN, GROUP BY, window and other non-output positions, so renaming or unused-column questions need both. `used_by_unknown` lists places which cannot be determined; do not treat them as unused. Without `column`, the `used_by_unknown` next to `columns` applies to every column. Scope & Coverage: static analysis of the folder's SQL files only; check `unresolved`, `used_by_unknown`, `coverage`, and external non-SQL consumers before dropping or renaming columns.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -595,7 +598,9 @@ impl LineageMcp {
         }
 
         let max = MAX_PATHS_TABLE;
-        let mut truncated = false;
+        let mut shared = usage::table_unknown(&self.graph, &table.id);
+        let mut truncated = shared.len() > usage::MAX_USES;
+        shared.truncate(usage::MAX_USES);
         let columns: Vec<ColumnSummaryLineage> = table
             .columns
             .iter()
@@ -605,9 +610,10 @@ impl LineageMcp {
                 let (downstream_paths, down_t) =
                     self.collect_paths(&table.id, &col.name, Direction::Downstream, max);
                 truncated |= up_t || down_t;
-                let (used_by, used_by_unknown, cut) =
+                let (used_by, mut used_by_unknown, cut) =
                     usage::used_by(&self.graph, &table.id, &col.name);
                 truncated |= cut;
+                used_by_unknown.retain(|u| !shared.contains(u));
                 ColumnSummaryLineage {
                     used_by,
                     used_by_unknown,
@@ -626,6 +632,7 @@ impl LineageMcp {
             error: table.error.clone(),
             upstream_tables: upstream_tables.into_iter().collect(),
             downstream_tables: downstream_tables.into_iter().collect(),
+            used_by_unknown: shared,
             columns,
             truncated,
         };

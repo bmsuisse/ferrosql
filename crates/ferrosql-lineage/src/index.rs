@@ -410,6 +410,14 @@ pub(crate) fn impact(
         truncated |= cut;
     }
 
+    for id in std::iter::once(&info.id).chain(affected_tables.iter().map(|t| &t.id)) {
+        for found in usage::unlinked_unknown(graph, id) {
+            if !used_by_unknown.contains(&found) {
+                used_by_unknown.push(found);
+            }
+        }
+    }
+
     let item_unresolved = match col_name_out.as_deref() {
         Some(col_name) => find_column(info, col_name).is_some_and(|c| !c.unresolved.is_empty()),
         None => info.error.is_some() || info.columns.iter().any(|c| !c.unresolved.is_empty()),
@@ -527,6 +535,7 @@ pub(crate) fn schemas(graph: &LineageGraph) -> Vec<(String, TableSchema)> {
     graph
         .tables()
         .values()
+        .filter(|t| !graph.is_function_file(&t.id))
         .map(|t| {
             let names = t.columns.iter().map(|c| c.name.as_str());
             let schema = analyze::table_schema(names, t.file.is_some() && t.error.is_none());

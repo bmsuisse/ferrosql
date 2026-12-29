@@ -104,14 +104,14 @@ Any other MCP client: run `uvx ferrosql@0.4.0 lineage mcp /path/to/sql` as a std
 | Tool | Purpose |
 | --- | --- |
 | `tables(filter, limit)` | Tables with layer, column counts, unresolved counts, metadata and errors |
-| `lineage(table, column?)` | Upstream and downstream, and `used_by`: where other files read a column in filters, joins and the like |
+| `lineage(table, column?)` | Upstream and downstream, and `used_by`: where other files read a column in filters, joins and the like. Without `column`, what may read any column (`used_by_unknown`, such as a file which failed) is listed once for the table |
 | `trace(table, column)` | Each step back to the sources, with its expression and clauses |
 | `sql(table)` | The SQL file of a table |
 | `duplicates(limit)` | CTEs and subqueries repeated across files |
 | `check(sql, read?)` | Check SQL against the folder's tables and columns (defaults to the configured `--dialect`) |
 | `transpile(sql, write, read?)` | Translate SQL to another dialect (defaults to the configured `--dialect`) |
 | `summary()` | Codebase counts, hubs, parse errors, and static-analysis `coverage` |
-| `impact(table, column?, max_depth?)` | Transitive downstream impact, `used_by` / `used_by_unknown`, and `coverage` |
+| `impact(table, column?, max_depth?)` | Transitive downstream impact, `used_by` / `used_by_unknown`, and `coverage`. |
 
 Questions to try on `examples/lineage/jaffle_shop`:
 
@@ -228,6 +228,10 @@ table the same file creates, if another file writes to the table, or if a file w
   back to the lowercased file stem without `.sql` — or `b.c_name` when the file is nested exactly
   three directories deep (`a/b/c/name.sql`). Colliding base names are disambiguated as
   `<base> (<rel_path without .sql>)` (with `#2`, `#3`, ... if still needed).
+- **Function files:** a file which only creates functions is no table. The tables their bodies read
+  are its upstream. A file which calls such a function (matched by name) is its consumer: its columns
+  are `unresolved`, and it is in `used_by_unknown` of the tables the function reads. If a body is a string which may read tables (Python, or SQL in quotes), calls a
+  table function, or cannot be parsed, the file is reported as not analyzed.
 - **Layer:** the first subdirectory name relative to `<folder>`, or `root` for top-level files.
 - **References and sources:** table references in queries are lowercased and matched against file
   IDs by full qualified name (`catalog.db.table`, `catalog.table`, `db.table`, or `table`), falling
