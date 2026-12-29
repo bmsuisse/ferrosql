@@ -1429,6 +1429,16 @@ impl Parser {
             false => Vec::new(),
         };
         let expected = self.destructive_keywords(&raw_tokens);
+        keep_query_comments(&mut raw_tokens);
+        // PostgreSQL and its kin read these words as they wrote them
+        let value_words = !matches!(
+            self.dialect.data.name,
+            "postgres" | "redshift" | "materialize" | "risingwave"
+        ) && raw_tokens.iter().any(|token| {
+            crate::ast::VALUE_WORDS
+                .iter()
+                .any(|word| token.text.eq_ignore_ascii_case(word))
+        });
         // Most inputs are a single statement (optionally ending in a bare `;`), so reuse `raw_tokens` in place.
         let trailing_bare_semi = raw_tokens
             .last()
@@ -1468,6 +1478,9 @@ impl Parser {
             let statements = self.unported.finish("Parser", statements)?;
             self.require_nodes(expected, &statements)?;
             self.ast.set_limit(0);
+            if value_words {
+                self.note_value_words(&statements);
+            }
             return Ok((self.ast, statements));
         }
         let (mut chunks, raw_tokens) = match !single_stmt {
@@ -1520,7 +1533,38 @@ impl Parser {
         let statements = self.unported.finish("Parser", statements)?;
         self.require_nodes(expected, &statements)?;
         self.ast.set_limit(0);
+        if value_words {
+            self.note_value_words(&statements);
+        }
         Ok((self.ast, statements))
+    }
+}
+
+/// A comment on the `(` of a CTE, `IN`, `EXISTS`, `ALL`, `ARRAY` or `WITH` query is lost or moves
+/// again on the next pass: it goes to the query's first word (docs/fixes.md).
+fn keep_query_comments(tokens: &mut [Token]) {
+    for i in 2..tokens.len() {
+        if tokens[i - 1].token_type != TokenType::L_PAREN || tokens[i - 1].comments.is_empty() {
+            continue;
+        }
+        let before = &tokens[i - 2];
+        let opens = match tokens[i].token_type {
+            TokenType::WITH => true,
+            TokenType::SELECT => {
+                matches!(
+                    before.token_type,
+                    TokenType::ALIAS | TokenType::IN | TokenType::EXISTS | TokenType::ALL
+                ) || ["ARRAY", "MATERIALIZED"]
+                    .iter()
+                    .any(|word| before.text.eq_ignore_ascii_case(word))
+            }
+            _ => false,
+        };
+        if opens {
+            let mut comments = std::mem::take(&mut tokens[i - 1].comments);
+            comments.append(&mut tokens[i].comments);
+            tokens[i].comments = comments;
+        }
     }
 }
 

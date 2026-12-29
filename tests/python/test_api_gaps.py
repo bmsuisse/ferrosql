@@ -239,7 +239,10 @@ class TestApiGaps(unittest.TestCase):
     def test_posexplode_takes_two_names(self):
         # sqlglot fails to unpack them; dropping the third would lose it
         with self.assertRaisesRegex(ValueError, "two column aliases"):
-            ferrosql.transpile("SELECT POSEXPLODE(x) AS (p, q, r) FROM t", read="spark", write="duckdb")
+            ferrosql.transpile("SELECT POSEXPLODE(x) AS (p, q, r, s) FROM t", read="spark", write="duckdb")
+        # three names are the position, key and value of a map (docs/fixes.md)
+        [sql] = ferrosql.transpile("SELECT POSEXPLODE(x) AS (p, q, r) FROM t", read="spark", write="duckdb")
+        self.assertIn("UNNEST(MAP_VALUES(x)) AS r", sql)
 
 
 if __name__ == "__main__":

@@ -1216,6 +1216,11 @@ pub fn move_ctes_to_top_level(ast: &mut Ast, expression: NodeId) -> Res {
         ast.pop(inner);
         let mut list = nodes(ast, top, "expressions");
         let inner_list = nodes(ast, inner, "expressions");
+        // The inner `WITH` goes, and its comments stay (docs/fixes.md)
+        let comments = ast.pop_comments(inner);
+        if let Some(&first) = inner_list.first() {
+            ast.add_comments(first, &comments, false);
+        }
         let at = match parent_cte {
             Some(cte) => list.iter().position(|e| *e == cte).ok_or_else(|| {
                 SqlglotError::Value("CTE is not in the top level WITH".to_owned())

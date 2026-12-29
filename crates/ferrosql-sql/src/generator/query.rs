@@ -677,7 +677,18 @@ impl Generator {
                 Cow::Owned(text.to_uppercase())
             }
         }
-        let kind = upper_cow(self.ast.text(id, "kind"));
+        let mut kind = upper_cow(self.ast.text(id, "kind"));
+        // Only these read a condition on a cross join, which makes it an inner one (docs/fixes.md)
+        if kind == "CROSS"
+            && !self.flag(id, "directed")
+            && (self.flag(id, "on") || !self.ast.get(id, "using").items().is_empty())
+            && !matches!(
+                self.dialect.data.name,
+                "" | "mysql" | "sqlite" | "hive" | "spark2" | "spark" | "databricks"
+            )
+        {
+            kind = Cow::Borrowed("");
+        }
         let side = match !self.flags.semi_anti_join_with_side && (kind == "SEMI" || kind == "ANTI")
         {
             true => Cow::Borrowed(""),

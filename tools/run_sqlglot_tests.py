@@ -118,7 +118,11 @@ def sqlglot_tests(checkout, python, env):
             text = path.read_text()
             if text.count(entry["sqlglot"]) != 1:
                 sys.exit(f"deviations.json: {entry['sqlglot']!r} is not exactly once in {entry['file']}")
-            path.write_text(text.replace(entry["sqlglot"], entry["ferrosql"]))
+            old, new = entry["sqlglot"], entry["ferrosql"]
+            # Inside a "..." literal, quotes which we add need escaping.
+            if f'"{old}"' in text:
+                new = new.replace('"', '\\"')
+            path.write_text(text.replace(old, new))
         passed, total, over = 0, 0, []
         print(" passed/total  module")
         for path in sorted(pathlib.Path(root, "tests").rglob("test_*.py")):

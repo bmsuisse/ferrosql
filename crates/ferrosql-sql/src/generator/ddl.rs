@@ -437,7 +437,8 @@ impl Generator {
             let body = self.ast.child(id, "expression");
             let is = |kind| body.is_some_and(|body| self.ast.is(body, kind));
             if !is(Kind::MacroOverloads)
-                && (self.flags.create_function_return_as || !is(Kind::Return))
+                && (self.flags.create_function_return_as && self.dialect.data.name != "postgres"
+                    || !is(Kind::Return))
             {
                 let mut alias_props = String::new();
                 let post_alias = at(PropertiesLocation::PostAlias);

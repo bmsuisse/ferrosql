@@ -190,6 +190,41 @@ must not lose one.
 - T-SQL: `PRIMARY KEY CLUSTERED` and `NONCLUSTERED` need no column list.
 - PostgreSQL: `'a'`, a newline and `'b'` are one string `'ab'` (sqlglot writes `CONCAT`), also for `E'..'`.
 
+## Comments and SQL the target rejects (issues #11 to #14)
+
+sqlglot does the same as before these fixes in every case (`tests/hardening/test_hardening_transpile.py`).
+
+- A comment on the `(` of a CTE, `IN`, `EXISTS`, `ALL`, `ARRAY` or `WITH` query moves to the query's first word instead
+  of being lost. Still lost before `VALUES` and a `FROM` first query.
+- `CROSS JOIN .. ON|USING` is written as `JOIN .. ON|USING`, the same rows everywhere. It stays for MySQL, SQLite, Hive,
+  Spark, Databricks, the default dialect and with Snowflake's `DIRECTED`. PostgreSQL 18 and DuckDB 2.0.1 reject it
+  (<https://www.postgresql.org/docs/current/sql-select.html>), as does Snowflake
+  (<https://docs.snowflake.com/en/sql-reference/constructs/join>); MySQL and Databricks document it
+  (<https://dev.mysql.com/doc/refman/8.4/en/join.html>).
+- DuckDB: a SQL function parameter default is `:=`, and a `RETURN` query is parenthesized
+  (<https://duckdb.org/docs/current/sql/statements/create_macro>).
+- DuckDB: `EXPLODE(map) AS (k, v)`, `INLINE`, `INLINE_OUTER`, `EXPLODE_OUTER` of a map and `POSEXPLODE` of a map unnest
+  one column each, in the select list, `FROM` and `LATERAL`. `POSEXPLODE_OUTER` in the select list is unsupported.
+- PostgreSQL: a bare `GROUP BY ALL` becomes the positions of the columns without an aggregate, unsupported with `*`, a
+  window, a subquery or a function that sqlglot does not know. `GROUP BY ALL a`, `ALL ROLLUP (..)`, `ALL CUBE (..)` and
+  `ALL GROUPING SETS (..)` stay: they are PostgreSQL's own. A function body is `RETURN x`, without `AS`
+  (<https://www.postgresql.org/docs/current/sql-createfunction.html>).
+- PostgreSQL: its reserved words are quoted in lower case where they name a column, alias, table or parameter, not where
+  they are syntax kept as a name (`GRANT .. TO CURRENT_USER`, `LIMIT ALL`)
+  (<https://www.postgresql.org/docs/current/sql-keywords-appendix.html>).
+- PostgreSQL: a table named like a value (`FROM current_date`, `FROM user`) is quoted, unless PostgreSQL or Redshift
+  wrote it, where it is a call. An unqualified `user` column from Spark, Databricks or Hive is `"user"`, which
+  PostgreSQL rejects where no column has the name (Spark reads the current user there)
+  (<https://docs.databricks.com/aws/en/sql/language-manual/functions/user>). From PostgreSQL, Redshift and T-SQL, whose
+  `USER` is the current user (<https://learn.microsoft.com/en-us/sql/t-sql/functions/user-transact-sql>), it stays.
+  From other dialects it stays and is reported as unsupported.
+- PostgreSQL: unsupported are temporary functions, functions without `RETURNS` or `RETURN` table functions, `STRUCT` and
+  `MAP` types, `LATERAL VIEW`, several aliases for one generator, `INLINE`, `POSEXPLODE` and `EXPLODE_OUTER`, `ORDER BY ALL`,
+  `CREATE FUNCTION IF NOT EXISTS` and a parameter default which refers to a column (DuckDB too).
+- DuckDB: unsupported are `EXPLODE_OUTER`, `POSEXPLODE_OUTER` and `INLINE_OUTER` outside the rewrites above, and
+  `EXPLODE` of a map written out without aliases. A map in a column is not known to be one, and DuckDB rejects its
+  `UNNEST`.
+
 ## Databricks, Spark, Snowflake and BigQuery statements from the vendor docs
 
 sqlglot drops or changes text in these. Where only Spark is named, it holds for SQL written in Spark or Databricks;
