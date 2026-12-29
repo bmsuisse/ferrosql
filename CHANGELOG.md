@@ -9,6 +9,10 @@
     a `Parser` or `Generator` which was silently ignored now raises `NotImplementedError` when the class is made.
   - Builders take sqlglot's parameter names: `limit(expression=1)`, `from_(expression=..)`, `offset`,
     `returning` and `Properties.from_dict(properties_dict=..)`.
+  - Added public names of sqlglot: `optimizer.qualify_columns.Resolver`, `dialects.dialect.rename_func`,
+    `transforms.preprocess`, the step classes of `planner` with their fields, `helper.first`, `ensure_list`,
+    `ensure_collection`, `subclasses` and `AutoName`, the type aliases of `expressions` and what
+    `lineage` re-exports.
 
 ## 0.6.1
 

@@ -490,6 +490,12 @@ impl Input {
     }
 }
 
+/// The member name of a `DType`, which is not always the Rust variant's.
+fn dtype_name(dtype: ast::DType) -> &'static str {
+    let found = DTYPES.iter().find(|(member, ..)| *member == dtype);
+    found.map_or("UNKNOWN", |(_, name, _)| name)
+}
+
 /// The `DType` of a member of Python's `DType`.
 fn dtype_of(value: &Bound<'_, PyAny>) -> Option<ast::DType> {
     let members = DTYPE_MEMBERS.get(value.py())?;

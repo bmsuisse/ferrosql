@@ -61,8 +61,29 @@ def ctas_with_tmp_tables_to_create_tmp_view(expression, tmp_storage_provider=Non
     return exp._ctas_with_tmp_tables(expression)
 
 
+# py: transforms.py::preprocess
+def preprocess(transforms, generator=None):
+    """A generator method which applies `transforms` and then writes the result."""
+
+    def _to_sql(self, expression):
+        try:
+            for transform in transforms:
+                expression = transform(expression)
+        except _parent.UnsupportedError as error:
+            self.unsupported(str(error))
+        if generator:
+            return generator(self, expression)
+        transformed = self.TRANSFORMS.get(type(expression))
+        if transformed and transformed is not _to_sql:
+            return transformed(self, expression)
+        return getattr(self, f"{expression.key}_sql")(expression)
+
+    return _to_sql
+
+
 _module(
     "transforms",
+    preprocess,
     *map(_transform, exp._TRANSFORMS),
     unnest_with_offset,
     unnest_to_explode,

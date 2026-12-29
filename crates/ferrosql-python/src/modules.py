@@ -1,8 +1,10 @@
 """`ferrosql.serde`, `jsonpath`, `diff` and `helper`, over the functions of `ferrosql.expressions`."""
 
 import enum
+import inspect
 import logging
 import sys
+import typing as t
 import types
 from dataclasses import dataclass
 from importlib.machinery import ModuleSpec
@@ -79,7 +81,27 @@ _REEXPORTS = {
     "dialects.dialect": "Generator ParseError Parser Token TokenError TokenType Tokenizer exp find_all_in_scope "
     "find_new_name flatten format_time is_int new_trie seq_get subsecond_precision",
     "parsers.base": "TokenType exp parser",
+    "lineage": "SqlglotError exp maybe_parse",
 }
+
+
+# py: dialects/dialect.py::UNESCAPED_SEQUENCES
+_UNESCAPED_SEQUENCES = {
+    "\\a": "\a",
+    "\\b": "\b",
+    "\\f": "\f",
+    "\\n": "\n",
+    "\\r": "\r",
+    "\\t": "\t",
+    "\\v": "\v",
+    "\\\\": "\\",
+}
+
+
+# py: dialects/dialect.py::rename_func
+def rename_func(name):
+    """A generator method which writes a node as the function `name` of its args."""
+    return lambda self, expression: self.func(name, *exp.flatten(expression.args.values()))
 
 
 # Import paths of sqlglot. Called once the whole package exists.
@@ -94,10 +116,18 @@ def _aliases():
             _module(f"dialects.{name}", **{class_name: getattr(dialects, class_name)})
     _module(
         "dialects.dialect",
+        rename_func,
         Dialect=dialects.Dialect,
         Dialects=dialects.Dialects,
         NormalizationStrategy=dialects.NormalizationStrategy,
+        DialectType=t.Union[str, dialects.Dialect, t.Type[dialects.Dialect], None],
+        UNESCAPED_SEQUENCES=types.MappingProxyType(_UNESCAPED_SEQUENCES),
     )
+    # Type aliases of sqlglot's annotations
+    exp.ExpOrStr = t.Union[str, exp.Expr]
+    exp.IntoType = t.Union[str, t.Type[exp.Expr], t.Collection[t.Union[str, t.Type[exp.Expr]]]]
+    exp.DATA_TYPE = t.Union[str, exp.Identifier, exp.Dot, exp.DataType, exp.DType]
+    exp.UNWRAPPED_QUERIES = (exp.Select, exp.SetOperation)
     # `dialects.py` made these, without their parent attributes
     for name in sorted(n for n in sys.modules if n.startswith("ferrosql.parsers")):
         _module(name.removeprefix("ferrosql."))
@@ -223,14 +253,53 @@ class _CallableModule(types.ModuleType):
 _module("diff", diff, **_EDITS).__class__ = _CallableModule
 
 
+# py: helper.py::AutoName
+class AutoName(enum.Enum):
+    """An Enum whose values are the names of its members."""
+
+    def _generate_next_value_(name, _start, _count, _last_values):
+        return name
+
+
+def ensure_list(value):
+    if value is None:
+        return []
+    return list(value) if isinstance(value, (list, tuple)) else [value]
+
+
+def ensure_collection(value):
+    if value is None:
+        return []
+    return value if exp.is_iterable(value) else [value]
+
+
+def first(it):
+    """The first element of an iterable, a set included."""
+    return next(i for i in it)
+
+
+def subclasses(module_name, classes, exclude=set()):
+    """The subclasses of `classes` in the module, but those in `exclude`."""
+    found = inspect.getmembers(
+        sys.modules[module_name],
+        lambda obj: inspect.isclass(obj) and issubclass(obj, classes) and obj not in exclude,
+    )
+    return [obj for _, obj in found]
+
+
 # helper
 _module(
     "helper",
+    ensure_list,
+    ensure_collection,
+    first,
+    subclasses,
     *(getattr(exp, name) for name in (
         "tsort", "name_sequence", "merge_ranges", "to_int", "find_new_name",
         "is_int", "is_float", "is_iso_date", "is_iso_datetime", "dict_depth", "is_iterable",
         "flatten", "split_num_words", "seq_get", "csv", "camel_to_snake_case",
     )),
+    AutoName=AutoName,
     logger=logging.getLogger("sqlglot"),
 )
 

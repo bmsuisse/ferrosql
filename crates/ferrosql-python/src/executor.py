@@ -16,13 +16,39 @@ class Step:
         self.__dict__.update(fields)
 
 
+class Scan(Step):
+    pass
+
+
+class Join(Step):
+    pass
+
+
+class Aggregate(Step):
+    pass
+
+
+class Sort(Step):
+    pass
+
+
+class SetOperation(Step):
+    def __init__(self, fields):
+        super().__init__(fields)
+        # The core names the step by its operation
+        self.op = getattr(exp, self.type_name)
+
+
+_STEPS = {cls.__name__: cls for cls in (Scan, Join, Aggregate, Sort)}
+
+
 class Plan(exp._Plan):
     _found = None
 
     def _graph(self):
         if self._found is None:
             root, fields = self._steps()
-            steps = [Step(f) for f in fields]
+            steps = [_STEPS.get(f["type_name"], SetOperation)(f) for f in fields]
             for step in steps:
                 step.dependencies = {steps[i] for i in step.dependencies}
                 step.dependents = {steps[i] for i in step.dependents}
@@ -86,7 +112,7 @@ class PythonExecutor(exp._PythonExecutor):
         return expression
 
 
-_module("planner", Plan=Plan)
+_module("planner", Plan=Plan, Step=Step, Scan=Scan, Join=Join, Aggregate=Aggregate, Sort=Sort, SetOperation=SetOperation)
 _module("executor.env", ENV=ENV)
 _module("executor.table", Table=Table, Tables=Tables, ensure_tables=ensure_tables)
 _module("executor.python", PythonExecutor=PythonExecutor)

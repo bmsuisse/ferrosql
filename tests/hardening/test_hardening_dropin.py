@@ -9,6 +9,13 @@ import pytest
 
 from ferrosql import exp, parse_one, select
 from ferrosql.dialects import DuckDB, Postgres
+from ferrosql.dialects.dialect import rename_func
+from ferrosql.errors import OptimizeError
+from ferrosql.optimizer.qualify_columns import Resolver
+from ferrosql.optimizer.scope import build_scope
+from ferrosql.planner import Aggregate, Join, Plan, Scan, SetOperation, Sort
+from ferrosql.schema import MappingSchema
+from ferrosql.transforms import eliminate_qualify, preprocess
 
 
 class Items(list):
@@ -218,3 +225,70 @@ def test_own_names_of_a_parser_or_generator_are_kept():
 def test_builders_take_expression_by_name(sql, method, expected):
     value = {"from_": "u", "returning": "a"}.get(method, 1)
     assert getattr(parse_one(sql), method)(expression=value).sql() == expected
+
+
+def test_rename_func_and_preprocess():
+    class Renamed(DuckDB):
+        class Generator(DuckDB.Generator):
+            TRANSFORMS = {
+                **DuckDB.Generator.TRANSFORMS,
+                exp.ArraySize: rename_func("length"),
+                exp.Select: preprocess([eliminate_qualify]),
+                exp.Lower: preprocess([lambda e: exp.Upper(this=e.this)]),
+            }
+
+    sql = "select array_size(a), lower(b) from t qualify row_number() over () = 1"
+    assert parse_one(sql, read="duckdb").sql(Renamed) == (
+        "SELECT _c, _c_2 FROM (SELECT LENGTH(a) AS _c, UPPER(b) AS _c_2, ROW_NUMBER() OVER () AS _w FROM t) AS _t "
+        "WHERE _w = 1"
+    )
+
+
+def test_resolver():
+    schema = MappingSchema({"t": {"a": "int", "b": "int"}, "u": {"c": "int"}})
+    scope = build_scope(parse_one("select b, c from t join u on a = c"))
+    resolver = Resolver(scope, schema)
+    assert list(resolver.get_source_columns("t")) == ["a", "b"]
+    assert resolver.all_columns == {"a", "b", "c"}
+    assert not resolver.has_unknown_sources
+    column = scope.expression.selects[1]
+    assert resolver.get_table(column) == exp.to_identifier("u")
+    assert resolver.get_table(column, source_columns={"other": ["c"]}) == exp.to_identifier("other")
+    with pytest.raises(OptimizeError, match="Unknown table"):
+        resolver.get_source_columns("nope")
+
+
+def test_the_steps_of_a_plan_have_their_classes_and_fields():
+    plan = Plan(parse_one("select a, sum(b) as s from t join u on t.k = u.k group by a order by s"))
+    steps, seen = [plan.root], {}
+    while steps:
+        step = steps.pop()
+        seen[type(step)] = step
+        steps.extend(step.dependencies)
+    assert set(seen) == {Aggregate, Join, Scan, Sort}
+    assert seen[Join].joins["u"]["side"] == ""
+    assert [key.sql() for key in seen[Join].joins["u"]["join_key"]] == ["u.k"]
+    assert isinstance(seen[Sort].key, list)
+    assert seen[Scan].source.alias_or_name in {"t", "u"}
+    union = Plan(parse_one("select 1 union select 2")).root
+    assert isinstance(union, SetOperation) and union.op is exp.Union and union.distinct
+
+
+def test_the_names_that_packages_import():
+    from ferrosql.dialects.dialect import DialectType, UNESCAPED_SEQUENCES  # noqa: F401
+    from ferrosql.helper import AutoName, ensure_collection, ensure_list, first, subclasses
+    from ferrosql.lineage import SqlglotError, exp as lineage_exp, maybe_parse
+
+    assert UNESCAPED_SEQUENCES["\\n"] == "\n"
+    with pytest.raises(TypeError):
+        UNESCAPED_SEQUENCES["\\x"] = "x"
+    assert ensure_list(None) == [] and ensure_list((1,)) == [1] and ensure_list("a") == ["a"]
+    assert ensure_collection("a") == ["a"] and ensure_collection({1}) == {1}
+    assert first({7}) == 7
+    assert AutoName("Kind", {"A": enum.auto()}).A.value == "A"
+    assert subclasses("ferrosql.exp", exp.SetOperation, {exp.SetOperation}) == [exp.Except, exp.Intersect, exp.Union]
+    assert lineage_exp is exp and maybe_parse("a").name == "a" and issubclass(SqlglotError, Exception)
+    assert exp.UNWRAPPED_QUERIES == (exp.Select, exp.SetOperation)
+    assert exp.ExpOrStr and exp.IntoType and exp.DATA_TYPE
+    for dialect in (Postgres, DuckDB):
+        assert dialect.Generator.TYPE_MAPPING[exp.DataType.Type.MEDIUMTEXT] == "TEXT"

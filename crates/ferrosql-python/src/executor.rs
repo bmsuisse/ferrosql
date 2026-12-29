@@ -656,14 +656,49 @@ impl PyPlan {
                 found.set_item("offset", step.offset)?;
                 found.set_item("dependencies", &step.dependencies)?;
                 found.set_item("dependents", &step.dependents)?;
-                if let StepKind::Aggregate {
-                    aggregations,
-                    operands,
-                    ..
-                } = &step.kind
-                {
-                    found.set_item("aggregations", copies(aggregations)?)?;
-                    found.set_item("operands", copies(operands)?)?;
+                match &step.kind {
+                    StepKind::Scan { source } => {
+                        found.set_item("source", source.map(copy).transpose()?)?;
+                    }
+                    StepKind::Join { source_name, joins } => {
+                        found.set_item("source_name", source_name)?;
+                        let named = PyDict::new(py);
+                        for (name, join) in joins {
+                            let entry = PyDict::new(py);
+                            entry.set_item("side", &join.side)?;
+                            entry.set_item("join_key", copies(&join.join_key)?)?;
+                            entry.set_item("source_key", copies(&join.source_key)?)?;
+                            entry.set_item("condition", copy(join.condition)?)?;
+                            named.set_item(name, entry)?;
+                        }
+                        found.set_item("joins", named)?;
+                    }
+                    StepKind::Aggregate {
+                        aggregations,
+                        operands,
+                        group,
+                        source,
+                    } => {
+                        found.set_item("aggregations", copies(aggregations)?)?;
+                        found.set_item("operands", PyTuple::new(py, copies(operands)?)?)?;
+                        let named = PyDict::new(py);
+                        for (name, id) in group {
+                            named.set_item(name, copy(*id)?)?;
+                        }
+                        found.set_item("group", named)?;
+                        found.set_item("source", source)?;
+                    }
+                    StepKind::Sort { key } => found.set_item("key", copies(key)?)?,
+                    StepKind::SetOperation {
+                        left,
+                        right,
+                        distinct,
+                        ..
+                    } => {
+                        found.set_item("left", left)?;
+                        found.set_item("right", right)?;
+                        found.set_item("distinct", distinct)?;
+                    }
                 }
                 Ok(found)
             })

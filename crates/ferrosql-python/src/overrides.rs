@@ -20,7 +20,7 @@ use pyo3::intern;
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyInt, PyList, PyString, PyTuple};
 
-use super::{Node, class_of, dtype_of, handle, wrap};
+use super::{Node, class_of, dtype_name, dtype_of, handle, wrap};
 use crate::errors::{TokenError, to_py};
 use crate::tokens::{Token as PyToken, Tokenizer, customised};
 
@@ -154,7 +154,7 @@ fn flag_object<'py>(
         FlagValue::DTypes(value) => {
             let found = PyDict::new(py);
             for (dtype, text) in value {
-                found.set_item(format!("{dtype:?}"), text)?;
+                found.set_item(dtype_name(dtype), text)?;
             }
             ("dtypes", found.into_any())
         }
@@ -250,7 +250,7 @@ fn _class_attribute<'py>(
         Some(Attribute::DTypes(pairs)) => {
             let found = PyDict::new(py);
             for &(key, value) in pairs {
-                found.set_item(format!("{key:?}"), value)?;
+                found.set_item(dtype_name(key), value)?;
             }
             Some(("dtypes", found.into_any()))
         }

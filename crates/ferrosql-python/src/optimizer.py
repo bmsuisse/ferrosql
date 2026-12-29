@@ -1074,6 +1074,49 @@ def build_scope(expression):
     return scopes[-1] if scopes else None
 
 
+# py: optimizer/resolver.py::Resolver
+class Resolver:
+    """Resolves the columns of one scope."""
+
+    def __init__(self, scope, schema):
+        self.scope, self.schema = scope, schema
+
+    def get_source_columns(self, name, only_visible=False):
+        root, at, _ = self.scope._origin
+        return exp._source_columns(root, at, self.schema, name, only_visible)
+
+    def get_table(self, column, source_columns=None):
+        root, at, _ = self.scope._origin
+        found = exp._resolve_table(root, at, self.schema, column, source_columns)
+        return None if found is None else exp.to_identifier(found[0], quoted=found[1])
+
+    def _all_source_columns(self):
+        names = [*self.scope.selected_sources, *self.scope.lateral_sources]
+        return {name: self.get_source_columns(name) for name in names}
+
+    @property
+    def all_columns(self):
+        return {column for columns in self._all_source_columns().values() for column in columns}
+
+    @property
+    def has_unknown_sources(self):
+        return any(not columns or "*" in columns for columns in self._all_source_columns().values())
+
+    @property
+    def select_aliases(self):
+        expression = self.scope.expression
+        if not isinstance(expression, exp.Select):
+            return set()
+        return {select.alias for select in expression.selects if isinstance(select, exp.Alias)}
+
+    def outer_resolvers(self):
+        found, scope = [], self.scope
+        while scope.can_be_correlated and scope.parent:
+            scope = scope.parent
+            found.append(Resolver(scope, self.schema))
+        return found
+
+
 def walk_in_scope(expression, prune=None, include_udtfs=False):
     if prune is not None or include_udtfs:
         raise NotImplementedError("walk_in_scope(prune=, include_udtfs=)")
@@ -1175,6 +1218,8 @@ class Simplifier:
         return exp._simplify_startswith(expression, self.dialect, self.annotate_new_expressions)
 
 
+_module("optimizer.qualify_columns", Resolver=Resolver)
+_module("optimizer.resolver", Resolver=Resolver)
 _module("optimizer.optimize_joins", _is_reorderable)
 _module("optimizer.simplify", Simplifier=Simplifier)
 _module("schema", exp.nested_set)

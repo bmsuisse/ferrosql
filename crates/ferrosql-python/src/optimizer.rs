@@ -35,6 +35,7 @@ use ferrosql_core::optimizer::qualify_columns::{
     validate_qualify_columns,
 };
 use ferrosql_core::optimizer::qualify_tables::{self, qualify_tables};
+use ferrosql_core::optimizer::resolver::{Context, Resolver};
 use ferrosql_core::optimizer::schema::{
     Mapping, MappingSchema, SchemaCache, SchemaHost, column_mapping,
 };
@@ -1256,6 +1257,88 @@ fn _is_null_extended(expression: &Object<'_>, at: usize, source_name: &str) -> P
     found.map_err(|error| to_py(py, &error))
 }
 
+/// Runs `fun` with a `Resolver` of the scope at position `at` of `_traverse_scope(expression)`.
+// ponytail: the scopes are traversed again for every call; keep them if that shows up
+fn resolving<R>(
+    expression: &Object<'_>,
+    at: usize,
+    schema: &Object<'_>,
+    column: Option<&Object<'_>>,
+    fun: impl FnOnce(&mut Resolver, &mut Context<'_>, &[NodeId]) -> Result<R, SqlglotError>,
+) -> PyResult<R> {
+    let py = expression.py();
+    let root = handle(node(expression)?)?;
+    let column = column.map(|column| handle(node(column)?)).transpose()?;
+    with_schema(schema, false, |schema| {
+        let found = root.with(column.as_slice(), |tree, id, columns| {
+            let (scopes, order) = traverse_scope(tree.ast, id)?;
+            let Some(&scope) = with_unlisted(&scopes, &order).get(at) else {
+                return Err(SqlglotError::Optimize("the scope is gone".to_owned()));
+            };
+            let dialect = schema.dialect.clone();
+            let mut context = Context {
+                ast: tree.ast,
+                schema,
+                scopes,
+                dialect,
+            };
+            fun(&mut Resolver::new(scope), &mut context, columns)
+        });
+        found.map_err(|error| to_py(py, &error))
+    })
+}
+
+/// `Resolver.get_source_columns`.
+#[pyfunction]
+fn _source_columns(
+    expression: &Object<'_>,
+    at: usize,
+    schema: &Object<'_>,
+    name: &str,
+    only_visible: bool,
+) -> PyResult<Vec<String>> {
+    resolving(expression, at, schema, None, |resolver, context, _| {
+        resolver.get_source_columns(context, name, only_visible)
+    })
+}
+
+/// `Resolver.get_table`, as the identifier's name and whether it is quoted.
+#[pyfunction]
+fn _resolve_table(
+    expression: &Object<'_>,
+    at: usize,
+    schema: &Object<'_>,
+    column: &Object<'_>,
+    source_columns: Option<&Bound<'_, PyDict>>,
+) -> PyResult<Option<(String, bool)>> {
+    let given = source_columns
+        .map(|given| {
+            let mut found = Dict::default();
+            for (name, columns) in given {
+                found.set(&name.extract::<String>()?, columns.extract()?);
+            }
+            Ok::<_, PyErr>(found)
+        })
+        .transpose()?;
+    let column = Some(column);
+    resolving(
+        expression,
+        at,
+        schema,
+        column,
+        |resolver, context, columns| {
+            let Some(&column) = columns.first() else {
+                return Ok(None);
+            };
+            let table = resolver.get_table(context, column, given.as_ref())?;
+            Ok(table.map(|table| {
+                let quoted = context.ast.get(table, "quoted").truthy();
+                (context.ast.name(table).to_owned(), quoted)
+            }))
+        },
+    )
+}
+
 #[pyfunction]
 fn _scope_members<'py>(expression: &Object<'py>, at: usize) -> PyResult<Bound<'py, PyDict>> {
     let py = expression.py();
@@ -1782,6 +1865,8 @@ pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
         _isolate_table_selects,
         _canonicalize,
         _traverse_scope,
+        _source_columns,
+        _resolve_table,
         _scope_members,
         _ref_count,
         _is_null_extended,
