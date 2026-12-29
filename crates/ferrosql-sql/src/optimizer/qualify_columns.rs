@@ -520,12 +520,16 @@ fn expand_using(c: &mut Context<'_>, resolver: &mut Resolver) -> Res<Using> {
                 .iter()
                 .any(|key| c.ast.get(join, key).truthy())
         {
-            // `a, b JOIN c USING (k)` is `a, (b JOIN c USING (k))`, which is not modeled
+            // `a, b JOIN c USING (k)` is `a, (b JOIN c USING (k))`: the keys are not moved, and
+            // a later `USING` sees the tables after the comma only
             move_using = false;
+            ordered = vec![join_table.clone()];
+            columns = Dict::default();
         }
 
         // The order in which the left side outputs its columns
-        let mut left: Vec<String> = using.first.clone();
+        let seen = |name: &&String| columns.contains(name);
+        let mut left: Vec<String> = using.first.iter().filter(seen).cloned().collect();
         left.extend(
             columns
                 .0
@@ -597,7 +601,10 @@ fn expand_using(c: &mut Context<'_>, resolver: &mut Resolver) -> Res<Using> {
             }
             let table = table.unwrap_or_else(|| source_table.clone());
 
-            let known = column_tables.get(&name).cloned();
+            let known = column_tables.get(&name).map(|tables| {
+                let visible = tables.iter().filter(|&t| ordered.contains(t));
+                visible.cloned().collect::<Vec<_>>()
+            });
             let lhs = match known.filter(|tables| !tables.is_empty()) {
                 Some(tables) => coalesce_columns(c, &name, &tables)?,
                 None if i == 0 || count == 1 => c.column(&name, Some(Name::Str(&table)))?,

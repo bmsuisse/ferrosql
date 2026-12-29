@@ -158,6 +158,7 @@ them unless said otherwise. No `FIXES` entry:
   subquery in it would capture a name in the source it moves into.
 - [#9006](https://github.com/tobymao/sqlglot/issues/9006): a comma before a `RIGHT` or `FULL` join stays a comma,
   which binds looser than the join, and `merge_subqueries` does not move one under an outer `RIGHT` or `FULL` join, or merge a filtered source joined by one.
+  A `USING` after a comma reads the tables after that comma, sqlglot reads the first one which has the column.
 - [#8910](https://github.com/tobymao/sqlglot/issues/8910): `optimize` keeps an unused `LEFT JOIN` on unique keys
   whose types the engine casts apart (`'1'` and `'01'` both equal `1`). Without a schema the types are unknown and
   the join goes, as in sqlglot.

@@ -465,3 +465,22 @@ def test_constants_are_not_regrouped_around_a_float(expression: str) -> None:
     out = optimize(sql, schema=schema, dialect="duckdb").sql("duckdb")
 
     assert db.execute(out).fetchall() == db.execute(sql).fetchall()
+
+
+COMMA_USING = [
+    "SELECT count(*) FROM x AS t0, x AS t1 RIGHT JOIN x AS t2 USING (a)",
+    "SELECT t0.a, a, t2.b FROM x AS t0, y AS t1 FULL JOIN x AS t2 USING (a) ORDER BY ALL",
+    "SELECT t0.a, t2.b FROM y AS t0, y AS t1 JOIN x AS t2 USING (a) ORDER BY ALL",
+    "SELECT t0.a, t2.b FROM x AS t0 JOIN y AS t1 USING (a), y AS t3 RIGHT JOIN x AS t2 USING (a) ORDER BY ALL",
+]
+
+
+@pytest.mark.parametrize("sql", COMMA_USING)
+def test_using_after_a_comma_reads_the_tables_after_it(sql: str) -> None:
+    db = duckdb.connect()
+    db.execute("CREATE TABLE x(a INT, b INT); INSERT INTO x VALUES (1,2), (3,4), (5,6), (7,8)")
+    db.execute("CREATE TABLE y(a INT, b INT); INSERT INTO y VALUES (1,2), (3,9), (9,6)")
+    schema = {"x": {"a": "INT", "b": "INT"}, "y": {"a": "INT", "b": "INT"}}
+    out = optimize(sql, schema=schema, dialect="duckdb").sql("duckdb")
+
+    assert db.execute(out).fetchall() == db.execute(sql).fetchall()
