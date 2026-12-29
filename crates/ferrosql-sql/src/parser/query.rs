@@ -1193,7 +1193,7 @@ impl Parser {
             consume_pipe,
         } = args;
         let flags = self.flags;
-        if !schema && !is_db_reference && !consume_pipe && !joins {
+        if !schema && !is_db_reference && !consume_pipe && !joins && !self.at_spark_stream() {
             let index = self.index;
             if let Some(table) = self.parse_table_parts_fast(false)? {
                 let terminators = &flags.table_terminators;
@@ -1399,10 +1399,25 @@ impl Parser {
         Ok(Some(source))
     }
 
+    /// Spark reads `FROM STREAM t` too, but its tokenizer leaves STREAM a plain name.
+    fn at_spark_stream(&mut self) -> bool {
+        self.dialect.data.name == "spark"
+            && self.curr_type() == TokenType::VAR
+            && self.curr_upper() == "STREAM"
+            && matches!(
+                self.next_type(),
+                TokenType::VAR | TokenType::IDENTIFIER | TokenType::L_PAREN
+            )
+    }
+
     // py: parser.py::Parser._parse_stream
     pub fn parse_stream(&mut self) -> Res {
         let index = self.index;
-        if self.match_(TokenType::STREAM) {
+        let spark = self.at_spark_stream();
+        if spark {
+            self.advance();
+        }
+        if spark || self.match_(TokenType::STREAM) {
             if let Some(this) = self.try_parse(false, Option::is_some, |parser| {
                 parser.parse_table(TableArgs::default())
             })? {
@@ -1556,7 +1571,17 @@ impl Parser {
         {
             return Ok(None);
         }
-        let expressions = self.parse_csv(|parser| parser.parse_value(true))?;
+        let expressions = self.parse_csv(|parser| {
+            // a bare value takes no alias here: `VALUES 1, 2 AS t(a)` names the clause
+            let index = parser.index;
+            if !parser.peek(TokenType::L_PAREN) && parser.dialect.data.name != "clickhouse" {
+                if let Some(value) = parser.parse_assignment()? {
+                    return node!(parser, Kind::Tuple, expressions = vec![value]).map(Some);
+                }
+                parser.retreat(index);
+            }
+            parser.parse_value(true)
+        })?;
         let alias = self.parse_table_alias(None)?;
         if is_derived && !self.match_(TokenType::R_PAREN) {
             self.retreat(index);
@@ -2587,7 +2612,11 @@ impl Parser {
             return Ok(query);
         };
         let projections = self.projections(select);
+        let distinct = self.ast.get(select, "distinct").clone();
         let query = self.ast.query_select(query, &projections, false, true)?;
+        if distinct.truthy() && self.ast.is(query, Kind::Select) {
+            self.ast.set(query, "distinct", distinct);
+        }
         self.pipe_cte_of_all(query)
     }
 

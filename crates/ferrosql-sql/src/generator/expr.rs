@@ -3,6 +3,7 @@ use std::borrow::Cow;
 
 use crate::ast::{Ast, DType, Kind, NodeId, Value, str_repr};
 use crate::dialects::Dialect;
+use crate::dialects::GeneratorClass;
 use crate::dialects::helpers::{generator_format_time, unit_to_str};
 use crate::errors::SqlglotError;
 use crate::expressions::{Convert, Name, PyScalar};
@@ -1895,7 +1896,14 @@ impl Generator {
     // py: generator.py::Generator.collate_sql
     pub fn collate_sql(&mut self, id: NodeId) -> Sql {
         self.reach("collate_sql");
-        match self.flags.collate_is_func {
+        // Spark's operator takes only a name, a quoted collation needs the function form
+        let quoted = self.ast[id].meta.get("spark_call").truthy()
+            && self.class.lineage().contains(&GeneratorClass::Spark)
+            && self
+                .ast
+                .child(id, "expression")
+                .is_some_and(|name| self.ast.is_string(name));
+        match self.flags.collate_is_func || quoted {
             true => self.function_fallback_sql(id),
             false => self.binary(id, "COLLATE"),
         }
@@ -2236,6 +2244,17 @@ impl Generator {
     // py: generator.py::Generator.fromiso8601timestampnanos_sql
     // py: generator.py::Generator.tochar_sql
     pub fn fixed_cast_sql(&mut self, id: NodeId) -> Sql {
+        // Spark has TO_CHAR itself, and a cast would lose the format (docs/fixes.md)
+        if self.ast[id].meta.get("spark_call").truthy()
+            && self.ast.is(id, Kind::ToChar)
+            && self
+                .ast
+                .child(id, "format")
+                .is_some_and(|format| self.ast.is_string(format))
+            && self.class.lineage().contains(&GeneratorClass::Spark)
+        {
+            return self.function_fallback_sql(id);
+        }
         let to = match self.ast[id].kind {
             Kind::FromISO8601Date => DType::DATE,
             Kind::ToChar => DType::TEXT,
@@ -2986,7 +3005,10 @@ impl Generator {
 
     // py: generator.py::Generator.parsejson_sql
     pub fn parsejson_sql(&mut self, id: NodeId) -> Sql {
-        let Some(name) = self.flags.parse_json_name else {
+        // unlike the Spark 3 that sqlglot targets, Spark 4 has PARSE_JSON (docs/fixes.md)
+        let spark = self.class.lineage().contains(&GeneratorClass::Spark)
+            && self.ast[id].meta.get("spark_call").truthy();
+        let Some(name) = self.flags.parse_json_name.or(spark.then_some("PARSE_JSON")) else {
             return self.sql_key(id, "this");
         };
         let args = ["this", "expression"].map(|key| self.arg(id, key));

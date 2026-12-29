@@ -164,9 +164,17 @@ pub(super) fn temporary_storage_provider(
     id: NodeId,
 ) -> Result<NodeId, crate::errors::SqlglotError> {
     // spark2, spark, Databricks require a storage provider for temporary tables
+    let properties = helpers::required(ast, id, "properties")?;
+    let provided = ast.expressions(properties).iter().any(|property| {
+        property
+            .as_node()
+            .is_some_and(|property| ast.is(property, Kind::FileFormatProperty))
+    });
+    if provided {
+        return Ok(id);
+    }
     let parquet = ast.string("parquet");
     let provider = make!(ast, Kind::FileFormatProperty, this = parquet);
-    let properties = helpers::required(ast, id, "properties")?;
     ast.append(properties, "expressions", provider);
     Ok(id)
 }

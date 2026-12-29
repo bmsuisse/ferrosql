@@ -1300,7 +1300,15 @@ pub(crate) fn convert_type(ast: &mut Ast, dtype: DType, node: NodeId) -> NodeId 
 fn parse_create(p: &mut Parser) -> Res {
     const NON_TABLE_CREATABLES: [&str; 4] =
         ["STORAGE INTEGRATION", "TAG", "WAREHOUSE", "STREAMLIT"];
+    let or_alter = p.peek_text_seq(&["OR", "ALTER"]);
     let expression = p.parse_create_base()?;
+    // OR ALTER keeps the object's data, unlike the OR REPLACE the base parser reads it as
+    if or_alter
+        && let Some(node) = expression
+        && p.ast.is(node, Kind::Create)
+    {
+        p.ast.set(node, "replace", "ALTER");
+    }
     if let Some(node) = expression
         && p.ast.is(node, Kind::Create)
         && p.ast

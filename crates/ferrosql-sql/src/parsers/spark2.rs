@@ -121,6 +121,25 @@ fn build_trim(p: &mut Parser, args: &[NodeId], is_left: bool) -> NodeId {
     )
 }
 
+/// A string, or a bare word that is a known date part.
+fn names_unit(p: &Parser, unit: NodeId) -> bool {
+    match p.ast[unit].kind {
+        Kind::Literal => true,
+        Kind::Column | Kind::Var => {
+            let name = p.ast.name(unit).to_uppercase();
+            p.ast.child(unit, "table").is_none()
+                && (p.dialect.date_part(&name).is_some()
+                    // the mapping holds the other spellings only
+                    || matches!(
+                        name.as_str(),
+                        "YEAR" | "QUARTER" | "MONTH" | "WEEK" | "DAY" | "HOUR" | "MINUTE" | "SECOND"
+                            | "MILLISECOND" | "MICROSECOND"
+                    ))
+        }
+        _ => false,
+    }
+}
+
 // py: parsers/spark2.py::Spark2Parser.FUNCTIONS
 fn function(name: &str) -> Option<FunctionFn> {
     Some(match name {
@@ -146,16 +165,24 @@ fn function(name: &str) -> Option<FunctionFn> {
         "STRING" => |p, args| Ok(build_as_cast(p, DType::TEXT, &args)),
         "TIMESTAMP" => |p, args| Ok(build_as_cast(p, DType::TIMESTAMP, &args)),
         "DATE_TRUNC" => |p, args| {
+            // a column, parameter or call holds the unit at run time, so it must not
+            // turn into its own name (docs/fixes.md)
+            let spark = matches!(p.dialect.data.name, "spark" | "databricks");
+            let column = args
+                .first()
+                .copied()
+                .filter(|&unit| spark && !names_unit(p, unit));
             let unit = match args.first() {
+                Some(_) if column.is_some() => None,
                 Some(&unit) => Some(p.ast.var(Name::Node(unit))?),
                 None => Some(p.ast.var(Name::Str(""))?),
             };
-            Ok(make!(
-                p.ast,
-                Kind::TimestampTrunc,
-                this = arg(&args, 1),
-                unit
-            ))
+            let node = make!(p.ast, Kind::TimestampTrunc, this = arg(&args, 1), unit);
+            // set afterwards: the constructor reads a plain column as the unit's name
+            if let Some(column) = column {
+                p.ast.set(node, "unit", column);
+            }
+            Ok(node)
         },
         "DAYOFMONTH" => |p, args| Ok(of_date(p, Kind::DayOfMonth, &args)),
         "DAYOFWEEK" => |p, args| Ok(of_date(p, Kind::DayOfWeek, &args)),

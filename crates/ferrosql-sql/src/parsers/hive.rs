@@ -39,9 +39,7 @@ fn parser(table: Table, key: Key) -> Option<ParseFn> {
         return None;
     };
     Some(match (table, name) {
-        (Table::FunctionParser, "PERCENTILE") => {
-            |p| parse_distinct_arg_function(p, Kind::Quantile, 0)
-        }
+        (Table::FunctionParser, "PERCENTILE") => parse_percentile,
         (Table::FunctionParser, "PERCENTILE_APPROX") => {
             |p| parse_distinct_arg_function(p, Kind::ApproxQuantile, 0)
         }
@@ -82,6 +80,18 @@ pub(super) fn formatted_time(p: &mut Parser, args: &[NodeId], kind: Kind, defaul
     let dialect: &Dialect = &p.dialect;
     let format = default.then(|| dialect.time_format.trim_matches('\''));
     helpers::build_formatted_time(&mut p.ast, args, kind, dialect, format)
+}
+
+/// Quantile has no slot for the frequency of `PERCENTILE(col, p, freq)`, so that form is
+/// kept as written (docs/fixes.md).
+fn parse_percentile(p: &mut Parser) -> Res {
+    let args = p.parse_distinct_args(0)?;
+    if args.len() > 2 {
+        let name = "PERCENTILE".to_owned();
+        return node!(p, Kind::AnonymousAggFunc, this = name, expressions = args).map(Some);
+    }
+    let args = args.into_iter().map(Value::Node).collect();
+    Ok(Some(p.ast.from_arg_list(Kind::Quantile, args)))
 }
 
 // py: parsers/hive.py::HiveParser.FUNCTIONS

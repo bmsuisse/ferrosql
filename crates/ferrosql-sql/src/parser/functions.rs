@@ -294,6 +294,19 @@ impl Parser {
 
         if let Some(node) = result {
             self.ast.add_comments(node, &comments, false);
+            // Calls written in Spark keep what sqlglot drops on the way to Spark (docs/fixes.md)
+            const KEPT: [Kind; 5] = [
+                Kind::ParseJSON,
+                Kind::Collate,
+                Kind::ArgMax,
+                Kind::ArgMin,
+                Kind::ToChar,
+            ];
+            if matches!(self.dialect.data.name, "spark" | "databricks")
+                && self.ast.is_any(node, &KEPT)
+            {
+                self.ast[node].meta.insert("spark_call".into(), true);
+            }
         }
 
         if parser_entry.is_some() {
@@ -1461,11 +1474,19 @@ impl Parser {
     // py: parser.py::Parser._parse_json_key_value
     pub fn parse_json_key_value(&mut self) -> Res {
         self.reach("_parse_json_key_value");
-        self.match_text_seq(&["KEY"]);
+        // `key` and `value` are also column names: keywords only when an operand follows
+        if !matches!(
+            self.next_type(),
+            TokenType::COMMA | TokenType::COLON | TokenType::R_PAREN
+        ) {
+            self.match_text_seq(&["KEY"]);
+        }
         let key = self.parse_column()?;
         let separators = self.flags.json_key_value_separator_tokens;
         self.match_set(&separators);
-        self.match_text_seq(&["VALUE"]);
+        if !matches!(self.next_type(), TokenType::COMMA | TokenType::R_PAREN) {
+            self.match_text_seq(&["VALUE"]);
+        }
         let value = self.parse_bitwise()?;
         if key.is_none() && value.is_none() {
             return Ok(None);

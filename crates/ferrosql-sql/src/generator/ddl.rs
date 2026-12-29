@@ -465,7 +465,10 @@ impl Generator {
         )?);
         let index_sql = indexes + &index_props;
 
-        let replace = word(self.flag(id, "replace"), " OR REPLACE");
+        let replace = match self.ast.get(id, "replace").as_str() {
+            Some("ALTER") => " OR ALTER",
+            _ => word(self.flag(id, "replace"), " OR REPLACE"),
+        };
         let refresh = word(self.flag(id, "refresh"), " OR REFRESH");
         let unique = word(self.flag(id, "unique"), " UNIQUE");
         let clustered = match self.ast.get(id, "clustered") {

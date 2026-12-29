@@ -157,3 +157,36 @@ must not lose one.
   `END` is an error. `ALTER TABLE t DELETE x`, which is not T-SQL, gives an `ALTER` command and a `Delete`.
 - T-SQL: `PRIMARY KEY CLUSTERED` and `NONCLUSTERED` need no column list.
 - PostgreSQL: `'a'`, a newline and `'b'` are one string `'ab'` (sqlglot writes `CONCAT`), also for `E'..'`.
+
+## Databricks, Spark, Snowflake and BigQuery statements from the vendor docs
+
+sqlglot drops or changes text in these. Where only Spark is named, it holds for SQL written in Spark or Databricks;
+a `PARSE_JSON`, `MAX_BY`, `TO_CHAR` or `COLLATE` of another source is written as sqlglot writes it.
+
+- Snowflake `CREATE OR ALTER` stays; reading it as `OR REPLACE` would recreate the object and lose its data
+  (<https://docs.snowflake.com/en/sql-reference/sql/create-or-alter>).
+- Spark `FROM STREAM t` is a stream, not a table `STREAM` aliased `t`
+  (<https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-syntax-qry-select-table-reference>).
+- Spark `DESCRIBE FUNCTION` and `DESCRIBE SCHEMA` keep the object kind, without which a table is described
+  (<https://spark.apache.org/docs/latest/sql-ref-syntax-aux-describe-function.html>).
+- Spark keeps the count of `MAX_BY` and `MIN_BY`, `PARSE_JSON`, the format of `TO_CHAR` and the frequency of
+  `PERCENTILE` (<https://docs.databricks.com/aws/en/sql/language-manual/functions/max_by>,
+  <https://docs.databricks.com/aws/en/sql/language-manual/functions/parse_json>,
+  <https://docs.databricks.com/aws/en/sql/language-manual/functions/to_char>,
+  <https://docs.databricks.com/aws/en/sql/language-manual/functions/percentile>).
+- Spark `DATE_TRUNC(unit, ts)` with a column or parameter as unit keeps it instead of its name
+  (<https://docs.databricks.com/aws/en/sql/language-manual/functions/date_trunc>).
+- Spark writes a quoted collation as `COLLATE(x, 'name')`; its operator takes only a name
+  (<https://docs.databricks.com/aws/en/sql/language-manual/functions/collate>).
+- `VALUES 1, 2 AS t(a)` without parentheses: the alias names the table, not the last value
+  (<https://spark.apache.org/docs/latest/sql-ref-syntax-qry-select-inline-table.html>).
+- CTEs stay in their subqueries when two share a name, since moving them up would rebind the references
+  (<https://spark.apache.org/docs/latest/sql-ref-syntax-qry-select-cte.html>).
+- Spark `CREATE OR REPLACE TEMP TABLE .. AS` keeps `OR REPLACE` as a temporary view, and a temporary table
+  which has a `USING` gets no second one.
+- BigQuery: `|> SELECT DISTINCT` keeps `DISTINCT`
+  (<https://cloud.google.com/bigquery/docs/reference/standard-sql/pipe-syntax>), `JSON_OBJECT(key, value)` reads
+  two columns and `SET x = DEFAULT` is not the column `` `DEFAULT` ``
+  (<https://cloud.google.com/bigquery/docs/reference/standard-sql/dml-syntax>).
+- Snowflake `ALTER VIEW .. SET SECURE` keeps `SECURE`, and `AS (expr) NOT NULL` is a virtual column which is not
+  null, not the negation of `expr IS NULL` (<https://docs.snowflake.com/en/sql-reference/sql/create-table>).
