@@ -407,14 +407,6 @@ impl Generator {
     /// accepted. Elsewhere `GETDATE()`, a `datetime`, stays.
     fn takes_a_date(&mut self, id: NodeId) -> bool {
         const DATE_UNITS: [&str; 5] = ["DAY", "WEEK", "MONTH", "QUARTER", "YEAR"];
-        const TIMESTAMPS: [DType; 6] = [
-            DType::DATETIME,
-            DType::DATETIME2,
-            DType::TIMESTAMP,
-            DType::TIMESTAMPNTZ,
-            DType::TIMESTAMPLTZ,
-            DType::TIMESTAMPTZ,
-        ];
         if let &Value::Bool(known) = self.ast[id].meta.get(TAKES_DATE) {
             return known;
         }
@@ -427,9 +419,7 @@ impl Generator {
                 Kind::Paren | Kind::Alias => self.takes_a_date(parent),
                 // a column of the result; one of a subquery may be computed with
                 Kind::Select => self.ast[parent].parent.is_none(),
-                Kind::Cast | Kind::TryCast => {
-                    self.ast.is_type(parent, TEXT_TYPES) || self.ast.is_type(parent, &TIMESTAMPS)
-                }
+                Kind::Cast | Kind::TryCast => self.ast.is_type(parent, TEXT_TYPES),
                 Kind::Add | Kind::Sub if self.is_date(parent) => self.takes_a_date(parent),
                 // the other side of a `DATEDIFF`
                 Kind::Sub => ["this", "expression"].iter().all(|key| {
@@ -446,7 +436,7 @@ impl Generator {
                         })
                         && self.takes_a_date(parent)
                 }
-                _ => self.ast.is(parent, Kind::Predicate),
+                _ => kind != Kind::Is && self.ast.is(parent, Kind::Predicate),
             },
         };
         self.ast[id].meta.insert(TAKES_DATE.into(), known);

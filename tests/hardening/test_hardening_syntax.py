@@ -450,6 +450,13 @@ def test_arithmetic_on_the_tsql_current_date(sql: str, out: str) -> None:
         ),
         ("snowflake", "SELECT DATEADD(HOUR, 1, CURRENT_DATE)", "SELECT DATEADD(HOUR, 1, GETDATE())"),
         ("postgres", "SELECT CAST(CURRENT_DATE - 1 AS INT)", "SELECT CAST(GETDATE() - 1 AS INTEGER)"),
+        # the casts which a translation adds are not an invitation
+        (
+            "tsql",
+            "SELECT DATEDIFF(HOUR, d, CURRENT_DATE) FROM t",
+            "SELECT DATEDIFF(HOUR, CAST(d AS DATETIME2), CAST(GETDATE() AS DATETIME2)) FROM t",
+        ),
+        ("databricks", "SELECT current_date() IS NULL", "SELECT GETDATE() IS NULL"),
         # the days between two dates are a number
         (
             "postgres",
