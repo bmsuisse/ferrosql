@@ -1,8 +1,8 @@
 //! What the parser notes for the generator's fixes; see `docs/fixes.md`.
 
 use crate::ast::{
-    DType, FROM_DUCKDB, FROM_SPARK, GROUP_SYNTAX, GROUPED, GroupSyntax, Kind, LIKE_ESCAPE, NodeId, VALUE_WORD,
-    VALUE_WORDS,
+    DType, FROM_DUCKDB, FROM_SPARK, GROUP_SYNTAX, GROUPED, GroupSyntax, Kind, LIKE_ESCAPE, NodeId,
+    VALUE_WORD, VALUE_WORDS,
 };
 use crate::dialects::ParserClass;
 
@@ -163,10 +163,17 @@ impl Parser {
         if self.dialect.data.name == "duckdb" && self.ast.is_any(call, &meaning) {
             self.ast[call].meta.insert(FROM_DUCKDB.into(), true);
         }
-        if self
-            .ast
-            .is_any(call, &[Kind::StrPosition, Kind::Quantile, Kind::Reduce, Kind::TimestampTrunc, Kind::ArrayFilter, Kind::Transform])
-        {
+        if self.ast.is_any(
+            call,
+            &[
+                Kind::StrPosition,
+                Kind::Quantile,
+                Kind::Reduce,
+                Kind::TimestampTrunc,
+                Kind::ArrayFilter,
+                Kind::Transform,
+            ],
+        ) {
             self.note_spark(call);
         }
         // the fields of a date are named and counted differently

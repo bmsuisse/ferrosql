@@ -3,7 +3,7 @@
 use super::statement::SelectArgs;
 use super::{Parser, ParserOptions, Res, create_compact, upper_is, upper_text, with_upper};
 use crate::ast::nodes;
-use crate::ast::{ORDINALITY, Ast, Kind, NodeId, Value};
+use crate::ast::{Ast, Kind, NodeId, ORDINALITY, Value};
 use crate::dialects::{Dialect, Entry, ParserClass, TokenSet};
 use crate::errors::{ParseError, SqlglotError};
 use crate::expressions::{JoinOptions, Name, PyScalar};

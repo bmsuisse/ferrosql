@@ -1,7 +1,7 @@
 use super::{Expressions, Generator, Sql, csv, is_space, prefixed, push_prefixed};
 use std::borrow::Cow;
 
-use crate::ast::{LIKE_ESCAPE, Ast, DType, FROM_SPARK, Kind, NodeId, Value, str_repr};
+use crate::ast::{Ast, DType, FROM_SPARK, Kind, LIKE_ESCAPE, NodeId, Value, str_repr};
 use crate::dialects::helpers::{generator_format_time, unit_to_str};
 use crate::dialects::{Dialect, GeneratorClass};
 use crate::errors::SqlglotError;

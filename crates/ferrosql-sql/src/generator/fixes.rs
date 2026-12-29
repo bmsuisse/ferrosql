@@ -1,14 +1,14 @@
 use crate::ast::{
-    DType, FROM_DUCKDB, FROM_SPARK, GROUP_SYNTAX, GROUPED, GroupSyntax, Kind, LIKE_ESCAPE, NodeId, VALUE_WORD,
-    VALUE_WORDS, Value, nodes,
+    DType, FROM_DUCKDB, FROM_SPARK, GROUP_SYNTAX, GROUPED, GroupSyntax, Kind, LIKE_ESCAPE, NodeId,
+    VALUE_WORD, VALUE_WORDS, Value, nodes,
 };
 use crate::dialects::GeneratorClass;
 
 use super::{Generator, Sql};
-use crate::dialects::helpers::int_value;
-use crate::expressions::Convert;
 use crate::dialects::PropertiesLocation;
+use crate::dialects::helpers::int_value;
 use crate::errors::SqlglotError;
+use crate::expressions::Convert;
 
 /// `pg_get_keywords()` of PostgreSQL 18, categories R and T: no plain name (docs/fixes.md).
 const POSTGRES_RESERVED: &[&str] = &[
@@ -1048,7 +1048,9 @@ impl Generator {
                 self.unquote_variant_string(id);
                 Ok(None)
             }
-            Kind::DateTrunc | Kind::TimestampTrunc if self.ast[id].meta.get(FROM_SPARK).truthy() => {
+            Kind::DateTrunc | Kind::TimestampTrunc
+                if self.ast[id].meta.get(FROM_SPARK).truthy() =>
+            {
                 self.spell_unit(id);
                 Ok(None)
             }
@@ -1384,10 +1386,9 @@ impl Generator {
     fn duckdb_string_bounds(&mut self, id: NodeId) -> Result<(), super::SqlglotError> {
         match self.ast[id].kind {
             Kind::Left | Kind::Right => {
-                let (Some(this), Some(count)) = (
-                    self.ast.child(id, "this"),
-                    self.ast.child(id, "expression"),
-                ) else {
+                let (Some(this), Some(count)) =
+                    (self.ast.child(id, "this"), self.ast.child(id, "expression"))
+                else {
                     return Ok(());
                 };
                 let Some(dropped @ ..0) = int_value(&self.ast, count) else {
@@ -1413,7 +1414,9 @@ impl Generator {
                     return Ok(());
                 }
                 let length = match int_value(&self.ast, length) {
-                    Some(length) => self.ast.number(&length.saturating_sub(1).max(0).to_string()),
+                    Some(length) => self
+                        .ast
+                        .number(&length.saturating_sub(1).max(0).to_string()),
                     None => {
                         let one = Convert::Node(self.ast.number("1"));
                         self.ast.binop(length, Kind::Sub, &one, false)
@@ -1436,10 +1439,9 @@ impl Generator {
         let Some(lambda) = lambda.filter(|&lambda| self.ast.is(lambda, Kind::Lambda)) else {
             return;
         };
-        let (&[_, Value::Node(index)], Some(body)) = (
-            self.ast.expressions(lambda),
-            self.ast.child(lambda, "this"),
-        ) else {
+        let (&[_, Value::Node(index)], Some(body)) =
+            (self.ast.expressions(lambda), self.ast.child(lambda, "this"))
+        else {
             return;
         };
         let (ast, offset) = (&self.ast, self.dialect.index_offset);
@@ -1545,7 +1547,10 @@ impl Generator {
         }
         // `FM` asks for no padding, `%A` never pads.
         let mut names = written.replace("FM%uay", "%A").replace("%uy", "%a");
-        if ["%uay", "%uAY", "%uY"].iter().any(|name| names.contains(name)) {
+        if ["%uay", "%uAY", "%uY"]
+            .iter()
+            .any(|name| names.contains(name))
+        {
             self.unsupported("Day names are neither padded with blanks nor upper case")?;
             names = names
                 .replace("%uay", "%A")
@@ -1559,10 +1564,7 @@ impl Generator {
     /// Spark's `date_part` and `EXTRACT` where DuckDB reads the field otherwise or not at all.
     fn spark_date_part(&mut self, id: NodeId) -> Result<Option<String>, super::SqlglotError> {
         let (field, date) = match (self.ast[id].kind, self.ast.expressions(id)) {
-            (Kind::Extract, _) => (
-                self.ast.child(id, "this"),
-                self.ast.child(id, "expression"),
-            ),
+            (Kind::Extract, _) => (self.ast.child(id, "this"), self.ast.child(id, "expression")),
             (_, &[Value::Node(field), Value::Node(date)]) if self.ast.is(field, Kind::Literal) => {
                 (Some(field), Some(date))
             }

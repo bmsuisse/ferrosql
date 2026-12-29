@@ -1,6 +1,6 @@
 use super::{Expressions, Generator, GeneratorOptions, Sql, csv, is_space};
 use super::{prefixed, push_prefixed, push_spaced, spaced};
-use crate::ast::{ORDINALITY, Ast, Kind, NodeId, Value};
+use crate::ast::{Ast, Kind, NodeId, ORDINALITY, Value};
 use crate::dialects::Dialect;
 use crate::dialects::helpers::{boolean, is_outer_generator};
 use crate::errors::SqlglotError;
