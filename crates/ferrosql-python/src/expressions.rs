@@ -19,6 +19,7 @@ use ferrosql_core::expressions::{ExprError, PyScalar};
 use ferrosql_core::generator::{Generator, GeneratorOptions};
 use ferrosql_core::helper;
 use ferrosql_core::parser::Parser;
+use ferrosql_core::trie::FastMap;
 use pyo3::exceptions::{
     PyAssertionError, PyKeyError, PyNotImplementedError, PyRecursionError, PyRuntimeError,
     PyTypeError, PyValueError,
@@ -63,7 +64,7 @@ struct Registry {
     /// By `Subclass::id`.
     subclasses: HashMap<usize, Py<PyType>>,
     /// The object of each node that has one, weakly, and its address.
-    objects: HashMap<Handle, (Py<PyWeakrefReference>, usize)>,
+    objects: FastMap<Handle, (Py<PyWeakrefReference>, usize)>,
     /// Arg names of expression classes, which a [`Subclass`] borrows for ever.
     keys: HashSet<&'static str>,
 }
