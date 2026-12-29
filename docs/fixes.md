@@ -162,6 +162,9 @@ them unless said otherwise. No `FIXES` entry:
 - [#9605](https://github.com/tobymao/sqlglot/issues/9605): `lineage` follows a column of `UNION BY NAME` by its
   name, and knows the columns only the right operand has. It still raises, as sqlglot's tests pin, for a column of
   the left operand which a narrower right one lacks.
+- [#9717](https://github.com/tobymao/sqlglot/issues/9717): SQLite binds `||` tighter than arithmetic, so its output
+  parenthesizes the operands it would take apart. Not among comparisons: SQLite's `a = b LIKE c` is read as
+  PostgreSQL groups it and is written back as is.
 
 A literal index between 0-based and 1-based dialects (`x[1]` of DuckDB, Postgres or Presto to Spark or Databricks,
 and `x[0]` of Spark or Databricks back), where sqlglot shifts only what it sees to be a list:

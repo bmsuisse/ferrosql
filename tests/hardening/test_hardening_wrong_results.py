@@ -277,3 +277,33 @@ def test_emulated_filter_runs_before_order_and_limit(sql, write):
     got = (lite if write == "sqlite" else source).execute(out).fetchall()
     # A `*` also returns the row number of the emulation, as in sqlglot
     assert [tuple(row[: len(want[0])]) for row in got] == want, out
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "i + j || ' USD'",
+        "i * j || ' USD'",
+        "'n' || i + j",
+        "i || j * 2",
+        "i & j || 'x'",
+        "(i || j) < i || j + 1",
+        "i = (j = 0)",
+        "concat(i + 1, 'x')",
+        "concat_ws('-', i * 2, j - 1)",
+    ],
+)
+@pytest.mark.parametrize("read", ["duckdb", "postgres"])
+def test_sqlite_operators_keep_their_grouping(read, expression):
+    """SQLite binds `||` tighter than arithmetic (sqlglot #9717)."""
+    source, lite = duckdb.connect(), sqlite3.connect(":memory:")
+    for con in (source, lite):
+        con.execute("CREATE TABLE t (i INT, j INT)")
+        con.executemany("INSERT INTO t VALUES (?, ?)", [(7, 2), (-7, 3), (12, 0)])
+    sql = f"SELECT {expression} AS v FROM t"
+    out = ferrosql.transpile(sql, read, "sqlite")[0]
+
+    def rows(con, query):
+        return [str(int(v) if isinstance(v, bool) else v) for (v,) in con.execute(query).fetchall()]
+
+    assert rows(lite, out) == rows(source, sql), out

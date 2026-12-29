@@ -160,6 +160,70 @@ const DATETIME_TYPES: [DType; 5] = [
 const DATE_TYPES: [DType; 2] = [DType::DATE, DType::DATE32];
 const TIME_TYPES: [DType; 2] = [DType::TIME, DType::TIMETZ];
 
+/// How tightly SQLite binds what `kind` writes; `u8::MAX` for what stands by itself.
+/// <https://www.sqlite.org/lang_expr.html>
+fn precedence(kind: Kind) -> u8 {
+    match kind {
+        Kind::Or => 0,
+        Kind::And => 1,
+        Kind::Not => 2,
+        Kind::EQ
+        | Kind::NEQ
+        | Kind::Is
+        | Kind::NullSafeEQ
+        | Kind::NullSafeNEQ
+        | Kind::In
+        | Kind::Like
+        | Kind::ILike
+        | Kind::Glob
+        | Kind::Between
+        | Kind::RegexpLike => 3,
+        Kind::LT | Kind::LTE | Kind::GT | Kind::GTE => 4,
+        Kind::BitwiseAnd | Kind::BitwiseOr | Kind::BitwiseLeftShift | Kind::BitwiseRightShift => 5,
+        Kind::Add | Kind::Sub => 6,
+        Kind::Mul | Kind::Div | Kind::Mod => 7,
+        // `||`
+        Kind::DPipe | Kind::Concat | Kind::ConcatWs => 8,
+        Kind::Collate => 9,
+        Kind::Neg | Kind::BitwiseNot => 10,
+        _ => u8::MAX,
+    }
+}
+
+/// Parenthesizes the operands which SQLite would take apart: it binds `||` tighter than
+/// arithmetic, unlike PostgreSQL and DuckDB (sqlglot #9717).
+pub(crate) fn parenthesize(ast: &mut crate::ast::Ast, root: NodeId) {
+    let all: Vec<_> = ast.walk(root, true).collect();
+    for node in all {
+        let kind = ast[node].kind;
+        // The connectors come with their parentheses
+        let own = precedence(kind);
+        if own == u8::MAX || own < 2 {
+            continue;
+        }
+        let operands: Vec<_> = match kind {
+            Kind::Concat | Kind::ConcatWs => nodes(ast, node, "expressions"),
+            _ => ["this", "expression", "low", "high"]
+                .into_iter()
+                .filter_map(|key| ast.child(node, key))
+                .collect(),
+        };
+        let left = ast.child(node, "this");
+        for operand in operands {
+            let inner = precedence(ast[operand].kind);
+            // An equal one on the right regroups, except in a chain of `||`. Not among comparisons:
+            // `a = b LIKE c` is read from SQLite text as PostgreSQL groups it, which is written back
+            let right = !matches!(kind, Kind::Concat | Kind::ConcatWs) && left != Some(operand);
+            if inner < own || (inner == own && right && !matches!(own, 3 | 8)) {
+                // `paren` would move the operand before it can be replaced
+                let wrapped = ast.push(Kind::Paren);
+                ast.replace(operand, wrapped);
+                ast.set(wrapped, "this", operand);
+            }
+        }
+    }
+}
+
 fn child(g: &Generator, id: NodeId, key: &str) -> Result<NodeId, SqlglotError> {
     g.ast
         .child(id, key)
