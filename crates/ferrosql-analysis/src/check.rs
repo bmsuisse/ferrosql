@@ -796,7 +796,14 @@ impl Checker<'_, '_, '_, '_> {
                     return;
                 }
                 let span = self.report.span(self.analysis.ast, &identifiers);
-                let found: Vec<String> = found.iter().map(|r| self.analysis.describe(r)).collect();
+                let tables: Vec<String> = found.iter().map(|r| self.analysis.describe(r)).collect();
+                // One table read twice is told apart by its aliases
+                let twice = |table| tables.iter().filter(|&other| other == table).count() > 1;
+                let found: Vec<String> = tables
+                    .iter()
+                    .zip(&found)
+                    .map(|(table, r)| if twice(table) { &r.name } else { table }.clone())
+                    .collect();
                 let message = format!("column '{first}' is ambiguous between {}", found.join(", "));
                 self.report
                     .suggest(DiagnosticKind::AmbiguousColumn, span, message, found);
