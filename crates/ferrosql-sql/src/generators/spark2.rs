@@ -206,6 +206,8 @@ fn date_trunc_sql(g: &mut Generator, id: NodeId) -> Sql {
             }
             "ISOWEEK" => unit = Some(g.ast.string("WEEK")),
             "YEAR" | "YYYY" | "YY" | "QUARTER" | "MONTH" | "MM" | "MON" | "WEEK" => {}
+            // reported above
+            "WEEK_OF_MONTH" | "WEEK_OF_YEAR" => {}
             name => g.unsupported(&format!("Spark cannot truncate a date to {name}"))?,
         }
     }

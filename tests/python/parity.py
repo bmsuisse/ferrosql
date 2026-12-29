@@ -87,6 +87,8 @@ REWRITTEN = {"DATE_TRUNC(x, ISOWEEK)": ("TRUNC(x, \'ISOWEEK\')", "TRUNC(x, \'WEE
 # test_hardening_wrong_results.py asserts what ferrosql gives instead.
 WRONG_RESULTS = (
     "x + 1.5 = 3",
+    # test_hardening_functions.py: Spark binds `&` above `|`
+    "a DIV b < 1 AND a % b = 0 AND a & b | c ^ d << e >> f > 0",
     "SELECT x[1] FROM (SELECT [1] AS x, [2] AS x) AS s",
     "SELECT y.x[1] FROM (SELECT [1] AS x) AS s",
     ("1.5 / 0.5", "duckdb"),

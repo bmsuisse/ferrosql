@@ -964,7 +964,7 @@ impl Generator {
     fn group_looser_bitwise(&mut self, mut node: NodeId, mut level: u8) {
         // down the left side, as a chain of one operator is written in one go
         while let Some(left) = self.ast.child(node, "this") {
-            let Some(below) = self.ast[left].kind.spark_bitwise_level() else {
+            let Some(below @ ..3) = self.ast[left].kind.spark_bitwise_level() else {
                 return;
             };
             if below < level {
@@ -990,7 +990,8 @@ impl Generator {
         if self.ast[id].meta.get(FROM_DUCKDB).truthy() {
             self.duckdb_string_bounds(id)?;
         }
-        if let Some(level) = self.ast[id].kind.spark_bitwise_level() {
+        // not for a shift, which Spark writes as a call
+        if let Some(level @ ..3) = self.ast[id].kind.spark_bitwise_level() {
             self.group_looser_bitwise(id, level);
         }
         if !self.ast[id].meta.get(FROM_SPARK).truthy() {

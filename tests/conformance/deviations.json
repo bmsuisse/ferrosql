@@ -55,7 +55,8 @@
     "file": "tests/dialects/test_dialect.py",
     "sqlglot": "TRUNC(x, 'DAY')\",\n                \"doris\"",
     "ferrosql": "CAST(x AS DATE)\",\n                \"doris\"",
-    "tree": "DateTrunc(\n  unit=Literal(this='DAY', is_string=True),\n  this=Column(\n    this=Identifier(this=x, quoted=False)))"
+    "tree": "DateTrunc(\n  unit=Literal(this='DAY', is_string=True),\n  this=Column(\n    this=Identifier(this=x, quoted=False)))",
+    "expect": {"sql": "CAST(x AS DATE)", "tree": "DateTrunc(\n  unit=Literal(this='DAY', is_string=True),\n  this=Column(\n    this=Identifier(this=x, quoted=False)))"}
   },
   {
     "why": "Spark counts a lambda's index from 0 and DuckDB from 1, so `i` is `(i - 1)`; sqlglot copies it.",
