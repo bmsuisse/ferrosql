@@ -294,6 +294,17 @@ impl Parser {
 
         if let Some(node) = result {
             self.ast.add_comments(node, &comments, false);
+            // Calls written in Spark keep what sqlglot drops on the way to Spark (docs/fixes.md)
+            const KEPT: [Kind; 5] = [
+                Kind::ParseJSON,
+                Kind::Collate,
+                Kind::ArgMax,
+                Kind::ArgMin,
+                Kind::ToChar,
+            ];
+            if self.ast.is_any(node, &KEPT) {
+                self.note_spark(node);
+            }
         }
 
         if parser_entry.is_some() {
@@ -1461,11 +1472,25 @@ impl Parser {
     // py: parser.py::Parser._parse_json_key_value
     pub fn parse_json_key_value(&mut self) -> Res {
         self.reach("_parse_json_key_value");
-        self.match_text_seq(&["KEY"]);
+        // `KEY k VALUE v` is read first; only where that fails is `key` a column, as in
+        // postgres `JSON_OBJECT(key VALUE value)`
+        let pair = self.try_parse(false, Option::is_some, |p| p.key_value_pair(true))?;
+        match pair {
+            Some(_) => Ok(pair),
+            None => self.key_value_pair(false),
+        }
+    }
+
+    fn key_value_pair(&mut self, keyword: bool) -> Res {
+        if keyword {
+            self.match_text_seq(&["KEY"]);
+        }
         let key = self.parse_column()?;
         let separators = self.flags.json_key_value_separator_tokens;
-        self.match_set(&separators);
-        self.match_text_seq(&["VALUE"]);
+        // `value` after a separator is a column
+        if !self.match_set(&separators) {
+            self.match_text_seq(&["VALUE"]);
+        }
         let value = self.parse_bitwise()?;
         if key.is_none() && value.is_none() {
             return Ok(None);

@@ -2,6 +2,7 @@
 
 use super::{Expressions, Generator, Sql, SqlFn};
 use crate::ast::{Kind, NodeId, Value};
+use crate::dialects::GeneratorClass;
 
 pub(super) fn method(kind: Kind) -> Option<SqlFn> {
     Some(match kind {
@@ -394,8 +395,21 @@ impl Generator {
             ""
         };
         let this = self.sql_key(id, "this")?;
+        // DESCRIBE alone looks for a table, so Spark's other objects keep their kind
+        // (docs/fixes.md)
+        let kind = match self.str_of(id, "kind")?.to_uppercase() {
+            kind if matches!(
+                kind.as_str(),
+                "FUNCTION" | "PROCEDURE" | "SCHEMA" | "DATABASE"
+            ) && self.class.lineage().contains(&GeneratorClass::Hive)
+                && !self.ast[id].meta.get("kind_is_name").truthy() =>
+            {
+                format!(" {kind}")
+            }
+            _ => String::new(),
+        };
         Ok(format!(
-            "DESCRIBE{style}{format} {this}{partition}{as_json}"
+            "DESCRIBE{kind}{style}{format} {this}{partition}{as_json}"
         ))
     }
 

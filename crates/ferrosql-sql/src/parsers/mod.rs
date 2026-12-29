@@ -238,17 +238,19 @@ pub(super) fn from_args(p: &mut Parser, kind: Kind, args: Vec<NodeId>) -> NodeId
     p.ast.from_arg_list(kind, args)
 }
 
+/// A bare `month` stays the unit, as in sqlglot; any other column is read at run time.
+pub(super) fn is_bare_unit(p: &Parser, unit: NodeId) -> bool {
+    let name = p.ast.name(unit).to_uppercase();
+    p.ast.child(unit, "table").is_none() && p.dialect.valid_interval_units.contains(&name.as_str())
+}
+
 /// `date_trunc(unit, t)` with a column as `unit` reads the column; a trunc node makes it a unit name.
 pub(super) fn column_unit_trunc(p: &mut Parser, args: &[NodeId]) -> Option<NodeId> {
     let &[unit, _] = args else { return None };
     if !p.ast.is(unit, Kind::Column) {
         return None;
     }
-    // A bare `month` stays the unit, as in sqlglot.
-    let name = p.ast.name(unit).to_uppercase();
-    if p.ast.child(unit, "table").is_none()
-        && p.dialect.valid_interval_units.contains(&name.as_str())
-    {
+    if is_bare_unit(p, unit) {
         return None;
     }
     Some(helpers::anonymous(

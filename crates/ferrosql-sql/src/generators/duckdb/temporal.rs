@@ -402,13 +402,21 @@ pub(super) fn timestamp_trunc(g: &mut Generator, id: NodeId) -> Sql {
     let trunc = |g: &mut Generator, this: NodeId| -> Res {
         match week {
             Some(start) => week_trunc(g, this, start, true, false),
-            None => Ok(make!(
-                g.ast,
-                Kind::DateTrunc,
-                unit,
-                this,
-                century_from_zero = century.clone()
-            )),
+            None => {
+                let column = unit.filter(|&unit| g.ast.is(unit, Kind::Column));
+                let node = make!(
+                    g.ast,
+                    Kind::DateTrunc,
+                    unit,
+                    this,
+                    century_from_zero = century.clone()
+                );
+                // set afterwards: the constructor reads a plain column as the unit's name
+                if let Some(column) = column {
+                    g.ast.set(node, "unit", column);
+                }
+                Ok(node)
+            }
         }
     };
     if date_unit && let Some(zone) = zone {

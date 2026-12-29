@@ -1332,7 +1332,18 @@ impl Parser {
                 || self.next_type() == TokenType::L_PAREN)
         {
             self.advance();
-            let this = self.parse_disjunction()?;
+            let mut this = self.parse_disjunction()?;
+            // `AS (x) NOT NULL` ends in a column constraint, not in a negated `x IS NULL`
+            if self.index >= 3
+                && self.token(self.index - 3).token_type == TokenType::R_PAREN
+                && self.token(self.index - 2).token_type == TokenType::NOT
+                && self.token(self.index - 1).token_type == TokenType::NULL
+                && let Some(negated) = this.filter(|&node| self.ast.is(node, Kind::Not))
+                && let Some(is) = self.ast.child(negated, "this")
+            {
+                this = self.ast.child(is, "this");
+                self.retreat(self.index - 2);
+            }
             let persisted =
                 self.match_texts(&["STORED", "VIRTUAL"]) && self.prev_upper() == "STORED";
             let computed = make!(self.ast, Kind::ComputedColumnConstraint, this, persisted);
