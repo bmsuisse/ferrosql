@@ -17,8 +17,8 @@ impl Parser {
         let using: Value = match self.match_(TokenType::USING) {
             true => self
                 .parse_csv(|parser| {
-                    let column = parser.parse_column()?;
-                    parser.parse_alias(column, false)
+                    let aggregate = parser.parse_disjunction()?;
+                    parser.parse_alias(aggregate, false)
                 })?
                 .into(),
             false => false.into(),

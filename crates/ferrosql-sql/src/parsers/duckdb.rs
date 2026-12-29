@@ -1,7 +1,10 @@
 //! DuckDB parser rules.
 
 use super::arg;
-use super::{FunctionFn, Key, ParseFn, ParserPort, RangeFn, Table, formatted_time, regexp_extract};
+use super::{
+    FunctionFn, Key, ParseFn, ParserPort, RangeFn, Table, column_unit_trunc, formatted_time,
+    regexp_extract,
+};
 use crate::ast::{Ast, DType, FROM_DUCKDB, Kind, NodeId, Value};
 use crate::dialects::{Dialect, TokenSet, helpers};
 use crate::generator::{Generator, GeneratorOptions};
@@ -41,6 +44,7 @@ fn hooks(hooks: &mut ParserHooks) {
     hooks.ddl.parse_trigger_execute = parse_trigger_execute;
     hooks.expr.parse_expression = parse_expression;
     hooks.expr.parse_operator_entry = parse_operator_entry;
+    hooks.functions.parse_function_call = parse_function_call;
     hooks.functions.parse_lambda = parse_lambda;
     hooks.primary.parse_bracket = parse_bracket;
     hooks.primary.parse_bracket_key_value = parse_bracket_key_value;
@@ -52,6 +56,42 @@ fn hooks(hooks: &mut ParserHooks) {
     hooks.query.pivot_column_names = pivot_column_names;
     hooks.statement.parse_table_alias = parse_table_alias;
     hooks.types.parse_struct_types = |p, _| p.parse_field_def();
+}
+
+// Calls whose arguments sqlglot assigns wrongly; see docs/fixes.md.
+fn parse_function_call(
+    p: &mut Parser,
+    anonymous: bool,
+    optional_parens: bool,
+    any_token: bool,
+) -> Res {
+    let index = p.index;
+    let node = p.parse_function_call_base(anonymous, optional_parens, any_token)?;
+    let Some(id) = node else { return Ok(None) };
+    match p.ast[id].kind {
+        // `reduce(list, lambda, initial)`: Spark has the last two the other way round.
+        Kind::Reduce
+            if p.ast
+                .child(id, "initial")
+                .is_some_and(|n| p.ast.is(n, Kind::Lambda)) =>
+        {
+            let lambda = p.ast.get(id, "initial").clone();
+            let initial = p.ast.get(id, "merge").clone();
+            p.ast.set(id, "merge", lambda);
+            p.ast.set(id, "initial", initial);
+        }
+        // The third argument of `time_bucket` is no unit: a unit node would unquote a time zone.
+        Kind::DateBin
+            if p.ast
+                .child(id, "unit")
+                .is_some_and(|n| p.ast.is(n, Kind::Var)) =>
+        {
+            p.retreat(index);
+            return p.parse_function_call_base(true, optional_parens, any_token);
+        }
+        _ => {}
+    }
+    Ok(node)
 }
 
 // py: parsers/duckdb.py::DuckDBParser.STATEMENT_PARSERS
@@ -194,7 +234,13 @@ fn function(name: &str) -> Option<FunctionFn> {
         "DAYOFWEEK" | "DOW" | "WEEKDAY" => {
             |p, args| Ok(helpers::build_dayofweek_zero_based(&mut p.ast, &args))
         }
-        "DECODE" => |p, args| Ok(charset(p, Kind::Decode, &args)),
+        // A second argument says what to do with bad bytes: not a charset.
+        "DECODE" => |p, args| {
+            Ok(match args.len() {
+                2 => helpers::anonymous(&mut p.ast, "DECODE", args.into()),
+                _ => charset(p, Kind::Decode, &args),
+            })
+        },
         "ENCODE" => |p, args| Ok(charset(p, Kind::Encode, &args)),
         "EPOCH_MS" => |p, args| Ok(unix_to_time(p, &args, "3")),
         "FORMAT" => |p, mut args| {
@@ -317,6 +363,9 @@ fn unit_name(ast: &Ast, unit: Option<NodeId>) -> Option<String> {
 
 // py: parsers/duckdb.py::_build_date_trunc
 fn date_trunc(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
+    if let Some(call) = column_unit_trunc(p, &args) {
+        return Ok(call);
+    }
     let trunc = helpers::date_trunc_to_time(&mut p.ast, &args);
     if let Some(unit) = p.ast.child(trunc, "unit")
         && p.ast.is_any(unit, &[Kind::Literal, Kind::Var])

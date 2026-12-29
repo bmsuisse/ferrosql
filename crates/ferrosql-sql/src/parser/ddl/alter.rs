@@ -456,8 +456,13 @@ impl Parser {
     // py: parser.py::Parser._parse_alter_table_rename
     pub fn parse_alter_table_rename_base(&mut self) -> Res {
         self.reach("_parse_alter_table_rename");
+        // DuckDB's `COLUMN` is optional too: `RENAME a TO b`, `RENAME s.a TO b`.
+        let bare_column = self.class.lineage().contains(&ParserClass::DuckDB)
+            && (self.next_type() == TokenType::DOT
+                || self.next_token().text.eq_ignore_ascii_case("TO"));
         if self.match_(TokenType::COLUMN)
-            || (!self.flags.alter_rename_requires_column && !self.peek_text_seq(&["TO"]))
+            || ((!self.flags.alter_rename_requires_column || bare_column)
+                && !self.peek_text_seq(&["TO"]))
         {
             let exists = Value::Bool(self.parse_exists(false));
             let old = self.parse_column()?;

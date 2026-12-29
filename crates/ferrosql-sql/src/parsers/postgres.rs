@@ -1,5 +1,8 @@
 use super::arg;
-use super::{FunctionFn, Key, ParseFn, ParserPort, RangeFn, Table, formatted_time, from_args};
+use super::{
+    FunctionFn, Key, ParseFn, ParserPort, RangeFn, Table, column_unit_trunc, formatted_time,
+    from_args,
+};
 use crate::ast::nodes;
 use crate::ast::{DType, Kind, NodeId, Value};
 use crate::dialects::helpers;
@@ -33,6 +36,7 @@ pub const PORT: ParserPort = ParserPort {
 fn hooks(hooks: &mut ParserHooks) {
     hooks.functions.build_extract = build_extract;
     hooks.functions.parse_convert = parse_convert;
+    hooks.functions.parse_function_call = parse_function_call;
     hooks.expr.parse_interval_span = parse_interval_span;
     hooks.expr.parse_operator_entry = parse_operator_entry;
     hooks.primary.parse_function_parameter = parse_function_parameter;
@@ -156,12 +160,35 @@ fn json_extract_path(p: &mut Parser, kind: Kind, args: &[NodeId]) -> Res<NodeId>
     helpers::build_json_extract_path(&mut p.ast, args, kind, true, false, None)
 }
 
+// PostgreSQL 17 `random(min, max)` is a range, which sqlglot reads as a seed.
+fn parse_function_call(
+    p: &mut Parser,
+    anonymous: bool,
+    optional_parens: bool,
+    any_token: bool,
+) -> Res {
+    let index = p.index;
+    let node = p.parse_function_call_base(anonymous, optional_parens, any_token)?;
+    if let Some(id) = node
+        && p.ast.is(id, Kind::Rand)
+        && p.ast.get(id, "lower").truthy()
+    {
+        // Keeps both bounds; an engine without the range form rejects it.
+        p.retreat(index);
+        return p.parse_function_call_base(true, optional_parens, any_token);
+    }
+    Ok(node)
+}
+
 // py: parsers/postgres.py::PostgresParser.FUNCTIONS
 fn function(name: &str) -> Option<FunctionFn> {
     Some(match name {
         "ARRAY_AGG" => positional!(ArrayAgg, ["this": 0], ["null_on_empty"]),
         "ARRAY_PREPEND" => positional!(ArrayPrepend, ["this": 1, "expression": 0], []),
-        "DATE_TRUNC" => |p, args| Ok(helpers::build_timestamp_trunc(&mut p.ast, &args)),
+        "DATE_TRUNC" => |p, args| {
+            Ok(column_unit_trunc(p, &args)
+                .unwrap_or_else(|| helpers::build_timestamp_trunc(&mut p.ast, &args)))
+        },
         "DIV" => |p, args| {
             let div = make!(
                 p.ast,
