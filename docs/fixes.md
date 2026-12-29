@@ -164,3 +164,8 @@ sqlglot does the same as before these fixes in every case (`tests/hardening/test
 
 - A comment on the `(` of a CTE, `IN`, `EXISTS`, `ALL`, `ARRAY` or `WITH` query moves to the query's first word instead
   of being lost. Still lost before `VALUES` and a `FROM` first query.
+- `CROSS JOIN .. ON|USING` is written as `JOIN .. ON|USING`, the same rows everywhere. It stays for MySQL, SQLite, Hive,
+  Spark, Databricks, the default dialect and with Snowflake's `DIRECTED`. PostgreSQL 18 and DuckDB 2.0.1 reject it
+  (<https://www.postgresql.org/docs/current/sql-select.html>), as does Snowflake
+  (<https://docs.snowflake.com/en/sql-reference/constructs/join>); MySQL and Databricks document it
+  (<https://dev.mysql.com/doc/refman/8.4/en/join.html>).
