@@ -380,6 +380,7 @@ def test_a_deterministic_function_which_reads_a_table_is_stable():
         ("SELECT f(a)[0].b FROM t", "SELECT (F(a))[0].b FROM t"),
         ("SELECT CAST(a AS ARRAY<INT>)[0] FROM t", "SELECT (CAST(a AS INT[]))[1] FROM t"),
         ("SELECT SPLIT(a, ',')[0] FROM t", "SELECT (REGEXP_SPLIT_TO_ARRAY(a, ','))[1] FROM t"),
+        ("SELECT SPLIT(a, ',', -1) FROM t", "SELECT REGEXP_SPLIT_TO_ARRAY(a, ',') FROM t"),
         ("SELECT a.b.c, xs[0].y, (a + 1)[0] FROM t", "SELECT a.b.c, xs[1].y, (a + 1)[0] FROM t"),
     ],
 )
@@ -412,6 +413,9 @@ def test_what_postgres_lacks_is_unsupported(sql):
         ("SELECT FILTER('a', 1) AS x FROM t", "athena", "bigquery", "FILTER('a', 1)"),
         ("SELECT b'ab' AS x FROM t", "bigquery", "trino", "BYTE_STRING('ab')"),
         ("SELECT a!b AS x FROM t", "snowflake", "postgres", "a!b"),
+        ("SELECT a IN UNNEST(b) AS x FROM t", "bigquery", "redshift", "UNNEST(b)"),
+        ("SELECT * FROM t LATERAL VIEW EXPLODE(x) y AS z", "spark", "redshift", "EXPLODE(x)"),
+        ("SELECT SPLIT_PART(a, ',', 1) AS x FROM t", "bigquery", "tsql", "SPLIT_PART(a, ',', 1)"),
     ],
 )
 def test_an_unsupported_expression_leaves_no_gap(sql, read, write, kept):

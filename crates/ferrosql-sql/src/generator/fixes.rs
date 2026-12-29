@@ -186,7 +186,12 @@ impl Generator {
             }
             Kind::SqlSecurityProperty if postgres => return self.security_sql(id),
             Kind::RegexpSplit if postgres => {
-                if self.flag(id, "limit") {
+                // Spark's limit of 0 or less is no limit
+                let limit = self
+                    .ast
+                    .child(id, "limit")
+                    .filter(|&limit| !self.ast.is(limit, Kind::Neg) && self.ast.name(limit) != "0");
+                if limit.is_some() {
                     self.unsupported("A split with a limit is not supported")?;
                 } else {
                     let args = ["this", "expression"].map(|key| self.ast.get(id, key).clone());
@@ -524,6 +529,7 @@ impl Generator {
                     | Kind::Bracket
                     | Kind::Paren
                     | Kind::Subquery
+                    | Kind::Table
                     | Kind::Identifier
                     | Kind::Var
                     | Kind::Parameter
@@ -544,7 +550,11 @@ impl Generator {
             self.unsupported("SQL SECURITY is not supported")?;
             return Ok(None);
         }
-        Ok(Some(format!("SECURITY {}", self.sql_key(id, "this")?)))
+        let this = self.sql_key(id, "this")?;
+        let known = ["DEFINER", "INVOKER"]
+            .iter()
+            .any(|word| this.eq_ignore_ascii_case(word));
+        Ok(known.then(|| format!("SECURITY {this}")))
     }
 
     /// `VERSION AS OF` of Spark and `AT (VERSION => ..)` of DuckDB, each in the other's words.

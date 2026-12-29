@@ -118,7 +118,10 @@ impl Generator {
             self.dialect.data.class_name
         );
         self.unsupported(&message)?;
-        // a call which fails, rather than a gap or a value of another type
+        // a call which fails, rather than a gap in a list or a value of another type
+        if self.ast[id].parent.is_none() {
+            return Ok(String::new());
+        }
         let text = self.sql_key(id, "this")?;
         let text = self.ast.string(&text);
         Ok(format!("BYTE_STRING({})", self.sql(text)?))

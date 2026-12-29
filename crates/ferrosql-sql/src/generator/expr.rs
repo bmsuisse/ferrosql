@@ -2926,6 +2926,9 @@ impl Generator {
     pub fn unsupported_empty_sql(&mut self, id: NodeId) -> Sql {
         if self.ast.is(id, Kind::ModelAttribute) {
             self.unsupported("The model!attribute syntax is not supported")?;
+            if self.ast[id].parent.is_none() {
+                return Ok(String::new());
+            }
             let this = self.sql_key(id, "this")?;
             return Ok(format!("{this}!{}", self.sql_key(id, "expression")?));
         }
