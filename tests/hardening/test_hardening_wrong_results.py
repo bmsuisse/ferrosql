@@ -307,3 +307,22 @@ def test_sqlite_operators_keep_their_grouping(read, expression):
         return [str(int(v) if isinstance(v, bool) else v) for (v,) in con.execute(query).fetchall()]
 
     assert rows(lite, out) == rows(source, sql), out
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        # regrouping `a * (b * c)` overflows `a * b`, or changes the last digit of a float
+        "SELECT t.i * (CAST(2147483647 AS INT) * 0.000001) AS r FROM t",
+        "SELECT t.i * (t.i * CAST(1000000 AS BIGINT)) AS r FROM t",
+        "SELECT t.i * (t.i * 0.000001) AS r FROM t",
+        "SELECT t.d + (CAST(0.2 AS DOUBLE) + 0.3) AS r FROM t",
+        "SELECT t.d * (t.d * 3) AS r FROM t",
+    ],
+)
+def test_right_operand_keeps_its_parentheses(sql):
+    con = duckdb.connect()
+    con.execute("CREATE TABLE t (i INT, d DOUBLE); INSERT INTO t VALUES (100000, 0.1), (3, 0.7)")
+    for schema in ({"t": {"i": "INT", "d": "DOUBLE"}}, None):
+        out = optimized(sql, schema)
+        assert con.execute(out).fetchall() == con.execute(sql).fetchall(), out
