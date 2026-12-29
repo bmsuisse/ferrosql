@@ -19,7 +19,7 @@ impl Generator {
         {
             return Some(self.zero_based_position_sql(id));
         }
-        if self.dialect.data.name == "duckdb" {
+        if matches!(self.dialect.data.name, "duckdb" | "postgres") {
             match self.strict_sql(id) {
                 Ok(None) => (),
                 written => return written.transpose(),
@@ -47,24 +47,27 @@ impl Generator {
         written.transpose()
     }
 
-    /// What DuckDB does not read as sqlglot writes it (docs/fixes.md). `None` goes
+    /// What DuckDB and PostgreSQL do not read as sqlglot writes it (docs/fixes.md). `None` goes
     /// on the usual way, after a warning or a change to the tree.
     fn strict_sql(&mut self, id: NodeId) -> Result<Option<String>, SqlglotError> {
+        let postgres = self.dialect.data.name == "postgres";
         match self.ast[id].kind {
             Kind::Aliases if self.ast.expressions(id).len() > 1 => {
                 return self.several_aliases_sql(id);
             }
+            Kind::Group if postgres => return self.group_by_all_sql(id),
             Kind::Table => return self.generator_source_sql(id),
             Kind::Create => self.fix_function(id)?,
             Kind::DefaultColumnConstraint
-                if self
-                    .ast
-                    .find_ancestor(id, &[Kind::UserDefinedFunction])
-                    .is_some() =>
+                if !postgres
+                    && self
+                        .ast
+                        .find_ancestor(id, &[Kind::UserDefinedFunction])
+                        .is_some() =>
             {
                 return Ok(Some(format!(":= {}", self.sql_key(id, "this")?)));
             }
-            Kind::Inline => {
+            Kind::Inline if !postgres => {
                 let parent = self.ast[id].parent;
                 let is = |kind| parent.is_some_and(|parent| self.ast.is(parent, kind));
                 let (select, alias) = (is(Kind::Select), is(Kind::Alias));
@@ -76,6 +79,29 @@ impl Generator {
                     }));
                 }
             }
+            Kind::Inline
+            | Kind::Posexplode
+            | Kind::PosexplodeOuter
+            | Kind::ExplodeOuter
+            | Kind::_ExplodeOuter
+                if postgres =>
+            {
+                self.unsupported("INLINE, POSEXPLODE and EXPLODE_OUTER are not supported")?;
+            }
+            Kind::Lateral if postgres => {
+                let call = self.ast.child(id, "this");
+                let columns = self.ast.child(id, "alias");
+                if self.flag(id, "view") {
+                    self.unsupported("LATERAL VIEW is not supported")?;
+                } else if call.is_some_and(|call| self.ast.is(call, Kind::Explode))
+                    && columns.is_some_and(|alias| self.nodes(alias, "columns").len() > 1)
+                {
+                    self.unsupported("Several column aliases for one generator are not supported")?;
+                }
+            }
+            Kind::DataType if postgres && self.ast.is_type(id, &[DType::STRUCT, DType::MAP]) => {
+                self.unsupported("STRUCT and MAP types are not supported")?;
+            }
             _ => (),
         }
         Ok(None)
@@ -84,7 +110,9 @@ impl Generator {
     /// `EXPLODE(m) AS (k, v)` and the like: DuckDB unnests each column of its own, side by side.
     fn several_aliases_sql(&mut self, id: NodeId) -> Result<Option<String>, SqlglotError> {
         let names = self.nodes(id, "expressions");
-        if let Some(call) = self.ast.child(id, "this") {
+        if self.dialect.data.name == "duckdb"
+            && let Some(call) = self.ast.child(id, "this")
+        {
             if let Some(columns) = self.unnested_columns_sql(call, &names)? {
                 return Ok(Some(columns));
             }
@@ -109,7 +137,9 @@ impl Generator {
         if !generator || names.len() < 2 || more.iter().any(|key| self.flag(table, key)) {
             return Ok(None);
         }
-        if let Some(columns) = self.unnested_columns_sql(call, &names)? {
+        if self.dialect.data.name == "postgres" {
+            self.unsupported("Several column aliases for one generator are not supported")?;
+        } else if let Some(columns) = self.unnested_columns_sql(call, &names)? {
             let name = self.sql_key(alias, "this")?;
             let name = if name.is_empty() {
                 name
@@ -175,7 +205,59 @@ impl Generator {
         Ok(Some(columns.join(", ")))
     }
 
-    /// A `RETURN` query needs parentheses.
+    /// PostgreSQL has no `GROUP BY ALL`: the positions of the columns without an aggregate.
+    fn group_by_all_sql(&mut self, group: NodeId) -> Result<Option<String>, SqlglotError> {
+        if *self.ast.get(group, "all") != Value::Bool(true) {
+            return Ok(None);
+        }
+        let more = ["grouping_sets", "cube", "rollup", "totals"];
+        if more.iter().any(|key| self.flag(group, key)) {
+            self.unsupported("GROUP BY ALL is not supported for these columns")?;
+            return Ok(None);
+        }
+        let mut keys = Vec::new();
+        let select = self.ast[group]
+            .parent
+            .filter(|&parent| self.ast.is(parent, Kind::Select));
+        let projections = select.map(|select| self.nodes(select, "expressions"));
+        for (at, projection) in projections.iter().flatten().copied().enumerate() {
+            let column = self.ast.child(projection, "this");
+            let star = self.ast.is(projection, Kind::Star)
+                || self.ast.is(projection, Kind::Column)
+                    && column.is_some_and(|this| self.ast.is(this, Kind::Star));
+            // An unknown function may be an aggregate
+            let unclear = [
+                Kind::Anonymous,
+                // Databricks `any(x)` reads as the quantifier
+                Kind::Any,
+                Kind::Window,
+                Kind::Query,
+                Kind::Explode,
+                Kind::Unnest,
+                Kind::Inline,
+            ];
+            if star || self.ast.find(projection, &unclear, true).is_some() {
+                keys.clear();
+                break;
+            }
+            if self.ast.find(projection, &[Kind::AggFunc], true).is_none() {
+                keys.push(Value::from(self.ast.number(&(at + 1).to_string())));
+            } else if keys.is_empty() && at + 1 == projections.as_ref().map_or(0, Vec::len) {
+                // Only aggregates: one group, as without the clause
+                self.ast.set(group, "all", Value::None);
+                return Ok(Some(String::new()));
+            }
+        }
+        if keys.is_empty() {
+            self.unsupported("GROUP BY ALL is not supported for these columns")?;
+        } else {
+            self.ast.set(group, "all", Value::None);
+            self.ast.set(group, "expressions", Value::List(keys));
+        }
+        Ok(None)
+    }
+
+    /// A `RETURN` query needs parentheses; PostgreSQL has no temporary or `RETURN` table functions.
     fn fix_function(&mut self, create: NodeId) -> Result<(), SqlglotError> {
         if !self
             .ast
@@ -184,8 +266,11 @@ impl Generator {
         {
             return Ok(());
         }
+        let postgres = self.dialect.data.name == "postgres";
         let properties = self.ast.child(create, "properties");
         let property = |kind| properties.and_then(|all| self.ast.find(all, &[kind], true));
+        let temporary = property(Kind::TemporaryProperty).is_some();
+        let untyped = property(Kind::ReturnsProperty).is_none();
         let table = property(Kind::ReturnsProperty).is_some_and(|returns| {
             self.flag(returns, "is_table")
                 || self
@@ -193,12 +278,21 @@ impl Generator {
                     .child(returns, "this")
                     .is_some_and(|this| self.ast.is(this, Kind::Schema))
         });
+        if postgres && temporary {
+            self.unsupported("Temporary functions are not supported")?;
+        }
         let body = self.ast.child(create, "expression");
         let Some(body) = body.filter(|&body| self.ast.is(body, Kind::Return)) else {
             return Ok(());
         };
-        if !table
-            && let Some(query) = self.ast.child(body, "this")
+        if postgres && untyped {
+            self.unsupported("A function without RETURNS is not supported")?;
+        }
+        if table {
+            if postgres {
+                self.unsupported("Table functions with a RETURN body are not supported")?;
+            }
+        } else if let Some(query) = self.ast.child(body, "this")
             && self.ast.is(query, Kind::Query)
             && !self.ast.is(query, Kind::Subquery)
         {
@@ -206,6 +300,40 @@ impl Generator {
             self.ast.set(body, "this", query);
         }
         Ok(())
+    }
+
+    /// Whether PostgreSQL reads a reserved word as written: as a value (`user`, `DEFAULT`), after a
+    /// dot, or as syntax.
+    pub(super) fn reads_reserved(&self, name: NodeId, lower: &str) -> bool {
+        let Some(parent) = self.ast[name].parent else {
+            return false;
+        };
+        let is = |kind| self.ast.is(parent, kind);
+        let child = |key| self.ast.child(parent, key);
+        let after_dot = child("this") == Some(name)
+            && (is(Kind::Column) || is(Kind::Table))
+            && (child("table").is_some() || child("db").is_some());
+        // sqlglot reads the mode `variadic x` and a lone `INITIALLY IMMEDIATE` as column definitions
+        if after_dot || matches!(lower, "variadic" | "initially") && is(Kind::ColumnDef) {
+            return true;
+        }
+        let value = matches!(
+            lower,
+            "current_catalog"
+                | "current_date"
+                | "current_role"
+                | "current_schema"
+                | "current_time"
+                | "current_timestamp"
+                | "current_user"
+                | "default"
+                | "localtime"
+                | "localtimestamp"
+                | "session_user"
+                | "system_user"
+                | "user"
+        );
+        value && is(Kind::Column)
     }
 
     /// Whether a joined `MATCH_RECOGNIZE` needs parentheses: Databricks reads

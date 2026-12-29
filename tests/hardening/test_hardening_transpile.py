@@ -97,3 +97,54 @@ STRUCTS = [(1, None, None), (1, "p", 1)]
 )
 def test_generators_with_several_aliases_run_on_duckdb(sql: str, rows: list[tuple]) -> None:
     assert _rows(*MAPS, _to(sql, "duckdb")) == sorted(rows, key=repr)
+
+
+@pytest.mark.parametrize(
+    ("sql", "written"),
+    [
+        (
+            "CREATE FUNCTION f(a STRING, b STRING DEFAULT '_') RETURNS STRING RETURN a || b",
+            "CREATE FUNCTION f(a TEXT, b TEXT DEFAULT '_') RETURNS TEXT RETURN a || b",
+        ),
+        ("CREATE FUNCTION f() RETURNS INT RETURN SELECT 1", "CREATE FUNCTION f() RETURNS INT RETURN (SELECT 1)"),
+    ],
+)
+def test_postgresql_function_body(sql: str, written: str) -> None:
+    assert _to(sql, "postgres") == written
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT EXPLODE(m) AS (k, v) FROM t",
+        "SELECT * FROM EXPLODE(m) AS t(k, v)",
+        "SELECT INLINE(xs) FROM t",
+        "SELECT k FROM t LATERAL VIEW EXPLODE(m) x AS k, v",
+        "SELECT CAST(ARRAY() AS ARRAY<STRUCT<a: STRING>>) AS x",
+        "SELECT CAST(NULL AS MAP<STRING, INT>)",
+        "CREATE TEMPORARY FUNCTION f() RETURNS INT RETURN 1",
+        "CREATE FUNCTION f() RETURNS TABLE (x INT) RETURN SELECT 1",
+        "SELECT * FROM t GROUP BY ALL",
+        "SELECT a FROM t GROUP BY ALL WITH TOTALS",
+        "SELECT my_function(a), SUM(b) FROM t GROUP BY ALL",
+    ],
+)
+def test_what_postgresql_has_no_equivalent_for_is_reported(sql: str) -> None:
+    with pytest.raises(UnsupportedError):
+        _to(sql, "postgres")
+
+
+@pytest.mark.parametrize(
+    ("sql", "written"),
+    [
+        ("SELECT a, SUM(b) FROM t GROUP BY ALL", "SELECT a, SUM(b) FROM t GROUP BY 1"),
+        ("SELECT SUM(b), a, 'x' FROM t GROUP BY ALL", "SELECT SUM(b), a, 'x' FROM t GROUP BY 2, 3"),
+        ("SELECT SUM(b) FROM t GROUP BY ALL", "SELECT SUM(b) FROM t"),
+        ("SELECT group FROM t", 'SELECT "group" FROM t'),
+        ("SELECT t.order, x AS End FROM t", 'SELECT t.order, x AS "end" FROM t'),
+        ("SELECT order FROM user", 'SELECT "order" FROM "user"'),
+        ("SELECT user, current_user", "SELECT user, CURRENT_USER"),
+    ],
+)
+def test_postgresql_group_by_all_and_reserved_words(sql: str, written: str) -> None:
+    assert _to(sql, "postgres") == written

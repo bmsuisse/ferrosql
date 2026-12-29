@@ -173,3 +173,11 @@ sqlglot does the same as before these fixes in every case (`tests/hardening/test
   (<https://duckdb.org/docs/current/sql/statements/create_macro>).
 - DuckDB: `EXPLODE(map) AS (k, v)`, `INLINE`, `INLINE_OUTER`, `EXPLODE_OUTER` of a map and `POSEXPLODE` of a map unnest
   one column each, in the select list, `FROM` and `LATERAL`. `POSEXPLODE_OUTER` in the select list is unsupported.
+- PostgreSQL: `GROUP BY ALL` becomes the positions of the columns without an aggregate, unsupported with `*`, a window,
+  a subquery or a function that sqlglot does not know. A function body is `RETURN x`, without `AS`
+  (<https://www.postgresql.org/docs/current/sql-createfunction.html>).
+- PostgreSQL: its reserved words are quoted in lower case where they are names
+  (<https://www.postgresql.org/docs/current/sql-keywords-appendix.html>). An unqualified `user` stays as written, and
+  PostgreSQL reads it as the current user even where a column has that name.
+- PostgreSQL: unsupported are temporary functions, functions without `RETURNS` or `RETURN` table functions, `STRUCT` and
+  `MAP` types, `LATERAL VIEW`, several aliases for one generator, `INLINE`, `POSEXPLODE` and `EXPLODE_OUTER`.

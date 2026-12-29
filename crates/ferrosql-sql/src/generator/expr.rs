@@ -2,8 +2,8 @@ use super::{Expressions, Generator, Sql, csv, is_space, prefixed, push_prefixed}
 use std::borrow::Cow;
 
 use crate::ast::{Ast, DType, Kind, NodeId, Value, str_repr};
-use crate::dialects::Dialect;
 use crate::dialects::helpers::{generator_format_time, unit_to_str};
+use crate::dialects::{Dialect, GeneratorClass};
 use crate::errors::SqlglotError;
 use crate::expressions::{Convert, Name, PyScalar};
 use crate::log::{Source, log};
@@ -196,9 +196,17 @@ impl Generator {
         if text.contains(end) {
             text = Cow::Owned(text.replace(end, &self.escaped_identifier_end));
         }
+        let mut reserved = self.table.reserved_keywords.contains(lower.as_ref());
+        // PostgreSQL folds a plain name to lower case, and reads some of these words as values
+        if reserved && !quoted && self.class == GeneratorClass::Postgres {
+            reserved = !self.reads_reserved(id, &lower);
+            if reserved {
+                text = Cow::Borrowed(lower.as_ref());
+            }
+        }
         if quoted
             || self.dialect.can_quote(&self.ast, id, self.options.identify)
-            || self.table.reserved_keywords.contains(lower.as_ref())
+            || reserved
             || (!self.dialect.identifiers_can_start_with_digit
                 && text.chars().next().is_some_and(char::is_numeric))
         {

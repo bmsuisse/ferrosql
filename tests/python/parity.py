@@ -30,6 +30,23 @@ FIXED = {
     "clauses": ("duckdb", ("WITH (x=1) (a INT)", "PARTITIONED BY (BUCKET(a, 16))")),
 }
 
+# test_hardening_transpile.py: PostgreSQL's reserved words are quoted, and what it cannot express warns.
+# Exact inputs read as PostgreSQL, then built trees written to it.
+QUOTED = {
+    "SELECT * FROM t ARRAY JOIN",
+    "FROM t |> AGGREGATE SUM(a) AS s DESC, COUNT(*) GROUP BY b ASC",
+    "SELECT ARRAY<INT>[1], ARRAY<>",
+    "SELECT CAST(a AS DECIMAL(1) ARRAY[1]), CAST(b AS INT ARRAY)",
+    "SELECT DISTINCT ALL a",
+    "SELECT DISTINCT a ALL",
+    "SELECT f(FROM := 1)",
+    "SELECT SELECT := 1",
+    "SELECT a IS",
+    "LOCKING TABLE t FOR ACCESS SELECT 1",
+    "LOCKING TABLE t IN SHARE MODE SELECT 1",
+}
+WARNED = {"type_values_struct", "type_MAP", "type_STRUCT", "positional_map_bracket", "posexplode of three names"}
+
 # The executor's `%` takes the dividend's sign, as SQL's does: the rows ferrosql gives instead
 REMAINDER = {
     "-0.0 % 5": ["(-0.0,)"],
@@ -53,7 +70,13 @@ REMAINDER = {
 
 def fixed(case):
     """Whether a case, `(read, ..., sql)`, is one a fix changes."""
-    return isinstance(case, tuple) and any(
+    if not isinstance(case, tuple):
+        return False
+    if case[0] == "postgres" and isinstance(case[-1], str) and case[-1] in QUOTED:
+        return True
+    if case[0] in WARNED and case[1] == "postgres":
+        return True
+    return any(
         case[0] == read and any(part in case[-1] for part in parts) for read, parts in FIXED.values()
     )
 
