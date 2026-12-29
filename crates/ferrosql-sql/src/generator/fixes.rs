@@ -1,6 +1,6 @@
 use crate::ast::{
     DType, FROM_DUCKDB, FROM_SPARK, GROUP_SYNTAX, GROUPED, GroupSyntax, Kind, MASK_CLAUSE, NodeId,
-    VALUE_WORD, VALUE_WORDS, Value, nodes,
+    UNREACHED_TABLE, VALUE_WORD, VALUE_WORDS, Value, nodes,
 };
 use crate::dialects::GeneratorClass;
 
@@ -159,6 +159,13 @@ impl Generator {
             }
             (name, Kind::PositionalColumn) if name != "duckdb" => {
                 if let Err(error) = self.unsupported("Columns by position are not supported") {
+                    return Some(Err(error));
+                }
+            }
+            (_, Kind::Column) if self.marked(id, UNREACHED_TABLE) => {
+                if let Err(error) =
+                    self.unsupported("A table name does not reach past this pipe operator")
+                {
                     return Some(Err(error));
                 }
             }

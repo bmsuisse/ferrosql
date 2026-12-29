@@ -3,7 +3,7 @@
 use super::statement::SelectArgs;
 use super::{Parser, ParserOptions, Res, create_compact, upper_is, upper_text, with_upper};
 use crate::ast::nodes;
-use crate::ast::{Ast, Kind, NodeId, Value};
+use crate::ast::{Ast, Kind, NodeId, UNREACHED_TABLE, Value};
 use crate::dialects::{Dialect, Entry, ParserClass, TokenSet};
 use crate::errors::{ParseError, SqlglotError};
 use crate::expressions::{JoinOptions, Name, PyScalar};
@@ -14,6 +14,7 @@ use crate::optimizer::normalize_identifiers::normalize_identifiers;
 use crate::optimizer::py_values::Number;
 use crate::parsers::{Key, Table, listed, ported};
 use crate::tokens::TokenType;
+use crate::trie::FastMap;
 
 hooks! { query;
     parse_hint_function_call => parse_hint_function_call_base() -> Res;
@@ -67,6 +68,19 @@ pub(super) struct JoinAhead {
 }
 
 const JOIN_QUALIFIERS: [&str; 6] = ["on", "using", "side", "kind", "method", "nearest"];
+
+/// What makes other rows or values when it is moved past a sort or a `LIMIT`.
+const PER_ROWS: &[Kind] = &[Kind::Window, Kind::AggFunc, Kind::Explode, Kind::Unnest];
+
+/// What the CTEs of a pipe have read so far, by name in lower case.
+#[derive(Clone, Default)]
+struct PipeSources {
+    /// The first source of each CTE of the chain.
+    first: Vec<String>,
+    joined: Vec<String>,
+    /// A `RIGHT` or `FULL JOIN .. USING` made a key of both sides.
+    coalesced: bool,
+}
 
 impl Parser {
     // py: parser.py::Parser._parse_query_modifiers
@@ -2706,10 +2720,103 @@ impl Parser {
             .all(|id| self.ast.is(id, Kind::Star) || columns && self.ast.is(id, Kind::Column))
     }
 
+    /// A join does not keep the order and `DISTINCT` loses it, so a sort without a `LIMIT` is
+    /// dropped before them, which keeps table names in reach of what follows.
+    fn drop_unlimited_order(&mut self, query: NodeId) {
+        if !self.limited(query)
+            && let Some(order) = self.ast.child(query, "order")
+        {
+            self.ast.pop(order);
+        }
+    }
+
+    /// Spark still reads `t.a` after operators which move `t` into a CTE. The CTE's name stands
+    /// for it where the column keeps its name there, which only the first source's columns are
+    /// sure to do: DuckDB renames a later column of the same name.
+    fn requalify_pipe_columns(&mut self, query: NodeId) {
+        // checked on Spark; sqlglot's tests keep the name as written for the other dialects
+        if !matches!(self.dialect.data.name, "databricks" | "spark") {
+            return;
+        }
+        let Some(with) = self.ast.child(query, "with_") else {
+            return;
+        };
+        let mut seen: FastMap<String, PipeSources> = FastMap::default();
+        for part in self.projections(with).into_iter().chain([query]) {
+            let (name, select) = match self.ast.child(part, "this") {
+                Some(select) if self.ast.is(part, Kind::CTE) => {
+                    (self.ast.alias_or_name(part).to_ascii_lowercase(), select)
+                }
+                _ => (String::new(), part),
+            };
+            let Some(source) = (self.ast.child(select, "from_"))
+                .and_then(|from| self.ast.child(from, "this"))
+                .filter(|_| self.ast.is(select, Kind::Select))
+            else {
+                continue;
+            };
+            let table = self.ast.name(source).to_ascii_lowercase();
+            let before = seen.get(&table).cloned().unwrap_or_default();
+            let first = self.ast.alias_or_name(source).to_owned();
+            if table.starts_with("__tmp") {
+                self.requalify(select, &first, &before);
+            }
+            let mut after = before;
+            after.first.push(first.to_ascii_lowercase());
+            for join in nodes(&self.ast, select, "joins") {
+                let side = self.ast.text(join, "side");
+                after.coalesced |= self.ast.get(join, "using").truthy()
+                    && (side.eq_ignore_ascii_case("RIGHT") || side.eq_ignore_ascii_case("FULL"));
+                if let Some(joined) = self.ast.child(join, "this") {
+                    let joined = self.ast.alias_or_name(joined).to_ascii_lowercase();
+                    after.joined.push(joined);
+                }
+            }
+            seen.insert(name, after);
+        }
+    }
+
+    fn requalify(&mut self, select: NodeId, source: &str, before: &PipeSources) {
+        let mut local = vec![source.to_ascii_lowercase()];
+        let mut columns = Vec::new();
+        // the CTEs of the last SELECT are looked at one by one
+        let with = self.ast.child(select, "with_");
+        let mut stack: Vec<NodeId> = (self.ast.iter_expressions(select))
+            .filter(|&child| Some(child) != with)
+            .collect();
+        while let Some(node) = stack.pop() {
+            match self.ast[node].kind {
+                Kind::Table | Kind::Subquery | Kind::Unnest => {
+                    local.push(self.ast.alias_or_name(node).to_ascii_lowercase());
+                }
+                Kind::Column if self.ast.child(node, "db").is_none() => columns.push(node),
+                _ => {}
+            }
+            stack.extend(self.ast.iter_expressions(node));
+        }
+        for column in columns {
+            let Some(table) = self.ast.child(column, "table") else {
+                continue;
+            };
+            let table = self.ast.name(table).to_ascii_lowercase();
+            if local.contains(&table) {
+                continue;
+            }
+            let star =
+                (self.ast.child(column, "this")).is_some_and(|this| self.ast.is(this, Kind::Star));
+            let first = before.first.contains(&table);
+            if first && !before.coalesced && !(star && !before.joined.is_empty()) {
+                let name = self.ast.identifier(source, None);
+                self.ast.set(column, "table", name);
+            } else if first || before.joined.contains(&table) {
+                self.ast[column].meta.insert(UNREACHED_TABLE.into(), true);
+            }
+        }
+    }
+
     /// Whether the new projections would read other rows, or sort by other values, if they
     /// joined the LIMIT or ORDER BY of `query`.
     fn disturbs_order(&self, query: NodeId, projections: &[NodeId]) -> bool {
-        const PER_ROWS: &[Kind] = &[Kind::Window, Kind::AggFunc, Kind::Explode, Kind::Unnest];
         if self.limited(query)
             && (projections.iter()).any(|&id| self.ast.find(id, PER_ROWS, true).is_some())
         {
@@ -2757,6 +2864,9 @@ impl Parser {
         }
         let projections = self.projections(select);
         let distinct = self.ast.get(select, "distinct").truthy();
+        if distinct && (projections.iter()).all(|&id| self.ast.find(id, PER_ROWS, true).is_none()) {
+            self.drop_unlimited_order(query);
+        }
         let mut held = vec!["group", "having", "qualify", "distinct"];
         // DISTINCT reads the rows LIMIT left, and a GROUP BY or DISTINCT loses the order
         if distinct || self.ast.get(select, "group").truthy() {
@@ -3049,6 +3159,7 @@ impl Parser {
             return Ok(None);
         };
         if self.ast.is(query, Kind::Select) {
+            self.drop_unlimited_order(query);
             let mut held = vec![
                 "group", "having", "qualify", "distinct", "order", "limit", "offset", "sample",
             ];
@@ -3397,6 +3508,7 @@ impl Parser {
             };
             query = next;
         }
+        self.requalify_pipe_columns(query);
         Ok(query)
     }
 

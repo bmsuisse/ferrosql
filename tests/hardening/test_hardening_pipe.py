@@ -188,6 +188,45 @@ def test_a_pivot_after_a_join_takes_the_joined_rows(con, sql: str, plain: str) -
     assert sorted(con.execute(out).fetchall(), key=key) == sorted(con.execute(plain).fetchall(), key=key)
 
 
+@pytest.mark.parametrize(
+    ("sql", "plain"),
+    [
+        (
+            "FROM t |> CROSS JOIN u |> ORDER BY t.c |> SELECT DISTINCT t.a",
+            "SELECT DISTINCT t.a FROM t CROSS JOIN u",
+        ),
+        (
+            "FROM t |> JOIN u ON a = k |> ORDER BY t.c |> JOIN u AS v ON t.a = v.k |> SELECT t.b, v.w",
+            "SELECT t.b, v.w FROM t JOIN u ON a = k JOIN u AS v ON t.a = v.k",
+        ),
+        ("FROM t |> ORDER BY a, b, c |> LIMIT 3 |> WHERE t.c > 0 |> SELECT t.a", "SELECT a FROM (SELECT * FROM t ORDER BY a, b, c LIMIT 3) WHERE c > 0"),
+        (
+            "FROM t |> JOIN u ON a = k |> ORDER BY t.a, b, c, w |> LIMIT 3 |> SELECT t.a, t.c, w",
+            "SELECT t.a, c, w FROM t JOIN u ON a = k ORDER BY t.a, b, c, w LIMIT 3",
+        ),
+        ("FROM t |> EXTEND b + 1 AS n |> SELECT n, t.a", "SELECT b + 1, a FROM t"),
+    ],
+)
+def test_a_table_name_reaches_past_a_cte(con, sql: str, plain: str) -> None:
+    out = ferrosql.transpile(sql, read="databricks", write="duckdb", unsupported_level=ErrorLevel.RAISE)[0]
+    key = lambda row: [str(v) for v in row]
+    assert sorted(con.execute(out).fetchall(), key=key) == sorted(con.execute(plain).fetchall(), key=key)
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        # both tables have the column, or the name is that of a joined table
+        "FROM t |> JOIN u ON a = k |> ORDER BY w |> LIMIT 3 |> WHERE w > 0 |> SELECT u.w",
+        "FROM t |> JOIN u ON a = k |> ORDER BY w |> LIMIT 3 |> WHERE w > 0 |> SELECT t.*",
+        "FROM t |> FULL JOIN u USING (c) |> ORDER BY w |> LIMIT 3 |> WHERE w > 0 |> SELECT t.c",
+    ],
+)
+def test_a_table_name_which_cannot_reach_is_reported(sql: str) -> None:
+    with pytest.raises(UnsupportedError):
+        ferrosql.transpile(sql, read="databricks", write="duckdb", unsupported_level=ErrorLevel.RAISE)
+
+
 def step(r, cols, ordered, n, join):
     """(pipe text, reference SQL with {p} for the previous query, columns, ordered)"""
     x, y = r.choice(cols), r.choice(cols)
