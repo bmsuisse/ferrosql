@@ -2,7 +2,7 @@
 import builtins
 import logging
 import os
-from collections.abc import Callable, Iterable, Iterator, MutableSequence, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, MutableSequence, Sequence
 from typing import Any, Literal, TypedDict, TypeVar, final, overload
 
 from typing_extensions import Unpack
@@ -70,7 +70,8 @@ from .tokens import TokenType as TokenType
 _T = TypeVar("_T")
 _E = TypeVar("_E", bound=Expr)
 
-_Tables = dict[str, list[str] | dict[str, str | None] | None]
+# `Mapping`, not `dict`: a `dict` of mixed values is inferred narrower than the `dict` asked for
+_Tables = Mapping[str, Sequence[str] | Mapping[str, str | None] | None]
 _TableName = tuple[str | None, str | None, str]
 """`(catalog, db, name)`."""
 
@@ -355,12 +356,12 @@ def fingerprint(query: _Sql, dialect: _DialectType = None) -> Fingerprint:
 def anonymize(sql_or_tokens: str | Iterable[Token], dialect: _DialectType = None) -> MutableSequence[Token]: ...
 def render(sql: str, tokens: Iterable[Token], dialect: _DialectType = None) -> str: ...
 def check(
-    sql: str, schema: dict[str, Any], dialect: _DialectType = None, *, incomplete: Sequence[str] = ()
+    sql: str, schema: _Tables, dialect: _DialectType = None, *, incomplete: Sequence[str] = ()
 ) -> list[Diagnostic]:
     """Unknown tables and columns of a query, and ambiguous columns. A finding is proven."""
 
 def output_schema(
-    sql: str, schema: dict[str, Any], dialect: _DialectType = None, *, incomplete: Sequence[str] = ()
+    sql: str, schema: _Tables, dialect: _DialectType = None, *, incomplete: Sequence[str] = ()
 ) -> OutputSchemaResult:
     """The columns `sql` returns, with their types where known."""
 

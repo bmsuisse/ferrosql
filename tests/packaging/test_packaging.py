@@ -76,3 +76,4 @@ def test_installed_wheel_and_sdist():
             pyright = ("uvx", "--from", "pyright[nodejs]", "pyright", "--pythonpath", python)
             # 3.14 for the t-strings of the examples
             run(*pyright, "--pythonversion", "3.14", imports, ROOT / "examples/python", cwd=work)
+            run("uvx", "ty", "check", "--python", venv, "--python-version", "3.14", ROOT / "examples/python", cwd=work)
