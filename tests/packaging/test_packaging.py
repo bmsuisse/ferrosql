@@ -39,7 +39,13 @@ lines += [
     "def walk(node: exp.Expression) -> Expression: return optimize(node)",
     "diff(parse_one('a'), parse_one('b'))",
     "array(1)",
+    # each has to be an error: an ignore which ignores nothing is reported
+    "import ferrosql",
+    "ferrosql.transpile('x', reed='mysql')  # pyright: ignore[reportCallIssue]",
+    "ferrosql.parse_one('x').sql(prety=True)  # pyright: ignore[reportCallIssue]",
+    "ferrosql.nothing_here  # pyright: ignore[reportAttributeAccessIssue]",
 ]
+lines.insert(0, "# pyright: reportUnnecessaryTypeIgnoreComment=error")
 pathlib.Path(sys.argv[1]).write_text(chr(10).join(lines))
 """
 
@@ -67,4 +73,6 @@ def test_installed_wheel_and_sdist():
             run(python, "-I", test, cwd=work)
             imports = work / "imports.py"
             run(python, "-I", "-c", WRITE_IMPORTS, imports, cwd=work)
-            run("uvx", "--from", "pyright[nodejs]", "pyright", "--pythonpath", python, imports, cwd=work)
+            pyright = ("uvx", "--from", "pyright[nodejs]", "pyright", "--pythonpath", python)
+            # 3.14 for the t-strings of the examples
+            run(*pyright, "--pythonversion", "3.14", imports, ROOT / "examples/python", cwd=work)

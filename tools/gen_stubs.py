@@ -1,0 +1,273 @@
+"""Writes `ferrosql-stubs/exp.pyi` from the built `ferrosql.expressions`.
+
+    python tools/gen_stubs.py
+
+Names, parameters and defaults are read from the module; the tables below only add the types.
+"""
+
+import inspect
+import pathlib
+import re
+import sys
+
+from ferrosql import exp
+
+OUT = pathlib.Path(__file__).resolve().parents[1] / "ferrosql-stubs/exp.pyi"
+
+
+def _by_name(table):
+    return {name: kind for kind, names in table.items() for name in names.split()}
+
+
+# By parameter name; a parameter not listed is `Any`
+PARAMS = _by_name({
+    "_DialectType": "dialect",
+    "bool": "copy bfs unnest reverse nulls_first typed safe prepend udt",
+    "bool | None": "quoted",
+})
+
+# What functions and methods return, by name; `Any` if not listed
+RETURNS = _by_name({
+    "None": "add_comments append update_positions",
+    "bool": "is_leaf is_type",
+    "str": "sql text to_s table_name normalize_table_name camel_to_snake_case find_new_name sql_name",
+    "builtins.list[str]": "pop_comments error_messages sql_names",
+    "t.Iterator[Expr]": "walk bfs dfs iter_expressions flatten",
+    "builtins.tuple[Expr, ...]": "unnest_operands",
+    "t.Self": "copy pop set_kwargs where group_by order_by having limit offset join from_ lateral window "
+    "qualify distinct sort_by cluster_by lock hint with_ set_ returning on using when else_ build from_str "
+    "from_arg_list from_dict",
+    "Expr": "root unnest unalias unwrap load and_ or_ xor condition func alias_ as_ convert expand to_dot number",
+    "Union": "union",
+    "Intersect": "intersect",
+    "Except": "except_",
+    "Select": "select subquery",
+    "Subquery": "",
+    "Create": "ctas",
+    "Is": "is_",
+    "Like": "like",
+    "ILike": "ilike",
+    "EQ": "eq",
+    "NEQ": "neq",
+    "RegexpLike": "rlike",
+    "Ordered": "asc desc",
+    "Div": "div",
+    "Between": "between",
+    "In": "isin",
+    "Not": "not_",
+    "Column": "column to_column",
+    "Table": "table_ to_table",
+    "Identifier": "parse_identifier",
+    "Identifier | t.Any": "to_identifier",
+    "Cast": "cast",
+    "Case": "case",
+    "Delete": "delete",
+    "Insert": "insert",
+    "Update": "update",
+    "Merge": "merge",
+    "Var": "var",
+    "Null": "null",
+    "Boolean": "true false",
+    "Paren": "paren",
+    "Values": "values",
+    "Tuple": "tuple_",
+    "Array": "array",
+})
+
+# Where a name means something else on one class
+CLASS_RETURNS = {
+    "Query.select": "t.Self",
+    "Select.select": "t.Self",
+    "Subquery.select": "t.Self",
+    "SetOperation.select": "t.Self",
+    "Query.subquery": "Subquery",
+    "Update.table": "t.Self",
+    "Delete.delete": "t.Self",
+    "DML.returning": "t.Self",
+    "Literal.string": "t.Self",
+    ".from_": "Select",  # the module function; the method returns itself
+}
+
+PROPERTIES = _by_name({
+    "str": "name alias alias_or_name output_name table db catalog",
+    "bool": "is_string is_number is_int is_star same_parent quoted",
+    "int": "depth",
+    "int | None": "index",
+    "str | None": "arg_key",
+    "Expr | t.Any": "parent parent_select",
+    "DataType | t.Any": "type",
+    "builtins.dict[str, t.Any]": "args meta",
+    "builtins.list[str]": "alias_column_names named_selects",
+    "builtins.list[str] | None": "comments",
+    "builtins.list[t.Any]": "expressions selects",
+})
+
+# The Rust setters of expressions.rs: a getset descriptor does not say whether it has one
+SETTABLE = {"parent", "arg_key", "index"}
+
+_TYPES = "*expression_types: builtins.type[_E]"
+SIGNATURES = {
+    "find": f"(self, {_TYPES}, bfs: bool = ...) -> _E | t.Any",
+    "find_all": f"(self, {_TYPES}, bfs: bool = ...) -> t.Iterator[_E]",
+    "find_ancestor": f"(self, {_TYPES}) -> _E | t.Any",
+    "assert_is": "(self, type_: builtins.type[_E]) -> _E",
+    "sql": "(self, dialect: _DialectType = ..., copy: bool = ..., **opts: Unpack[_GeneratorArgs]) -> str",
+}
+
+# The operators, and `__getattr__` so that `tree.selects` on the `Expr` of `parse_one` stays clean.
+OPERATORS = _by_name({
+    "Add": "__add__ __radd__",
+    "Sub": "__sub__ __rsub__",
+    "Mul": "__mul__ __rmul__",
+    "Div": "__truediv__ __rtruediv__",
+    "IntDiv": "__floordiv__ __rfloordiv__",
+    "Mod": "__mod__ __rmod__",
+    "Pow": "__pow__ __rpow__",
+    "And": "__and__ __rand__",
+    "Or": "__or__ __ror__",
+    "LT": "__lt__",
+    "LTE": "__le__",
+    "GT": "__gt__",
+    "GTE": "__ge__",
+})
+EXPR_DUNDERS = [
+    "def __init__(self, **args: t.Any) -> None: ...",
+    # ponytail: a mistyped attribute of a node passes; type `parse_one` per statement kind to tighten it
+    "def __getattr__(self, name: str) -> t.Any: ...",
+    "def __getitem__(self, other: t.Any) -> Bracket: ...",
+    "def __iter__(self) -> t.Iterator[t.Any]: ...",
+    "def __neg__(self) -> Neg: ...",
+    "def __invert__(self) -> Not: ...",
+    *(f"def {name}(self, other: t.Any) -> {kind}: ..." for name, kind in OPERATORS.items()),
+]
+
+HEADER = """# Generated by tools/gen_stubs.py: edit that, not this file.
+import builtins
+import enum
+import typing as t
+
+from typing_extensions import Unpack
+
+from ferrosql import ErrorLevel as ErrorLevel
+from ferrosql import ParseError as ParseError
+from ferrosql import Token as Token
+from ferrosql import TokenError as TokenError
+from ferrosql import _DialectType, _GeneratorArgs
+"""
+
+
+def _parameters(function, method):
+    found = list(inspect.signature(function).parameters.values())
+    written, star, positional = [], False, False
+    # a method declared as `(*args, **kwargs)` still takes `self`
+    if method and (not found or found[0].kind in (found[0].VAR_POSITIONAL, found[0].VAR_KEYWORD)):
+        written.append("self")
+    for number, parameter in enumerate(found):
+        name = parameter.name
+        if method and number == 0 and "self" not in written:
+            written.append(name if name in ("self", "cls") else "self")
+            positional = parameter.kind == parameter.POSITIONAL_ONLY
+            continue
+        if positional and parameter.kind != parameter.POSITIONAL_ONLY:
+            written.append("/")
+        positional = parameter.kind == parameter.POSITIONAL_ONLY
+        prefix = {parameter.VAR_POSITIONAL: "*", parameter.VAR_KEYWORD: "**"}.get(parameter.kind, "")
+        if parameter.kind == parameter.KEYWORD_ONLY and not star:
+            written.append("*")
+        star = star or parameter.kind in (parameter.VAR_POSITIONAL, parameter.KEYWORD_ONLY)
+        default = "" if parameter.default is parameter.empty else " = ..."
+        written.append(f"{prefix}{name}: {PARAMS.get(name, 't.Any')}{default}")
+    if positional:
+        written.append("/")
+    return ", ".join(written)
+
+
+def _function(owner, name, function, method=True):
+    if method and name in SIGNATURES:
+        return f"def {name}{SIGNATURES[name]}: ..."
+    returns = CLASS_RETURNS.get(f"{owner}.{name}") or RETURNS.get(name, "t.Any")
+    return f"def {name}({_parameters(function, method)}) -> {returns}: ..."
+
+
+def _member(cls, name, value):
+    """The lines which declare one class member."""
+    if isinstance(value, classmethod):
+        return f"@classmethod\n{_function(cls.__name__, name, value.__func__)}"
+    if isinstance(value, staticmethod):
+        return f"@staticmethod\n{_function(cls.__name__, name, value.__func__, False)}"
+    if isinstance(value, property) or inspect.isgetsetdescriptor(value):
+        kind = PROPERTIES.get(name, "t.Any")
+        found = f"@property\ndef {name}(self) -> {kind}: ..."
+        if value.fset if isinstance(value, property) else name in SETTABLE:
+            found += f"\n@{name}.setter\ndef {name}(self, value: t.Any) -> None: ..."
+        return found
+    if inspect.isfunction(value) or inspect.ismethoddescriptor(value):
+        return _function(cls.__name__, name, value)
+    if isinstance(value, type) and getattr(exp, value.__name__, None) is value:
+        return f"{name} = {value.__name__}"
+    return f"{name}: t.ClassVar[t.Any]"
+
+
+def _members(cls):
+    # sorted: pyo3 does not keep the order of the getters from run to run
+    return {name: _member(cls, name, value) for name, value in sorted(vars(cls).items()) if not name.startswith("_")}
+
+
+def _class(name, cls):
+    bases = [base.__name__ for base in cls.__bases__ if base is not object]
+    inherited = {}
+    for base in reversed(cls.__mro__[1:]):
+        if base is not object:
+            inherited.update(_members(base))
+    body = [text for member, text in _members(cls).items() if inherited.get(member) != text]
+    if name == "Expr":
+        body += EXPR_DUNDERS
+    head = f"class {name}({', '.join(bases)}):" if bases else f"class {name}:"
+    if not body:
+        return f"{head} ..."
+    return head + "".join(f"\n    {line}" for text in body for line in text.split("\n"))
+
+
+def _enum(name, cls):
+    members = "".join(f"\n    {member} = ..." for member in cls.__members__)
+    methods = [
+        _function(name, method, value)
+        for base in cls.__mro__
+        if base.__module__.startswith("ferrosql")
+        for method, value in vars(base).items()
+        if inspect.isfunction(value) and not method.startswith("_")
+    ]
+    return f"class {name}(enum.Enum):{members}" + "".join(f"\n    {method}" for method in methods)
+
+
+def render():
+    imports, values, functions, classes, enums = [], [], [], [], []
+    public = [value for name, value in vars(exp).items() if not name.startswith("_") and isinstance(value, type)]
+    # private classes which public ones derive from have to be declared too
+    bases = {base.__name__ for cls in public for base in cls.__mro__ if base.__name__.startswith("_")}
+    for name, value in sorted(vars(exp).items()):
+        if (name.startswith("_") and name not in bases) or name in ("ErrorLevel", "ParseError", "Token", "TokenError"):
+            continue
+        module = value.__name__ if inspect.ismodule(value) else getattr(value, "__module__", type(value).__module__)
+        if module.partition(".")[0] in sys.stdlib_module_names and (inspect.ismodule(value) or callable(value)):
+            continue
+        if value is exp:
+            imports.append(f"from ferrosql.expressions import {name} as {name}")
+        elif isinstance(value, type) and hasattr(value, "__members__"):
+            enums.append(_enum(name, value))
+        elif isinstance(value, type):
+            classes.append(_class(name, value))
+        elif callable(value):
+            functions.append(_function("", name, value, False))
+        else:
+            kind = type(value)
+            simple = kind in (bool, str, int, list, tuple, dict)
+            values.append(f"{name}: {f'builtins.{kind.__name__}' if simple else 't.Any'}")
+    text = "\n".join([HEADER, *imports, '\n_E = t.TypeVar("_E", bound="Expr")\n', *values, "", *functions, "", *enums, *classes])  # enums first: ty
+    # a bare container needs its element type, or type checkers call the value partly unknown
+    text = re.sub(r"builtins\.(list|tuple)$", r"builtins.\1[t.Any]", text, flags=re.M)
+    return re.sub(r"builtins\.dict$", "builtins.dict[t.Any, t.Any]", text, flags=re.M) + "\n"
+
+
+if __name__ == "__main__":
+    OUT.write_text(render())

@@ -385,6 +385,19 @@ pub(crate) fn either<'a, 'py>(
 }
 
 // py: __init__.py::parse_one
+/// Parses one SQL string into a syntax tree. Several statements give a `Block` of them.
+///
+/// Args:
+///     sql: the SQL to parse.
+///     read: the dialect of `sql`, such as "databricks", "duckdb" or "tsql".
+///     dialect: alias for `read`.
+///     into: the expression class, or its name, to parse into.
+///     schema: source tables and their column types, to infer types with.
+///     **opts: parser options: `error_level`, `error_message_context`, `max_errors`, `max_nodes`.
+///
+/// Raises:
+///     ParseError: the SQL does not parse; `errors` has the line and column.
+///     TokenError: the SQL does not tokenize.
 #[pyfunction]
 #[pyo3(signature = (sql, read=None, dialect=None, into=None, **opts))]
 pub fn parse_one<'py>(
@@ -427,6 +440,21 @@ pub fn transpile_settings(
 }
 
 // py: __init__.py::transpile
+/// Parses SQL in one dialect and writes it in another, one string per statement.
+///
+/// Args:
+///     sql: the SQL to transpile.
+///     read: the dialect of `sql`, such as "databricks", "duckdb" or "tsql".
+///     write: the dialect to write; `read` if left out and `identity` is true.
+///     identity: whether `write` defaults to `read`.
+///     error_level: how to treat parse errors.
+///     schema: source tables and their column types, to infer types with.
+///     **opts: generator options, such as `pretty`, `identify` or `unsupported_level`.
+///
+/// Raises:
+///     ParseError: the SQL does not parse; `errors` has the line and column.
+///     TokenError: the SQL does not tokenize.
+///     UnsupportedError: with `unsupported_level=ErrorLevel.RAISE`, `write` lacks a construct.
 #[pyfunction]
 #[pyo3(signature = (sql, read=None, write=None, identity=true, error_level=None, **opts))]
 fn transpile(
