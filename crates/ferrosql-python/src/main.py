@@ -27,6 +27,10 @@ def main():
     checker.add_argument("paths", nargs="+", type=pathlib.Path, help="SQL files or folders")
     checker.add_argument("--dialect", default="", help="such as databricks or duckdb")
     checker.add_argument("--schema", type=pathlib.Path, help="folder whose SQL defines the tables")
+    checker.epilog = (
+        "A folder of CREATE TABLE statements alone checks table names and the columns they list. "
+        "Where the columns of a table are not certain, they are not checked."
+    )
     command = commands.add_parser("format", help="format SQL files in place")
     command.add_argument("files", nargs="+", type=pathlib.Path, help="or - to format stdin to stdout")
     command.add_argument("--check", action="store_true", help="write nothing; exit with 1 if a file would change")
@@ -43,6 +47,8 @@ def main():
             checker.error(str(error))
         for line in found:
             print(line)
+        if found and not options["dialect"]:
+            print("hint: no --dialect was given; name the one of the files, such as databricks", file=sys.stderr)
         sys.exit(1 if found else 0)
     files, check = options.pop("files"), options.pop("check")
     try:

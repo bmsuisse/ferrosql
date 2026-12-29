@@ -115,7 +115,7 @@ def test_check(tmp_path):
         f"{script}:6:15: unknown table 'nope'\n"
     )
     status, out, err = cli("check", models)
-    assert (status, err) == (1, "")
+    assert status == 1 and err.startswith("hint: no --dialect")
     # one line each, though the tokenizer quotes SQL which has a line break
     assert len(out.splitlines()) == 3 and out.startswith(findings)
     assert out.splitlines()[2].startswith(f"{script}:7:10: Error tokenizing ")
@@ -123,7 +123,8 @@ def test_check(tmp_path):
     # a file is checked against the current folder, or against `--schema`
     query = tmp_path / "query.sql"
     query.write_text("SELECT prise FROM items\n")
-    assert cli("check", "query.sql", cwd=tmp_path) == (1, "query.sql:1:8: unknown column 'prise'\n", "")
+    finding = (1, "query.sql:1:8: unknown column 'prise'\n")
+    assert cli("check", "query.sql", cwd=tmp_path)[:2] == finding
     assert cli("check", query, "--schema", models)[0] == 1
     query.write_text("SELECT price FROM items\n")
     assert cli("check", query, "--schema", models) == (0, "", "")

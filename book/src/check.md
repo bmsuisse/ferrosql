@@ -18,10 +18,27 @@ Every statement of the files, or of the `.sql` files of the folders, is checked,
 printed as `file:line:col: message`. The exit code is 1 if there is one, and 2 if a path or the
 dialect cannot be read. Hints and what was left `unchecked` are not printed.
 
-The tables are those the [MCP server's](lineage-app.md) `check` reads from a folder: `--schema`, else
-the folder which is checked, and for files the current folder. As there, the columns of a
-table are only known where a query defines it, so a column of a table declared by
-`CREATE TABLE t (a INT)` is not checked. A table which a script creates exists for its statements.
+A finding is printed only where it is certain; in doubt there is none. With no `--dialect`, the
+command says so when it found something.
+
+The tables are those of a folder: `--schema`, else the folder which is checked, and for files the
+current folder. The [MCP server's](lineage-app.md) `check` reads them the same way. A table's columns
+are known where
+
+- a `CREATE TABLE t (..)` or `CREATE VIEW v (..)` lists them, with what `ALTER TABLE .. ADD` adds, or
+- a `CREATE .. AS` query, or a file of one query without a `CREATE`, names every one of them.
+
+An `INSERT` never defines columns, so a folder of `CREATE TABLE` statements alone checks table names
+and columns. Nothing is reported about the columns of a table which is renamed, loses or renames a
+column, is temporary, is made `LIKE` another one, is written by a statement which is not followed, or
+whose query has an unnamed expression such as `count(*)`.
+
+In a script, what `DECLARE` and `SET VARIABLE` name are variables, and after a `USE` a short name may
+mean any table. Names starting with `__` are taken for the columns a framework adds. A script with
+blocks, loops or procedures is not checked at all.
+
+A syntax error means that ferrosql cannot read the statement, so syntax which a vendor added lately
+may be reported.
 
 A table which a file of that folder reads but none defines is taken to be a source table, with unknown
 columns. So a misspelled table name in a file which is part of the folder is not reported. To catch
@@ -51,8 +68,10 @@ A finding needs proof from the schema, so a passed check does not mean that the 
 - In a `LATERAL VIEW`, a name which is not qualified by a table or derived table of its query.
 - Types, functions, grouping and the number of columns are not checked at all.
 
-A bare name which is a session variable is not known to `check` and is reported as an unknown
-column. Temporary views and other tables made earlier in a session belong in the schema.
+The `check` function takes one query and no script, so a session variable is an unknown column to it,
+and temporary views and other tables made earlier in a session belong in the schema. No column is
+reported in a query with pipe syntax, `MATCH_RECOGNIZE`, a recursive `SEARCH` or `CYCLE` clause,
+`VALUES` without column names, a function body or, in BigQuery, `UNNEST`.
 
 Only one statement is checked: a query, or the query of `CREATE ... AS` or `INSERT`. The target of an
 `INSERT` is not looked up.
