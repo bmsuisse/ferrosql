@@ -133,25 +133,35 @@ them unless said otherwise. No `FIXES` entry:
 - A constant moves across a comparison only for exact types: `f + 0.2 = 0.3` is not `f = 0.1`. With an integer or
   decimal type any constant moves; with an unknown type only integer constants do (sqlglot's tests pin `x + 1 = 3`),
   so an untyped float column can still be rounded differently. A float never moves, also in `WHERE`
-  (`pushdown_predicates` moves nothing: it runs before types are known).
+  (`pushdown_predicates` moves nothing: it runs before types are known). `dc / 3` of a decimal is a `DOUBLE`, so
+  no decimal is trusted in a statement that divides.
 - Constants of a chain are not regrouped over a float (`d + 0.1 + 0.2`), or over an unknown type when one is not
   an integer.
-- `canonicalize` keeps `CAST(0.3 AS DOUBLE)`: sqlglot types `0.3` as `DOUBLE` and drops the cast, engines read a
-  decimal.
+- `canonicalize` keeps the cast of a number literal: sqlglot types `0.3` as `DOUBLE` and drops
+  `CAST(0.3 AS DOUBLE)`, engines read a decimal; `ti + CAST(3 AS INT)` widens a `TINYINT` where `ti + 3` overflows.
 - DuckDB reads `~a + b` as `~(a + b)`: the optimizer keeps the parentheses of `(~a) + b`. The parser still reads a
   written `~a + b` as `(~a) + b` and writes it back unchanged.
 - A sort key that simplifies to a constant keeps its written form (`ORDER BY 1 + 1` is not the position `2`), and a
   subquery or CTE whose constant column the outer `ORDER BY` reads is not merged.
-- `pushdown_projections` leaves a query alone where a `*` cannot be expanded (sqlglot raises `OptimizeError`), and
-  DuckDB `SELECT * FROM range(3)` keeps the column name `range`. Only for stars over table functions: a star over a
-  table without a schema, or any unknown column, raises as in sqlglot.
-- A literal index `x[1]` of a column of **unknown type** is shifted from DuckDB, Postgres and Presto to Databricks
-  and Spark (`x[0]`): the column is read as a list. A map with integer keys, a JSON value or a string is read
-  wrongly then: give the schema (`optimize`) so its type is known. Not shifted: a negative or computed index, a
-  string key, BigQuery and Hive as the target (pinned by sqlglot's tests), and the way back from a 0-based dialect
-  (`x[1]` of BigQuery stays `x[1]` in DuckDB and Presto, pinned by sqlglot's `test_array_index`).
+- DuckDB: `SELECT * FROM range(3)` (and `generate_series`) optimizes, keeping the column name; sqlglot raises
+  `OptimizeError`. Any other star that cannot be expanded raises as in sqlglot, also over `range` next to a
+  subquery or CTE.
 - DuckDB: `1.5 / -0.2` is not folded. `/` of two decimals is a `DOUBLE`, the folded literal a `DECIMAL`, which
   rounds differently.
+
+A literal index between 0-based and 1-based dialects (`x[1]` of DuckDB, Postgres or Presto to Spark or Databricks,
+and `x[0]` of Spark or Databricks back), where sqlglot shifts only what it sees to be a list:
+
+- The type decides where it can be seen: through subscripts, casts, subqueries, CTEs, `UNNEST` and `VALUES`. A
+  list is shifted, a map or struct is not.
+- A column or field path of **unknown type** is read as a list and shifted, with a warning. A map with integer
+  keys, a JSON value or a string is read wrongly then: give the schema (`optimize`) so its type is known. A chain
+  `x[1][2]` is shifted at every level or at none.
+- Left as written, with a warning: the result of a function of unknown type, and a chain with a computed or
+  negative index.
+- Not guessed: BigQuery and Hive as the target (`col[1]` pinned by sqlglot's tests), Hive as the source, and
+  BigQuery as the source (`x[1]` stays `x[1]` in DuckDB and Presto, pinned by `test_duckdb.py::test_array_index`),
+  so those do not round-trip.
 
 ## T-SQL statements and PostgreSQL continued strings
 

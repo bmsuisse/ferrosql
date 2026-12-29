@@ -57,8 +57,6 @@ WRONG_RESULTS = (
     "x + 1.5 = 3",
     "SELECT x[1] FROM (SELECT [1] AS x, [2] AS x) AS s",
     "SELECT y.x[1] FROM (SELECT [1] AS x) AS s",
-    "WITH c AS (SELECT a FROM x) SELECT * FROM f(TABLE c)",
-    "SELECT * FROM f(TABLE (SELECT a FROM x) AS s)",
     ("1.5 / 0.5", "duckdb"),
     ("6.0 / 2", "duckdb"),
 )

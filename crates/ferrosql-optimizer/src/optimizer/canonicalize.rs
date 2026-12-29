@@ -105,8 +105,6 @@ fn canonicalize_node(
     Ok(remove_ascending_order(ast, expression))
 }
 
-const FLOAT_TYPES: [DType; 2] = [DType::FLOAT, DType::DOUBLE];
-
 /// `node.type.this` of an annotated node.
 fn dtype(ast: &Ast, node: NodeId) -> Option<DType> {
     ast.type_of(node)
@@ -211,8 +209,9 @@ fn remove_redundant_casts(ast: &mut Ast, expression: NodeId) -> NodeId {
         && ast
             .child(expression, "to")
             .is_some_and(|to| ast.eq(to, this_type))
-        // `0.3` is typed DOUBLE, but engines read it as a decimal
-        && !(ast.is_number(this) && !ast.is_int(this) && has_type(ast, this, &FLOAT_TYPES)))
+        // A literal's cast is not redundant: `0.3` is typed DOUBLE but read as a decimal, `3` adapts
+        // to a smaller column where `CAST(3 AS INT)` does not, and `ORDER BY 1` is a position
+        && !ast.is_number(ast.unnest(this)))
         || (ast.is_any(expression, &[Kind::Date, Kind::TsOrDsToDate])
             && has_type(ast, this, &[DType::DATE])
             && ast.expressions(this_type).is_empty());

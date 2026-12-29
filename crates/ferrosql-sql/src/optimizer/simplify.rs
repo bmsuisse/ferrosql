@@ -368,9 +368,14 @@ fn holds_bitwise_not(ast: &Ast, parent: Option<NodeId>, node: NodeId) -> bool {
 }
 
 fn is_exact(ast: &Ast, id: NodeId) -> bool {
-    ast.is_type(id, &SIGNED_INTEGER_TYPES)
-        || ast.is_type(id, &UNSIGNED_INTEGER_TYPES)
-        || ast.is_type(id, &EXACT_DECIMAL_TYPES)
+    let divides = |from| ast.walk(from, true).any(|node| ast.is(node, Kind::Div));
+    if ast.is_type(id, &SIGNED_INTEGER_TYPES) || ast.is_type(id, &UNSIGNED_INTEGER_TYPES) {
+        return !divides(id);
+    }
+    // Engines divide decimals as DOUBLE, or round, whatever the annotator says, and a column can
+    // hide the division in a CTE: so no decimal is trusted in a statement that divides.
+    let root = std::iter::successors(Some(id), |&node| ast[node].parent).last();
+    ast.is_type(id, &EXACT_DECIMAL_TYPES) && !divides(root.unwrap_or(id))
 }
 
 fn is_numeric(ast: &Ast, id: NodeId) -> bool {
@@ -1073,7 +1078,7 @@ impl<'a> Simplifier<'a> {
             let constant = [Kind::Literal, Kind::Boolean, Kind::Null, Kind::Neg];
             if ast
                 .child(ordered, "this")
-                .is_some_and(|new| ast.is_any(new, &constant))
+                .is_some_and(|new| ast.is_any(ast.unnest(new), &constant))
             {
                 ast.set(ordered, "this", key);
             }

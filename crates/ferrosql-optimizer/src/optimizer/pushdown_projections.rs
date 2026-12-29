@@ -164,9 +164,9 @@ pub fn pushdown_projections(
     journal: Option<&mut Journal>,
 ) -> Res<NodeId> {
     let reachability = match projection_reachability(ast, expression, true) {
-        // A table function's columns are unknown: its star stays and nothing is pruned
+        // The star stays and nothing is pruned
         Err(SqlglotError::Optimize(message))
-            if message == STAR && stars_read_functions(ast, expression) =>
+            if message == STAR && is_star_over_series(ast, expression) =>
         {
             return Ok(expression);
         }
@@ -178,22 +178,25 @@ pub fn pushdown_projections(
 
 const STAR: &str = "projection_reachability requires star-free selections";
 
-/// Whether every `*` selects from table functions only: a schema could not expand it either.
-fn stars_read_functions(ast: &Ast, expression: NodeId) -> bool {
-    let function = |source: NodeId| {
+/// Whether this is one `SELECT * FROM range(..)` with no other query in it: the columns are known,
+/// and no rule adds a source which the `*` would pick up too.
+fn is_star_over_series(ast: &Ast, expression: NodeId) -> bool {
+    let series = |source: NodeId| {
         ast.child(source, "this").is_some_and(|table| {
             ast.is(table, Kind::Table)
                 && ast
                     .child(table, "this")
-                    .is_some_and(|this| ast.is(this, Kind::Func))
+                    .is_some_and(|this| ast.is(this, Kind::GenerateSeries))
         })
     };
-    ast.walk(expression, true)
-        .filter(|&node| ast.is(node, Kind::Select) && ast.is_star(node))
-        .all(|select| {
-            ast.child(select, "from_").is_some_and(function)
-                && nodes(ast, select, "joins").into_iter().all(function)
-        })
+    ast.is(expression, Kind::Select)
+        && ast
+            .walk(expression, true)
+            .filter(|&node| ast.is(node, Kind::Query))
+            .count()
+            == 1
+        && ast.child(expression, "from_").is_some_and(series)
+        && nodes(ast, expression, "joins").into_iter().all(series)
 }
 
 fn optimize_error(message: &str) -> SqlglotError {

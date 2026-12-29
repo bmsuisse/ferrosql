@@ -1136,6 +1136,9 @@ impl Parser {
             if self.dialect.index_offset != 0 {
                 let offset = self.dialect.index_offset;
                 self.ast.set(bracket, "source_offset", offset);
+            } else {
+                // the generator guesses the type of an unknown `x[0]` from these, not from BigQuery
+                self.note_spark(bracket);
             }
             let comments = self.ast.pop_comments(this);
             self.finish(bracket, comments)?
