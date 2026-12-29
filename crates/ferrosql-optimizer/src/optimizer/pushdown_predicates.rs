@@ -6,7 +6,7 @@ use ferrosql_sql::trie::FastMap as HashMap;
 use super::helpers::projection_has_aggregate;
 use super::normalize::normalized;
 use super::scope::{Dict, Scopes, Source, build_scope, expr_error, walk_in_scope};
-use super::simplify::simplify;
+use super::simplify::Simplifier;
 use super::unnest_subqueries::truth;
 use crate::ast::{Ast, Kind, NodeId};
 use crate::dialects::Dialect;
@@ -158,7 +158,9 @@ fn pushdown(
     let Some(condition) = condition else {
         return Ok(());
     };
-    let simple = simplify(ast, condition, false, false, context.dialect)?;
+    let mut simplifier = Simplifier::new(context.dialect, true);
+    simplifier.moves_constants = false;
+    let simple = simplifier.simplify(ast, condition, false, false)?;
     ast.replace(condition, simple);
     let cnf_like = normalized(ast, simple, false) || !normalized(ast, simple, true);
     let connector = if cnf_like { Kind::And } else { Kind::Or };

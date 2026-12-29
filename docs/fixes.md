@@ -122,14 +122,36 @@ Found by fuzzing and checked against DuckDB (`tests/hardening/test_hardening_fuz
 - A minus or `~` in front of another keeps them apart: `-~x` and `~~x` are one operator (`~~` is `LIKE`).
 - The `AND` or `OR` that `simplify` writes for `BETWEEN` and `DATE_TRUNC` is parenthesized under a comparison:
   `(x IS NULL) = y BETWEEN a AND b` returned other rows.
-- `simplify` moves no constant across a comparison where the type of an operand is known to be `FLOAT` or `DOUBLE`:
-  `f + 0.2 = 0.3` is not `f = 0.1`. In `optimize` this covers a `CAST`, and a column outside `WHERE` and `ON`.
-  Still moved, as in sqlglot: a plain float column in `WHERE` or `ON`, which `pushdown_predicates` simplifies before
-  types are known.
 - `ASOF JOIN .. USING (a, b)` qualifies to `a = a AND b >= b`: the last column is the inequality.
 - The executor raises on `QUALIFY` and `TABLESAMPLE` instead of ignoring them, and applies a `HAVING` of a query
   without `GROUP BY` or a projected aggregate (an error if it reads a column outside an aggregate).
 - Alias expansion that multiplies the query (`a + a AS b, b + b AS c, ..`) stops with "the tree is too large".
+
+Wrong rows, checked against DuckDB (`tests/hardening/test_hardening_wrong_results.py`). sqlglot shares all of
+them unless said otherwise. No `FIXES` entry:
+
+- A constant moves across a comparison only for exact types: `f + 0.2 = 0.3` is not `f = 0.1`. With an integer or
+  decimal type any constant moves; with an unknown type only integer constants do (sqlglot's tests pin `x + 1 = 3`),
+  so an untyped float column can still be rounded differently. A float never moves, also in `WHERE`
+  (`pushdown_predicates` moves nothing: it runs before types are known).
+- Constants of a chain are not regrouped over a float (`d + 0.1 + 0.2`), or over an unknown type when one is not
+  an integer.
+- `canonicalize` keeps `CAST(0.3 AS DOUBLE)`: sqlglot types `0.3` as `DOUBLE` and drops the cast, engines read a
+  decimal.
+- DuckDB reads `~a + b` as `~(a + b)`: the optimizer keeps the parentheses of `(~a) + b`. The parser still reads a
+  written `~a + b` as `(~a) + b` and writes it back unchanged.
+- A sort key that simplifies to a constant keeps its written form (`ORDER BY 1 + 1` is not the position `2`), and a
+  subquery or CTE whose constant column the outer `ORDER BY` reads is not merged.
+- `pushdown_projections` leaves a query alone where a `*` cannot be expanded (sqlglot raises `OptimizeError`), and
+  DuckDB `SELECT * FROM range(3)` keeps the column name `range`. Only for stars over table functions: a star over a
+  table without a schema, or any unknown column, raises as in sqlglot.
+- A literal index `x[1]` of a column of **unknown type** is shifted from DuckDB, Postgres and Presto to Databricks
+  and Spark (`x[0]`): the column is read as a list. A map with integer keys, a JSON value or a string is read
+  wrongly then: give the schema (`optimize`) so its type is known. Not shifted: a negative or computed index, a
+  string key, BigQuery and Hive as the target (pinned by sqlglot's tests), and the way back from a 0-based dialect
+  (`x[1]` of BigQuery stays `x[1]` in DuckDB and Presto, pinned by sqlglot's `test_array_index`).
+- DuckDB: `1.5 / -0.2` is not folded. `/` of two decimals is a `DOUBLE`, the folded literal a `DECIMAL`, which
+  rounds differently.
 
 ## T-SQL statements and PostgreSQL continued strings
 

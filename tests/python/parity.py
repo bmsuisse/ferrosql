@@ -51,10 +51,25 @@ REMAINDER = {
 }
 
 
+# Cases, `(sql, ...)` or `(sql, dialect, ...)`, where sqlglot returns other rows or types or raises on a star it could keep (docs/fixes.md):
+# test_hardening_wrong_results.py asserts what ferrosql gives instead.
+WRONG_RESULTS = (
+    "x + 1.5 = 3",
+    "SELECT x[1] FROM (SELECT [1] AS x, [2] AS x) AS s",
+    "SELECT y.x[1] FROM (SELECT [1] AS x) AS s",
+    "WITH c AS (SELECT a FROM x) SELECT * FROM f(TABLE c)",
+    "SELECT * FROM f(TABLE (SELECT a FROM x) AS s)",
+    ("1.5 / 0.5", "duckdb"),
+    ("6.0 / 2", "duckdb"),
+)
+
+
 def fixed(case):
-    """Whether a case, `(read, ..., sql)`, is one a fix changes."""
-    return isinstance(case, tuple) and any(
-        case[0] == read and any(part in case[-1] for part in parts) for read, parts in FIXED.values()
+    """Whether a case, `(read, ..., sql)` or `(sql, ...)`, is one a fix changes."""
+    return isinstance(case, tuple) and (
+        case[0] in WRONG_RESULTS
+        or case[:2] in WRONG_RESULTS
+        or any(case[0] == read and any(part in case[-1] for part in parts) for read, parts in FIXED.values())
     )
 
 

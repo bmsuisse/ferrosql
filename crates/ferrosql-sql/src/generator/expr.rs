@@ -398,9 +398,44 @@ impl Generator {
         let delta = base.unwrap_or(self.dialect.index_offset) - own;
         let positional = !self.ast.get(id, "offset").is_none();
         let this = self.ast.child(id, "this");
+        if delta == -1
+            && let (&[item], Some(this)) = (&items[..], this)
+            && let Some(index) = self.presumed_list_index(this, item)?
+        {
+            return Ok(vec![self.ast.number(&(index - 1).to_string())]);
+        }
         // The generator names no dialect, so the index is typed as the base dialect types it
         let types = Dialect::get_or_raise("")?;
         self.apply_index_offset(this, items, delta, positional, types)
+    }
+
+    /// The literal of a 1-based `x[1]` going to Spark or Databricks, `x` of unknown type: lists are far
+    /// more common than maps with integer keys (see `docs/fixes.md`).
+    fn presumed_list_index(
+        &mut self,
+        this: NodeId,
+        item: NodeId,
+    ) -> Result<Option<i64>, SqlglotError> {
+        // not `hive`: sqlglot's tests pin PostgreSQL `col[1]` there
+        let spark = ["spark2", "spark", "databricks"];
+        // a negative index is a `Neg`, not a `Literal`
+        if !spark.contains(&self.dialect.data.name)
+            || !(self.ast.is(item, Kind::Literal) && self.ast.is_int(item))
+        {
+            return Ok(None);
+        }
+        let container = self.container_of(this);
+        if !self
+            .ast
+            .is_any(container, &[Kind::Column, Kind::Dot, Kind::Bracket])
+        {
+            return Ok(None);
+        }
+        let annotated = self.literal_type(container)?;
+        let unknown =
+            self.ast.type_of(annotated).is_none() || self.ast.is_type(annotated, &[DType::UNKNOWN]);
+        let index = self.ast.name(item).parse::<i64>().ok();
+        Ok(index.filter(|&index| unknown && index >= 1))
     }
 
     // py: expressions/builders.py::apply_index_offset
