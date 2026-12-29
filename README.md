@@ -112,7 +112,7 @@ capture, shorthand `tbl`, or explicit `name = expr`):
 ```rust
 use ferrosql::dialects::Dialect;
 use ferrosql::template::{Param, TemplateError};
-use ferrosql::{bind, fragment, render, sql};
+use ferrosql::{bind, fragment, sql};
 
 fn main() -> Result<(), TemplateError> {
     let tbl = "sales.customers";
