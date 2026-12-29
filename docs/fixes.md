@@ -338,9 +338,11 @@ aggregate of ordered or distinct rows, before `UNPIVOT` of filtered rows. Also k
 `SELECT`, `GROUP BY ALL`, the order of `GROUP AND ORDER BY`, and the parentheses of a set operand with its
 own `ORDER BY` or `LIMIT`. `PIVOT` and `UNPIVOT` after a `JOIN` take the joined rows; sqlglot pivots the
 first table (two deviations). From Databricks and Spark, which still read `t.a` after `t` moved into a
-CTE, the CTE's name stands there for the first table; where the column may not keep its name (a joined
-table, `t.*` after a join, a `RIGHT` or `FULL JOIN .. USING`) it is reported as unsupported. A sort
-without a `LIMIT` is dropped before a `JOIN` or `DISTINCT`.
+CTE, the CTE's name stands there for the first table, and for a column the CTE lists (`SELECT u.w`); where
+the column may not keep its name (a joined table, `t.*` after a join, a `RIGHT` or `FULL JOIN .. USING`)
+it is reported as unsupported. A column named like the table wins and stays as written (a struct's field).
+A sort without a `LIMIT` is dropped before a `JOIN` or `DISTINCT`, but kept where a `WHERE` before the
+`JOIN` reads a column without its table.
 A `GROUP BY` ordinal of a pipe `AGGREGATE` counts the input's columns
 (<https://spark.apache.org/docs/latest/sql-pipe-syntax.html>), so it is DuckDB's `#1`, reported as unsupported
 elsewhere. sqlglot groups by the constant.
@@ -355,10 +357,10 @@ Statements which sqlglot changes without a word, kept by ferrosql:
   such as `` `databricks.connection` ``.
 - DuckDB `COPY .. (ORDER_BY (a DESC))` keeps the direction.
 - PostgreSQL 19 keeps `LAG` / `LEAD .. IGNORE NULLS OVER`.
-- T-SQL `CURRENT_DATE` is `CAST(GETDATE() AS DATE)`; `GETDATE()` alone is a `datetime`. A `date` has no `+` / `-`
-  there, so `CURRENT_DATE - 1` is `DATEADD` and a difference of dates `DATEDIFF`, for any expression typed as a
-  date; where the type is unknown, `GETDATE()` is kept and the arithmetic reported as unsupported. `DATEADD` of
-  hours takes a `DATETIME2`, as a `date` has none.
+- T-SQL `CURRENT_DATE` is `CAST(GETDATE() AS DATE)` where a `date` is certainly accepted: a column of the result,
+  a comparison, a cast to text or a timestamp, `DATEADD` / `DATETRUNC` of days or more. There, days added to it or to a
+  cast to `DATE` are `DATEADD`, as a `date` has no `+` / `-`, and a difference of two such dates is `DATEDIFF`
+  anywhere. Elsewhere it stays `GETDATE()`, a `datetime`.
 - Fabric `CLUSTER BY` of a table stays inside `WITH (..)`.
 - Databricks keeps `CREATE TEMPORARY TABLE`, also `AS SELECT`, and adds no `USING`, which it rejects there
   (<https://docs.databricks.com/aws/en/tables/temporary-tables>). `ON COMMIT PRESERVE ROWS` is what it does anyway and

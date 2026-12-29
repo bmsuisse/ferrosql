@@ -210,6 +210,23 @@ def test_a_pivot_after_a_join_takes_the_joined_rows(con, sql: str, plain: str) -
             "FROM t |> WHERE c > 0 |> ORDER BY a |> JOIN t AS n USING (b) |> SELECT b",
             "SELECT b FROM (SELECT * FROM t WHERE c > 0) JOIN t AS n USING (b)",
         ),
+        # a column named like its table wins over the table's name
+        ("FROM t |> SELECT struct(a AS x) AS t |> SELECT t.x", "SELECT a FROM t"),
+        ("FROM t |> SELECT a + 0 AS b, struct(99 AS b) AS t |> SELECT t.b", "SELECT 99 FROM t"),
+        ("FROM t |> EXTEND struct(9 AS a) AS t |> WHERE t.a > 0 |> SELECT t.a", "SELECT 9 FROM t"),
+        # no CTE is needed, or the CTE lists the column
+        (
+            "FROM t |> JOIN u ON t.a = u.k |> WHERE t.b > 0 |> ORDER BY t.b |> CROSS JOIN (SELECT 1 AS o) AS x |> SELECT u.w",
+            "SELECT u.w FROM t JOIN u ON a = k WHERE b > 0",
+        ),
+        (
+            "SELECT t.a, u.w FROM t JOIN u ON t.a = u.k |> CROSS JOIN (SELECT 1 AS o) AS x |> SELECT u.w",
+            "SELECT w FROM t JOIN u ON a = k",
+        ),
+        (
+            "SELECT t.a, u.w FROM t JOIN u ON t.a = u.k |> CROSS JOIN (SELECT 1 AS w) AS x |> WHERE u.w > 0 |> SELECT u.w, t.a",
+            "SELECT w, a FROM t JOIN u ON a = k WHERE w > 0",
+        ),
     ],
 )
 def test_a_table_name_reaches_past_a_cte(con, sql: str, plain: str) -> None:

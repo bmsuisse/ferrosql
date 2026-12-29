@@ -80,6 +80,10 @@ struct PipeSources {
     joined: FastSet<String>,
     /// A `RIGHT` or `FULL JOIN .. USING` made a key of both sides.
     coalesced: bool,
+    /// Names given to columns: `t.x` may be a field of a column `t`.
+    columns: FastSet<String>,
+    /// `t.a` which the last CTE lists, so it is that CTE's column `a`.
+    listed: FastSet<(String, String)>,
 }
 
 impl Parser {
@@ -2814,6 +2818,9 @@ impl Parser {
             // taken, not copied: the chain of a pipe reads each CTE once
             let before = seen.remove(&table).unwrap_or_default();
             let first = self.ast.alias_or_name(source).to_owned();
+            // read before this CTE's own names are rewritten
+            let projections = self.projections(select);
+            let (names, listed) = self.pipe_columns(&projections);
             if table.starts_with("__tmp") {
                 self.requalify(select, &first, &before);
             }
@@ -2821,6 +2828,14 @@ impl Parser {
             after.first.insert(first.to_ascii_lowercase());
             let mut joins = nodes(&self.ast, source, "joins");
             joins.extend(nodes(&self.ast, select, "joins"));
+            // a bare `*` of one input passes its columns on
+            let passed = joins.is_empty()
+                && matches!(projections[..], [star] if self.ast.is(star, Kind::Star)
+                    && self.ast.iter_expressions(star).next().is_none());
+            if !passed {
+                after.listed = listed;
+            }
+            after.columns.extend(names);
             for join in joins {
                 let side = self.ast.text(join, "side");
                 after.coalesced |= self.ast.get(join, "using").truthy()
@@ -2832,6 +2847,28 @@ impl Parser {
             }
             seen.insert(name, after);
         }
+    }
+
+    /// The names `projections` give, and the `t.a` among them which no other one shares its
+    /// name with. A star may add any name, so then none is certain.
+    fn pipe_columns(&self, projections: &[NodeId]) -> (Vec<String>, FastSet<(String, String)>) {
+        let names: Vec<String> = (projections.iter())
+            .map(|&id| self.ast.alias_or_name(id).to_ascii_lowercase())
+            .collect();
+        let mut listed = FastSet::default();
+        if names.iter().all(|name| name != "*") {
+            let mut once = FastSet::default();
+            let twice: FastSet<&String> = names.iter().filter(|name| !once.insert(*name)).collect();
+            for (&id, name) in projections.iter().zip(&names) {
+                if self.ast.is(id, Kind::Column)
+                    && !twice.contains(name)
+                    && let Some(table) = self.ast.child(id, "table")
+                {
+                    listed.insert((self.ast.name(table).to_ascii_lowercase(), name.clone()));
+                }
+            }
+        }
+        (names, listed)
     }
 
     fn requalify(&mut self, select: NodeId, source: &str, before: &PipeSources) {
@@ -2857,13 +2894,16 @@ impl Parser {
                 continue;
             };
             let table = self.ast.name(table).to_ascii_lowercase();
-            if local.contains(&table) {
+            // a column named like the table wins, as it was written
+            if local.contains(&table) || before.columns.contains(&table) {
                 continue;
             }
             let star =
                 (self.ast.child(column, "this")).is_some_and(|this| self.ast.is(this, Kind::Star));
             let first = before.first.contains(&table);
-            if first && !before.coalesced && !(star && !before.joined.is_empty()) {
+            let kept = first && !before.coalesced && !(star && !before.joined.is_empty());
+            let name = self.ast.name(column).to_ascii_lowercase();
+            if kept || before.listed.contains(&(table.clone(), name)) {
                 let name = self.ast.identifier(source, None);
                 self.ast.set(column, "table", name);
             } else if first || before.joined.contains(&table) {
@@ -3218,7 +3258,11 @@ impl Parser {
         };
         if self.ast.is(query, Kind::Select) {
             // a `WHERE` left beside the join could name a column of both sides
-            if !self.ast.get(query, "where").truthy() {
+            let bare = self.ast.child(query, "where").is_some_and(|condition| {
+                (self.ast.find_all(condition, &[Kind::Column], true))
+                    .any(|column| self.ast.child(column, "table").is_none())
+            });
+            if !bare {
                 self.drop_unlimited_order(query);
             }
             let mut held = vec![
