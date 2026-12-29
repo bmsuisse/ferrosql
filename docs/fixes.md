@@ -169,8 +169,8 @@ them unless said otherwise. No `FIXES` entry:
   sorted by outside, and `DISTINCT ON` with `QUALIFY` filters before it picks the first rows. Without a limit the
   order is only repeated outside if every key is an output column; sqlglot's tests pin the other outputs.
 - [#9605](https://github.com/tobymao/sqlglot/issues/9605): `lineage` follows a column of `UNION BY NAME` by its
-  name, and knows the columns only the right operand has. It still raises, as sqlglot's tests pin, for a column of
-  the left operand which a narrower right one lacks.
+  name, and knows the columns only the right operand has, also below other set operations. It still raises, as
+  sqlglot's tests pin, where the query asked about has a narrower right operand which lacks a column of the left one.
 - [#9717](https://github.com/tobymao/sqlglot/issues/9717): SQLite binds `||` tighter than arithmetic, so its output
   parenthesizes the operands it would take apart.
 - SQLite binds `<` and `>` tighter than `=`, `IS`, `IN`, `LIKE`, `GLOB`, `MATCH`, `REGEXP` and `BETWEEN`, which
