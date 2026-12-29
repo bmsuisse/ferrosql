@@ -216,3 +216,13 @@ def test_generated_stub_is_current():
     finally:
         sys.path.pop(0)
     assert gen_stubs.render() == (STUBS / "exp.pyi").read_text(), "run tools/gen_stubs.py"
+
+
+def test_stubs_take_self_from_typing_extensions():
+    # `typing.Self` is Python 3.11, and the stubs serve 3.10
+    assert [p.name for p in STUBS.rglob("*.pyi") if "t.Self" in p.read_text()] == []
+
+
+def test_column_with_fields_is_a_dot():
+    found = [n for n in body(STUBS / "exp.pyi") if isinstance(n, ast.FunctionDef) and n.name == "column"]
+    assert [n.returns.id for n in found] == ["Column", "Dot"]

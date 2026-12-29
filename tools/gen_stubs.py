@@ -34,7 +34,7 @@ RETURNS = _by_name({
     "builtins.list[str]": "pop_comments error_messages sql_names",
     "t.Iterator[Expression]": "walk bfs dfs iter_expressions flatten",
     "builtins.tuple[Expression, ...]": "unnest_operands",
-    "t.Self": "copy pop set_kwargs where group_by order_by having limit offset join from_ lateral window "
+    "Self": "copy pop set_kwargs where group_by order_by having limit offset join from_ lateral window "
     "qualify distinct sort_by cluster_by lock hint with_ set_ returning on using when else_ build from_str "
     "from_arg_list from_dict",
     # every class with instances is an `Expression`; `Expr` would reject code which asks for one
@@ -77,15 +77,15 @@ RETURNS = _by_name({
 
 # Where a name means something else on one class
 CLASS_RETURNS = {
-    "Query.select": "t.Self",
-    "Select.select": "t.Self",
-    "Subquery.select": "t.Self",
-    "SetOperation.select": "t.Self",
+    "Query.select": "Self",
+    "Select.select": "Self",
+    "Subquery.select": "Self",
+    "SetOperation.select": "Self",
     "Query.subquery": "Subquery",
-    "Update.table": "t.Self",
-    "Delete.delete": "t.Self",
-    "DML.returning": "t.Self",
-    "Literal.string": "t.Self",
+    "Update.table": "Self",
+    "Delete.delete": "Self",
+    "DML.returning": "Self",
+    "Literal.string": "Self",
     ".from_": "Select",  # the module function; the method returns itself
 }
 
@@ -147,7 +147,7 @@ import builtins
 import enum
 import typing as t
 
-from typing_extensions import Unpack
+from typing_extensions import Self, Unpack
 
 from ferrosql import ErrorLevel as ErrorLevel
 from ferrosql import ParseError as ParseError
@@ -186,6 +186,13 @@ def _parameters(function, method):
 def _function(owner, name, function, method=True):
     if method and name in SIGNATURES:
         return f"def {name}{SIGNATURES[name]}: ..."
+    if name == "column" and not method:
+        # with `fields`, the column is the `Dot` which reads them
+        found = _parameters(function, method)
+        return "\n".join(
+            f"@t.overload\ndef column({found.replace('fields: t.Any = ...', fields)}) -> {kind}: ..."
+            for fields, kind in (("fields: None = ...", "Column"), ("fields: t.Any = ...", "Dot"))
+        )
     returns = CLASS_RETURNS.get(f"{owner}.{name}") or RETURNS.get(name, "t.Any")
     return f"def {name}({_parameters(function, method)}) -> {returns}: ..."
 

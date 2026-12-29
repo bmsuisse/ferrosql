@@ -42,6 +42,8 @@ lines += [
     "for node in parse_one('a').walk(): walk(node)",
     "diff(parse_one('a'), parse_one('b'))",
     "array(1)",
+    "def one() -> exp.Column: return exp.column('a')",
+    "def read() -> exp.Dot: return exp.column('a', fields=['b'])",
     # each has to be an error: an ignore which ignores nothing is reported
     "import ferrosql",
     "ferrosql.transpile('x', reed='mysql')  # pyright: ignore[reportCallIssue]",
