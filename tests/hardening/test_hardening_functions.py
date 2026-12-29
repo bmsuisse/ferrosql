@@ -286,4 +286,4 @@ def test_duckdb_bitwise_reads_left_to_right(sql):
 
 
 def test_spark_shifts_need_no_parentheses():
-    assert spark("SELECT (a | b) << 1") == "SELECT SHIFTLEFT(a | b, 1)"
+    assert spark("SELECT a | b << 1") == "SELECT SHIFTLEFT(a | b, 1)"
