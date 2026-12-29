@@ -542,7 +542,7 @@ pub struct Parser {
     pub class: ParserClass,
     pub flags: &'static ParserFlags,
     pub(crate) tables: &'static ParserTables,
-    pub(crate) hooks: ParserHooks,
+    pub(crate) hooks: &'static ParserHooks,
     pub options: ParserOptions,
     pub ast: Ast,
     pub sql: String,
@@ -581,19 +581,15 @@ pub struct Parser {
 }
 
 /// The hook table of `class`, built once per class.
-fn parser_hooks(class: ParserClass) -> ParserHooks {
+fn parser_hooks(class: ParserClass) -> &'static ParserHooks {
     static CACHE: [OnceLock<ParserHooks>; 64] = [const { OnceLock::new() }; 64];
-    let build = || {
+    CACHE[class as usize].get_or_init(|| {
         let mut hooks = ParserHooks::BASE;
         for class in class.lineage() {
             (crate::parsers::port(*class).hooks)(&mut hooks);
         }
         hooks
-    };
-    match CACHE.get(class as usize) {
-        Some(cached) => *cached.get_or_init(build),
-        None => build(),
-    }
+    })
 }
 
 /// The methods `class` lacks, worked out once per class.
