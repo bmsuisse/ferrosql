@@ -4,10 +4,14 @@
 publishes the wheels and sdist to PyPI, the crates to crates.io and `@bmsuisse/ferrosql` to npm (all
 by trusted publishing, no stored token), then creates the tag and the GitHub release.
 
-To release: set the version in `pyproject.toml` and `Cargo.toml` (`[workspace.package]` and the
-`ferrosql-*` entries of `[workspace.dependencies]`) and in `crates/ferrosql-node/package.json`, run
-`cargo update --workspace` and `uv lock`, run `bun install && bun run build` in `crates/ferrosql-node`
-and commit `native.js` (it names the version), add a `## X.Y.Z` section to `CHANGELOG.md`, and merge.
+To release: set the version in `pyproject.toml`, `Cargo.toml` (`[workspace.package]` and the
+`ferrosql-*` entries of `[workspace.dependencies]`), `crates/ferrosql-lineage/Cargo.toml`,
+`crates/ferrosql-python/Cargo.toml`, `crates/ferrosql-node/package.json`,
+`dotnet/Bmsuisse.Ferrosql/Bmsuisse.Ferrosql.csproj`, `.claude-plugin/plugin.json`,
+`.codex-plugin/plugin.json`, `.codex-plugin/mcp.json`, `mcp_config.json`, and the `uvx` lines in
+`README.md`; run `cargo update --workspace` and `uv lock`; run `bun install && bun run build` in
+`crates/ferrosql-node` and commit `native.js` (it names the version); add a `## X.Y.Z` section to
+`CHANGELOG.md`; and merge.
 
 A manual run with `dry_run` builds and checks everything and publishes nothing. A manual run without
 it on `main` releases, like a push.
@@ -30,11 +34,11 @@ If a job fails, re-run the failed jobs: what is already on PyPI, crates.io or np
   ```
 
   crates.io limits how many new crates one account may create in a row (5, then one every 10
-  minutes), and there are 8. After a "too many requests" error, wait and publish the rest with
+  minutes), and there are 9. After a "too many requests" error, wait and publish the rest with
   `-p`, in this order:
   `ferrosql-base`, `ferrosql-tokenizer`, `ferrosql-sql`, `ferrosql-optimizer`, `ferrosql-executor`,
-  `ferrosql-analysis`, `ferrosql-core`, `ferrosql`. Then revoke the token.
-- Then, in each of the 8 crates' settings on crates.io, add a trusted publisher: repository
+  `ferrosql-analysis`, `ferrosql-core`, `ferrosql-macros`, `ferrosql`. Then revoke the token.
+- Then, in each of the 9 crates' settings on crates.io, add a trusted publisher: repository
   `bmsuisse/ferrosql`, workflow `workflow.yml`, environment `crates-io`.
 
 ### npm, also before the first release
