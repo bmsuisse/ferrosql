@@ -316,3 +316,5 @@ Statements which sqlglot changes without a word, kept by ferrosql:
 - PostgreSQL 19 keeps `LAG` / `LEAD .. IGNORE NULLS OVER`.
 - T-SQL `CURRENT_DATE` is `CAST(GETDATE() AS DATE)`; `GETDATE()` alone is a `datetime`.
 - Fabric `CLUSTER BY` of a table stays inside `WITH (..)`.
+- Databricks keeps `CREATE TEMPORARY TABLE`, also `AS SELECT`, and adds no `USING`, which it rejects there
+  (<https://docs.databricks.com/aws/en/tables/temporary-tables>). Spark gets a temporary view as before.

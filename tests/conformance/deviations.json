@@ -15,6 +15,17 @@
     "ferrosql": "WITH __tmp1 AS (SELECT x1, x2 FROM x) SELECT * FROM __tmp1 LIMIT 0 OFFSET 4",
     "tree": "Select(\n  expressions=[\n    Star()],\n  from_=From(\n    this=Table(\n      this=Identifier(this=__tmp1, quoted=False))),\n  with_=With(\n    expressions=[\n      CTE(\n        this=Select(\n          expressions=[\n            Column(\n              this=Identifier(this=x1, quoted=False)),\n            Column(\n              this=Identifier(this=x2, quoted=False))],\n          from_=From(\n            this=Table(\n              this=Identifier(this=x, quoted=False)))),\n        alias=TableAlias(\n          this=Identifier(this=__tmp1, quoted=False)))]),\n  limit=Limit(\n    expression=Literal(this=0, is_string=False)),\n  offset=Offset(\n    expression=Literal(this=4, is_string=False)))"
   },
+  {
+    "why": "Databricks rejects a USING clause on a temporary table (https://docs.databricks.com/aws/en/tables/temporary-tables).",
+    "id": "tests.dialects.test_tsql.TestTSQL.test_tsql:5805b070c349",
+    "file": "tests/dialects/test_tsql.py",
+    "sqlglot": "\"databricks\": \"CREATE TEMPORARY TABLE mytemptable (a INT) USING PARQUET\"",
+    "ferrosql": "\"databricks\": \"CREATE TEMPORARY TABLE mytemptable (a INT)\"",
+    "expect": {
+      "sql": "CREATE TEMPORARY TABLE mytemptable (a INT)",
+      "tree": "Create(\n  this=Schema(\n    this=Table(\n      this=Identifier(this=mytemptable, quoted=False, temporary=True)),\n    expressions=[\n      ColumnDef(\n        this=Identifier(this=a, quoted=False),\n        kind=DataType(this=DType.INT, nested=False))]),\n  kind=TABLE,\n  replace=False,\n  refresh=False,\n  unique=False,\n  exists=False,\n  properties=Properties(\n    expressions=[\n      TemporaryProperty()]),\n  concurrently=False)"
+    }
+  },
   {"why": "`%` takes the sign of the dividend, as in DuckDB; sqlglot's takes the divisor's (Python).", "id": "extra.edge:020356942311", "expect": {"columns": ["x"], "rows": [[1], [-1], [null], [0], [0]]}},
   {"why": "NULLIF runs, as in DuckDB; sqlglot raises a NameError.", "id": "extra.edge:0c5b9cf3c8bd", "expect": {"columns": ["x"], "rows": [[null], [-7], [null], [3], [0]]}},
   {"why": "NULLIF runs, as in DuckDB; sqlglot raises a NameError.", "id": "extra.edge:17c7692b1407", "expect": {"columns": ["x"], "rows": [[null]]}},
