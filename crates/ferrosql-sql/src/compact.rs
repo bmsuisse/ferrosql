@@ -1505,6 +1505,8 @@ impl Parser<'_> {
                 (count == 3 && self.compact.same[SUBSTRING])
                     || (count == 2 && self.compact.same[SUBSTRING2])
             }
+            // The third argument decides the function: `ROUND_EVEN` in DuckDB
+            "ROUND" if count == 3 => false,
             _ => self.compact.functions[function].arity >> count & 1 == 1,
         };
         let found = self.push(N::Call, distinct.into(), 0, args, NONE);

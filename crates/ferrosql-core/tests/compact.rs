@@ -164,6 +164,52 @@ fn check(read: &str, write: &str, sqls: &[String]) -> (usize, Vec<String>) {
     (answered, wrong)
 }
 
+/// The value of an argument can matter, not only their number: `ROUND(a, 2, 'HALF_TO_EVEN')`.
+#[test]
+fn functions_with_any_arguments_are_written_as_the_normal_way_does() {
+    const NAMES: &str = "COUNT SUM MIN MAX AVG COALESCE ABS UPPER LOWER SUBSTRING NULLIF ROUND LENGTH TRIM FLOOR CEIL SQRT EXTRACT STDDEV_SAMP STDDEV_POP STDDEV VARIANCE VAR_SAMP VAR_POP CEILING EXP LN POWER POW SIGN MOD GREATEST LEAST IFNULL NVL CONCAT";
+    const VALUES: [&str; 10] = [
+        "a",
+        "0",
+        "1",
+        "-1",
+        "2.5",
+        "'x'",
+        "'HALF_TO_EVEN'",
+        "NULL",
+        "a + 1",
+        "'HALF_AWAY_FROM_ZERO'",
+    ];
+    let mut args = vec![String::new()];
+    let mut lists = args.clone();
+    for _ in 0..3 {
+        args = args
+            .iter()
+            .flat_map(|list| VALUES.map(|value| format!("{list}, {value}")))
+            .collect();
+        lists.extend(args.iter().cloned());
+    }
+    let sqls: Vec<String> = NAMES
+        .split(' ')
+        .flat_map(|name| {
+            let call = move |list: &String| {
+                format!("SELECT {name}({}) FROM t", list.trim_start_matches(", "))
+            };
+            lists.iter().map(call)
+        })
+        .collect();
+    for (read, write) in PAIRS {
+        let (answered, wrong) = check(read, write, &sqls);
+        assert!(
+            wrong.is_empty(),
+            "{read} {write} {} {:#?}",
+            wrong.len(),
+            &wrong[..wrong.len().min(20)]
+        );
+        assert!(answered > 1_000, "{read} {write} {answered}");
+    }
+}
+
 #[test]
 fn random_queries_are_written_as_the_normal_way_does() {
     let mut seed = 7_u64;
