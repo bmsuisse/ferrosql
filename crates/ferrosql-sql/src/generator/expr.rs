@@ -1,7 +1,7 @@
 use super::{Expressions, Generator, Sql, csv, is_space, prefixed, push_prefixed};
 use std::borrow::Cow;
 
-use crate::ast::{Ast, DType, FROM_SPARK, Kind, NodeId, Value, str_repr};
+use crate::ast::{LIKE_ESCAPE, Ast, DType, FROM_SPARK, Kind, NodeId, Value, str_repr};
 use crate::dialects::helpers::{generator_format_time, unit_to_str};
 use crate::dialects::{Dialect, GeneratorClass};
 use crate::errors::SqlglotError;
@@ -1160,6 +1160,9 @@ impl Generator {
             let negate = self.ast.get(id, "negate").clone();
             let pattern = self.ast.copy(pattern);
             let mut like = make!(self.ast, kind, this, expression = pattern, negate);
+            if let &Value::Bool(escapes) = self.ast[id].meta.get(LIKE_ESCAPE) {
+                self.ast[like].meta.insert(LIKE_ESCAPE.into(), escapes);
+            }
             if let Some(escape) = escape.and_then(|e| self.ast.child(e, "expression")) {
                 let escape = self.ast.copy(escape);
                 like = make!(self.ast, Kind::Escape, this = like, expression = escape);

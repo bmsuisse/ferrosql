@@ -684,6 +684,9 @@ impl Parser {
             std::mem::swap(&mut this, &mut expression);
         }
         let range = self.binary(kind, this, expression, Vec::new())?;
+        if let Some(range) = range {
+            self.note_like(range);
+        }
         self.parse_escape(range)
     }
 
@@ -1033,7 +1036,7 @@ impl Parser {
                 self.advance();
                 this = match entry {
                     Entry::Kind(kind) => {
-                        let expression = self.parse_term(true)?;
+                        let expression = self.bitwise_operand(kind)?;
                         self.binary(kind, this, expression, Vec::new())?
                     }
                     _ => self.parse_operator_entry(this)?,
@@ -1046,10 +1049,10 @@ impl Parser {
                 let expressions: Vec<NodeId> = self.parse_term(true)?.into_iter().collect();
                 this = Some(node!(self, Kind::Coalesce, this, expressions)?);
             } else if self.match_pair(TokenType::LT, TokenType::LT) {
-                let expression = self.parse_term(true)?;
+                let expression = self.bitwise_operand(Kind::BitwiseLeftShift)?;
                 this = self.binary(Kind::BitwiseLeftShift, this, expression, Vec::new())?;
             } else if self.match_pair(TokenType::GT, TokenType::GT) {
-                let expression = self.parse_term(true)?;
+                let expression = self.bitwise_operand(Kind::BitwiseRightShift)?;
                 this = self.binary(Kind::BitwiseRightShift, this, expression, Vec::new())?;
             } else if self.tables.json_operators.contains(token_type) {
                 self.advance();
@@ -1059,6 +1062,48 @@ impl Parser {
             }
         }
         Ok(this)
+    }
+
+    /// The right side of the bitwise operator `kind`. Spark and Databricks give it the operators
+    /// which bind tighter; they are parenthesized, so that every target reads them alike.
+    fn bitwise_operand(&mut self, kind: Kind) -> Res {
+        let mut this = self.parse_term(true)?;
+        if !matches!(self.dialect.data.name, "spark" | "spark2" | "databricks") {
+            return Ok(this);
+        }
+        let mut grouped = false;
+        loop {
+            let token = self.curr_type();
+            let shift = if self.match_pair(TokenType::LT, TokenType::LT) {
+                Some(Kind::BitwiseLeftShift)
+            } else if self.match_pair(TokenType::GT, TokenType::GT) {
+                Some(Kind::BitwiseRightShift)
+            } else {
+                None
+            };
+            let next = shift.or_else(|| match self.tables.bitwise.get(token) {
+                Some(Entry::Kind(next)) => Some(next),
+                _ => None,
+            });
+            let tighter =
+                next.filter(|next| next.spark_bitwise_level() > kind.spark_bitwise_level());
+            let Some(next) = tighter else {
+                if shift.is_some() {
+                    self.retreat(self.index - 2);
+                }
+                break;
+            };
+            if shift.is_none() {
+                self.advance();
+            }
+            let expression = self.bitwise_operand(next)?;
+            this = self.binary(next, this, expression, Vec::new())?;
+            grouped = true;
+        }
+        match grouped {
+            true => node!(self, Kind::Paren, this).map(Some),
+            false => Ok(this),
+        }
     }
 
     // py: parser.py::Parser._parse_bitwise

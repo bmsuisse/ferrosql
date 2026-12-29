@@ -1,5 +1,5 @@
 use crate::ast::{
-    DType, FROM_DUCKDB, FROM_SPARK, GROUP_SYNTAX, GROUPED, GroupSyntax, Kind, NodeId, VALUE_WORD,
+    DType, FROM_DUCKDB, FROM_SPARK, GROUP_SYNTAX, GROUPED, GroupSyntax, Kind, LIKE_ESCAPE, NodeId, VALUE_WORD,
     VALUE_WORDS, Value, nodes,
 };
 use crate::dialects::GeneratorClass;
@@ -127,6 +127,9 @@ impl Generator {
             && self.dialect.data.name != "snowflake"
         {
             return Some(self.zero_based_position_sql(id));
+        }
+        if matches!(self.ast[id].kind, Kind::Like | Kind::ILike) {
+            return self.like_escape_sql(id).transpose();
         }
         if matches!(self.dialect.data.name, "duckdb" | "postgres") {
             match self.strict_sql(id) {
@@ -736,6 +739,49 @@ impl Generator {
             })
     }
 
+    /// Backslash escapes a `LIKE` pattern by default in Spark and PostgreSQL, not in DuckDB.
+    // ponytail: literal patterns only; a column or an expression as the pattern is left alone
+    fn like_escape_sql(&mut self, id: NodeId) -> Result<Option<String>, SqlglotError> {
+        let &Value::Bool(written) = self.ast[id].meta.get(LIKE_ESCAPE) else {
+            return Ok(None);
+        };
+        let target = match self.dialect.data.name {
+            "spark" | "spark2" | "databricks" | "hive" | "postgres" => true,
+            "duckdb" => false,
+            _ => return Ok(None),
+        };
+        let escaped = self.ast[id]
+            .parent
+            .is_some_and(|parent| self.ast.is(parent, Kind::Escape));
+        let Some(pattern) = self.ast.child(id, "expression") else {
+            return Ok(None);
+        };
+        if written == target || escaped {
+            return Ok(None);
+        }
+        if target {
+            let literals: Vec<NodeId> = self
+                .ast
+                .walk(pattern, false)
+                .filter(|&node| self.ast.is_string(node))
+                .collect();
+            for literal in literals {
+                let doubled = self.ast.name(literal).replace('\\', "\\\\");
+                self.ast.set(literal, "this", doubled);
+            }
+            self.ast[id].meta.insert(LIKE_ESCAPE.into(), true);
+            return Ok(None);
+        }
+        // `LIKE ANY` is written as one `LIKE` for each pattern, which gets the clause
+        if self.ast.is_any(pattern, &[Kind::Any, Kind::All]) {
+            return Ok(None);
+        }
+        self.ast[id].meta.insert(LIKE_ESCAPE.into(), false);
+        let like = self.sql(id);
+        self.ast[id].meta.insert(LIKE_ESCAPE.into(), true);
+        Ok(Some(format!("{} ESCAPE '\\'", like?)))
+    }
+
     /// Whether the infix form of a bitwise function must be parenthesized under its parent.
     pub(super) fn loses_grouping(&self, id: NodeId) -> bool {
         let node = &self.ast[id];
@@ -914,6 +960,23 @@ impl Generator {
         }
     }
 
+    /// `5 | 2 & 4` of DuckDB is `(5 | 2) & 4`, which Spark reads otherwise without parentheses.
+    fn group_looser_bitwise(&mut self, mut node: NodeId, mut level: u8) {
+        // down the left side, as a chain of one operator is written in one go
+        while let Some(left) = self.ast.child(node, "this") {
+            let Some(below) = self.ast[left].kind.spark_bitwise_level() else {
+                return;
+            };
+            if below < level {
+                let left = self.ast.copy(left);
+                let grouped = self.ast.create(Kind::Paren, [("this", left.into())]);
+                self.ast.set(node, "this", grouped);
+                return;
+            }
+            (node, level) = (left, below);
+        }
+    }
+
     /// What Spark and Databricks wrote and can read back, where sqlglot loses part of it.
     fn spark_sql(&mut self, id: NodeId) -> Result<Option<String>, super::SqlglotError> {
         // DuckDB's map literal: Spark writes none.
@@ -926,6 +989,9 @@ impl Generator {
         }
         if self.ast[id].meta.get(FROM_DUCKDB).truthy() {
             self.duckdb_string_bounds(id)?;
+        }
+        if let Some(level) = self.ast[id].kind.spark_bitwise_level() {
+            self.group_looser_bitwise(id, level);
         }
         if !self.ast[id].meta.get(FROM_SPARK).truthy() {
             return Ok(None);

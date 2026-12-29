@@ -1,7 +1,7 @@
 //! What the parser notes for the generator's fixes; see `docs/fixes.md`.
 
 use crate::ast::{
-    DType, FROM_DUCKDB, FROM_SPARK, GROUP_SYNTAX, GROUPED, GroupSyntax, Kind, NodeId, VALUE_WORD,
+    DType, FROM_DUCKDB, FROM_SPARK, GROUP_SYNTAX, GROUPED, GroupSyntax, Kind, LIKE_ESCAPE, NodeId, VALUE_WORD,
     VALUE_WORDS,
 };
 use crate::dialects::ParserClass;
@@ -88,6 +88,27 @@ impl Parser {
         }
     }
 
+    /// Notes whether the backslash of a `LIKE` pattern escapes, as it does not in DuckDB.
+    pub(super) fn note_like(&mut self, like: NodeId) {
+        if !self.ast.is_any(like, &[Kind::Like, Kind::ILike]) {
+            return;
+        }
+        let escapes = match self.dialect.data.name {
+            "spark" | "spark2" | "databricks" | "hive" | "postgres" => true,
+            "duckdb" => false,
+            _ => return,
+        };
+        let pattern = self.ast.child(like, "expression");
+        let backslash = pattern.is_some_and(|pattern| {
+            self.ast
+                .walk(pattern, false)
+                .any(|node| self.ast.is_string(node) && self.ast.name(node).contains('\\'))
+        });
+        if backslash {
+            self.ast[like].meta.insert(LIKE_ESCAPE.into(), escapes);
+        }
+    }
+
     /// Records in `meta`, which trees do not compare, what a function call says about its source.
     pub(super) fn note_call(&mut self, mut call: NodeId) {
         // `f(x) OVER (...)` and `f(x) FILTER (...)` arrive as the outer node.
@@ -104,6 +125,7 @@ impl Parser {
         {
             call = inner;
         }
+        self.note_like(call);
         // A bitwise operation written as a function stays grouped, whatever infix precedence says.
         if self.ast[call].kind.is_bitwise_binary() {
             self.ast[call].meta.insert(GROUPED.into(), true);

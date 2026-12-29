@@ -107,7 +107,21 @@ pub const VALUE_WORDS: &[&str] = &[
 /// The meta key of a bitwise operation written as a function call.
 pub const GROUPED: &str = "grouped";
 
+/// The meta key of a `LIKE` whose pattern has a backslash: `true` where it escapes by default.
+pub const LIKE_ESCAPE: &str = "like_escape";
+
 impl Kind {
+    /// How tightly Spark and Databricks bind a bitwise operator, which others read left to right.
+    pub(crate) fn spark_bitwise_level(self) -> Option<u8> {
+        match self {
+            Kind::BitwiseOr => Some(0),
+            Kind::BitwiseXor => Some(1),
+            Kind::BitwiseAnd => Some(2),
+            Kind::BitwiseLeftShift | Kind::BitwiseRightShift => Some(3),
+            _ => None,
+        }
+    }
+
     pub fn is_bitwise_binary(self) -> bool {
         matches!(
             self,

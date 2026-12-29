@@ -321,3 +321,9 @@ reads differently. No `FIXES` entry.
   <https://docs.databricks.com/aws/en/sql/language-manual/functions/explode>
 
 sqlglot's tests pin the `TRUNC(x, 'DAY')` and the copied lambda index, so `tests/conformance/deviations.json` lists both.
+- Backslash escapes a `LIKE` pattern by default in Spark, Databricks and PostgreSQL, not in DuckDB: a literal pattern
+  with a backslash gets `ESCAPE '\'` towards DuckDB, and DuckDB's own has its backslashes doubled. A column or an
+  expression as the pattern is not handled. <https://docs.databricks.com/aws/en/sql/language-manual/functions/like>
+- Spark and Databricks bind `<<`/`>>` above `&` above `^` above `|`; DuckDB and PostgreSQL read `&`, `|`, `<<` and `>>`
+  from left to right. Parentheses keep the source's grouping, also when the dialect stays.
+  <https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-functions-builtin#operator-precedence>

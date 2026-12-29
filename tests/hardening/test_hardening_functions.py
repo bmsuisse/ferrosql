@@ -9,6 +9,7 @@ import duckdb
 import pytest
 
 import ferrosql
+from ferrosql import exp, parse_one
 
 
 def spark(sql, read="duckdb"):
@@ -226,3 +227,59 @@ def test_table_generators_name_their_columns_for_duckdb(sql, rows):
 
 def test_table_generator_output():
     assert duck("SELECT t.col FROM explode(array(1, 2)) AS t") == "SELECT t.col FROM UNNEST([1, 2]) AS t(col)"
+
+
+ESCAPED = [
+    r"'a_1' LIKE 'a\\_%'",
+    r"'a_1' ILIKE 'A\\_%'",
+    r"'ab1' LIKE 'a\\_%'",
+    r"'a_1' NOT LIKE 'a\\_%'",
+    r"like('a_1', 'a\\_%')",
+    r"'a_1' LIKE ANY ('a\\_%', 'b')",
+    r"'a_1' LIKE ALL ('a\\_%', '%1')",
+]
+
+
+@pytest.mark.parametrize("read", ["databricks", "postgres"])
+@pytest.mark.parametrize("sql", ESCAPED)
+def test_backslash_escapes_a_like_pattern(sql, read):
+    if read == "postgres":
+        sql = sql.replace("\\\\", "\\")
+    out = duck(f"SELECT {sql}", read)
+    assert "ESCAPE '\\'" in out
+    assert duckdb.sql(out).fetchall() == [(not ("'ab1'" in sql or "NOT" in sql),)]
+
+
+@pytest.mark.parametrize("write", ["databricks", "postgres"])
+def test_duckdb_backslash_in_a_like_pattern_is_literal(write):
+    out = ferrosql.transpile(r"SELECT x LIKE 'stg\_%'", read="duckdb", write=write)[0]
+    assert parse_one(out, write).find(exp.Literal).this == r"stg\\_%"
+
+
+def test_like_of_the_same_dialect_stays():
+    for dialect in ["databricks", "duckdb", "postgres"]:
+        sql = ferrosql.transpile(r"SELECT x LIKE 'a\\_%'", read=dialect, write=dialect)[0]
+        assert "ESCAPE" not in sql
+        assert parse_one(sql, dialect) == parse_one(r"SELECT x LIKE 'a\\_%'", dialect)
+
+
+@pytest.mark.parametrize(
+    "sql,value",
+    [
+        ("SELECT 1 | 2 ^ 3", 1),
+        ("SELECT 5 | 2 & 4", 5),
+        ("SELECT 6 & 3 << 1", 6),
+        ("SELECT 5 ^ 3 & 6 | 8", 15),
+        ("SELECT 1 | 1 << 2 & 6", 5),
+        ("SELECT 8 >> 1 | 1 & 3 ^ 7", 6),
+    ],
+)
+def test_databricks_bitwise_precedence(sql, value):
+    assert duckdb.sql(duck(sql)).fetchall() == [(value,)]
+
+
+@pytest.mark.parametrize("sql", ["SELECT 5 | 2 & 4", "SELECT 6 & 3 | 8 & 9", "SELECT 1 | 2 << 1 & 3", "SELECT 13 | 2 & 3 & 1"])
+def test_duckdb_bitwise_reads_left_to_right(sql):
+    # DuckDB's value from Spark's reading of the output
+    back = duck(spark(sql))
+    assert duckdb.sql(back).fetchall() == duckdb.sql(sql).fetchall()
