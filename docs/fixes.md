@@ -155,6 +155,10 @@ them unless said otherwise. No `FIXES` entry:
 - [#8910](https://github.com/tobymao/sqlglot/issues/8910): `optimize` keeps an unused `LEFT JOIN` on unique keys
   whose types the engine casts apart (`'1'` and `'01'` both equal `1`). Without a schema the types are unknown and
   the join goes, as in sqlglot.
+- [#9129](https://github.com/tobymao/sqlglot/issues/9129): where `DISTINCT ON` or `QUALIFY` is emulated with a
+  subquery, `ORDER BY`, `LIMIT`, `OFFSET` and the `DISTINCT` of a `QUALIFY` query apply outside it, and a
+  `DISTINCT ON` key naming an output column or a position reads that column inside the window. Without a limit the
+  order is only repeated outside if every key is an output column; sqlglot's tests pin the other outputs.
 
 A literal index between 0-based and 1-based dialects (`x[1]` of DuckDB, Postgres or Presto to Spark or Databricks,
 and `x[0]` of Spark or Databricks back), where sqlglot shifts only what it sees to be a list:

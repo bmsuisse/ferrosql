@@ -1,6 +1,7 @@
 """Silent wrong results, most of them shared with sqlglot (`docs/fixes.md`). DuckDB decides."""
 
 import logging
+import sqlite3
 import time
 
 import duckdb
@@ -241,3 +242,38 @@ def test_optimized_joins_and_predicates(joined, sql):
 def test_unused_join_on_matching_types_still_goes():
     sql = "SELECT a.id FROM a LEFT JOIN (SELECT DISTINCT n FROM b) AS q ON a.id = q.n"
     assert "JOIN" not in optimized(sql, JOINED)
+
+
+EMULATED_ROWS = [(7, 2), (-7, 2), (7, -2), (None, 3), (0, 0), (5, None), (-1, 3), (3, 3)]
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT DISTINCT ON (j) i, j FROM t WHERE i > -5 ORDER BY j, i LIMIT 2",
+        "SELECT DISTINCT ON (j) i, j FROM t ORDER BY j DESC, i LIMIT 2 OFFSET 1",
+        "SELECT DISTINCT ON (j) i AS x FROM t ORDER BY j, x DESC LIMIT 2",
+        "SELECT DISTINCT ON (1) j, i FROM t ORDER BY 1, 2",
+        "SELECT DISTINCT ON (k) j + 1 AS k, i FROM t ORDER BY k, i LIMIT 3",
+        "SELECT DISTINCT ON (t.j) t.i, t.j FROM t ORDER BY t.j, t.i LIMIT 3",
+        "SELECT DISTINCT ON (j) i, j FROM t ORDER BY abs(j), i LIMIT 3",
+        "SELECT DISTINCT ON (j) * FROM t ORDER BY t.j, abs(t.i) LIMIT 4",
+        "SELECT DISTINCT j FROM t QUALIFY row_number() OVER (PARTITION BY j ORDER BY i) <= 2 ORDER BY j LIMIT 2",
+        "SELECT i FROM t QUALIFY row_number() OVER (PARTITION BY j ORDER BY i) = 1 ORDER BY j DESC LIMIT 2",
+        "SELECT i AS x, j FROM t QUALIFY row_number() OVER (PARTITION BY j ORDER BY i) = 1 ORDER BY x + j, x LIMIT 3",
+        "SELECT * FROM t QUALIFY row_number() OVER (PARTITION BY j ORDER BY i) = 1 ORDER BY t.j, i LIMIT 3",
+        "SELECT j, count(*) AS n FROM t GROUP BY j QUALIFY row_number() OVER (ORDER BY j) > 1 ORDER BY count(*) DESC, j LIMIT 2",
+    ],
+)
+@pytest.mark.parametrize("write", ["databricks", "postgres", "sqlite", "trino"])
+def test_emulated_filter_runs_before_order_and_limit(sql, write):
+    """The emulation of `DISTINCT ON` and `QUALIFY` orders and limits outside (sqlglot #9129)."""
+    source, lite = duckdb.connect(), sqlite3.connect(":memory:")
+    for con in (source, lite):
+        con.execute("CREATE TABLE t (i INT, j INT)")
+        con.executemany("INSERT INTO t VALUES (?, ?)", EMULATED_ROWS)
+    out = ferrosql.transpile(sql, "duckdb", write)[0]
+    want = source.execute(sql).fetchall()
+    got = (lite if write == "sqlite" else source).execute(out).fetchall()
+    # A `*` also returns the row number of the emulation, as in sqlglot
+    assert [tuple(row[: len(want[0])]) for row in got] == want, out
