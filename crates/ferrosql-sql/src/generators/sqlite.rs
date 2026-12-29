@@ -219,8 +219,9 @@ pub(crate) fn parenthesize(ast: &mut crate::ast::Ast, root: NodeId) {
             let right =
                 !chain && !matches!(kind, Kind::Concat | Kind::ConcatWs) && left != Some(operand);
             // Arithmetic on a bare `NOT` only comes from SQLite text like `NOT a IN (1) & b`,
-            // where the `NOT` covers it all: it stays as written
-            if ast[operand].kind == Kind::Not && left == Some(operand) && own > 4 {
+            // where the `NOT` covers it all: it stays as written. A `CONCAT` argument does not
+            let written = !matches!(kind, Kind::Concat | Kind::ConcatWs);
+            if ast[operand].kind == Kind::Not && written && own > 4 {
                 continue;
             }
             if inner < own || (inner == own && right && own != 8) {

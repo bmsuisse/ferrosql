@@ -311,6 +311,18 @@ def test_sqlite_operators_keep_their_grouping(read, expression):
 
 
 @pytest.mark.parametrize(
+    "expression", ["a + NOT b IN (1) + 1", "b & NOT a IN (1) | 2", "s || NOT b IN (1) || 'x'", "a - NOT b * 2"]
+)
+def test_sqlite_text_with_a_bare_not_stays_as_written(expression):
+    con = sqlite3.connect(":memory:")
+    con.executescript("CREATE TABLE l (a INT, b INT, s TEXT); INSERT INTO l VALUES (7, 2, '7'), (1, 1, 'a')")
+    sql = f"SELECT {expression} AS v FROM l"
+    out = ferrosql.transpile(sql, "sqlite", "sqlite")[0]
+
+    assert con.execute(out).fetchall() == con.execute(sql).fetchall(), out
+
+
+@pytest.mark.parametrize(
     "sql",
     [
         # regrouping `a * (b * c)` overflows `a * b`, or changes the last digit of a float
