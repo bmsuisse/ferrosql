@@ -326,7 +326,7 @@ fn same(a: &Ast, x: NodeId, b: &Ast, y: NodeId) -> bool {
 fn same_value(a: &Ast, v: &Value, b: &Ast, w: &Value) -> bool {
     match (v, w) {
         (Value::Node(x), Value::Node(y)) => same(a, *x, b, *y),
-        (Value::List(v), Value::List(w)) => {
+        (Value::List(v), Value::List(w)) | (Value::Tuple(v), Value::Tuple(w)) => {
             v.len() == w.len() && v.iter().zip(w).all(|(v, w)| same_value(a, v, b, w))
         }
         _ => v == w,

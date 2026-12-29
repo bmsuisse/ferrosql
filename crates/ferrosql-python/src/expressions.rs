@@ -470,6 +470,7 @@ enum Input {
     Value(Value),
     Node(usize),
     List(Vec<Input>),
+    Tuple(Vec<Input>),
 }
 
 impl Input {
@@ -481,6 +482,9 @@ impl Input {
             Input::Node(at) => Value::Node(ids[at]),
             Input::List(items) => {
                 Value::List(items.into_iter().map(|item| item.resolve(ids)).collect())
+            }
+            Input::Tuple(items) => {
+                Value::Tuple(items.into_iter().map(|item| item.resolve(ids)).collect())
             }
         }
     }
@@ -519,16 +523,47 @@ fn input(value: &Bound<'_, PyAny>, space: Space, handles: &mut Vec<Handle>) -> P
     {
         return scalar(Value::DType(DTYPES[at].0));
     }
-    // A live view of a list passes `isinstance` but not `cast_exact`
-    if space == Space::Args
-        && (value.is_exact_instance_of::<PyList>()
-            || value.getattr("__class__")?.is(py.get_type::<PyList>()))
-    {
-        let items = value.try_iter()?;
-        let items: PyResult<_> = items.map(|item| input(&item?, space, handles)).collect();
-        return Ok(Input::List(items?));
+    if space == Space::Args {
+        let mut items = || {
+            let items = value.try_iter()?;
+            items
+                .map(|item| input(&item?, space, handles))
+                .collect::<PyResult<Vec<_>>>()
+        };
+        // A live view of a list passes `isinstance` but not `cast`
+        if value.cast::<PyList>().is_ok() || value.getattr("__class__")?.is(py.get_type::<PyList>())
+        {
+            return Ok(Input::List(items()?));
+        }
+        // sqlglot keeps these as they are and only iterates them: they read as a tuple
+        if value.cast::<PyTuple>().is_ok() || is_iterated(value)? {
+            return Ok(Input::Tuple(items()?));
+        }
+        // Subclasses, `str` enums too, as their value: a node holds no Python object for text
+        if let Ok(text) = value.cast::<PyString>() {
+            return scalar(Value::from(text.to_cow()?.as_ref()));
+        }
+        if value.cast::<PyInt>().is_ok() {
+            return scalar(match value.extract() {
+                Ok(number) => Value::Int(number),
+                Err(_) => Value::BigInt(value.str()?.to_string()),
+            });
+        }
     }
     scalar(Value::Host(Arc::new(host(value)?)))
+}
+
+/// A set, a view of a dict or an iterator such as a generator.
+fn is_iterated(value: &Bound<'_, PyAny>) -> PyResult<bool> {
+    static VIEWS: PyOnceLock<Py<PyTuple>> = PyOnceLock::new();
+    let py = value.py();
+    let views = VIEWS.get_or_try_init(py, || {
+        let abc = py.import("collections.abc")?;
+        let names = ["Set", "MappingView", "Iterator"];
+        let found: PyResult<Vec<_>> = names.iter().map(|name| abc.getattr(*name)).collect();
+        Ok::<_, PyErr>(PyTuple::new(py, found?)?.unbind())
+    })?;
+    value.is_instance(views.bind(py))
 }
 
 /// A Python object the tree only carries.
@@ -546,6 +581,7 @@ enum Output {
     Value(Value),
     Node(Handle),
     List(Vec<Output>),
+    Tuple(Vec<Output>),
 }
 
 #[recursive::recursive]
@@ -553,6 +589,7 @@ fn output(tree: &mut Session, value: &Value) -> Output {
     match value {
         Value::Node(id) => Output::Node(tree.handle(*id)),
         Value::List(values) => Output::List(values.iter().map(|v| output(tree, v)).collect()),
+        Value::Tuple(values) => Output::Tuple(values.iter().map(|v| output(tree, v)).collect()),
         value => Output::Value(value.clone()),
     }
 }
@@ -570,6 +607,10 @@ fn object<'py>(py: Python<'py>, value: Output) -> PyResult<Bound<'py, PyAny>> {
             let values: PyResult<Vec<_>> = values.into_iter().map(|v| object(py, v)).collect();
             PyList::new(py, values?)?.into_any()
         }
+        Output::Tuple(values) => {
+            let values: PyResult<Vec<_>> = values.into_iter().map(|v| object(py, v)).collect();
+            PyTuple::new(py, values?)?.into_any()
+        }
         Output::Value(value) => match value {
             Value::Bool(value) => value.into_pyobject(py)?.to_owned().into_any(),
             Value::Int(value) => value.into_pyobject(py)?.into_any(),
@@ -583,7 +624,9 @@ fn object<'py>(py: Python<'py>, value: Output) -> PyResult<Bound<'py, PyAny>> {
             Value::Host(host) => host_object(&host)
                 .map_or_else(|| py.None(), |object| object.clone_ref(py))
                 .into_bound(py),
-            Value::None | Value::Node(_) | Value::List(_) => py.None().into_bound(py),
+            Value::None | Value::Node(_) | Value::List(_) | Value::Tuple(_) => {
+                py.None().into_bound(py)
+            }
         },
     })
 }

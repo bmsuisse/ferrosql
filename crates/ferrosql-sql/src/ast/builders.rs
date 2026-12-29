@@ -56,7 +56,10 @@ impl Ast {
                         self.append(copy, key.clone(), value);
                     }
                 }
-                value => self[copy].args.insert(key.clone(), value.clone()),
+                value => {
+                    let value = self.value_from(source, value);
+                    self[copy].args.insert(key.clone(), value);
+                }
             }
         }
         copy
@@ -67,6 +70,12 @@ impl Ast {
         match value {
             Value::Node(id) => Value::Node(self.copy_from(source, *id)),
             Value::List(values) => Value::List(
+                values
+                    .iter()
+                    .map(|value| self.value_from(source, value))
+                    .collect(),
+            ),
+            Value::Tuple(values) => Value::Tuple(
                 values
                     .iter()
                     .map(|value| self.value_from(source, value))

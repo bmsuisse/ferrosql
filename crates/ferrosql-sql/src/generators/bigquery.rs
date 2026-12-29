@@ -627,7 +627,9 @@ fn bracket_sql(g: &mut Generator, id: NodeId) -> Sql {
             let other = g.sql(other)?;
             g.unsupported(&format!("Unsupported array offset: {other}"))?;
         }
-        Value::DType(_) | Value::List(_) => g.unsupported("Unsupported array offset")?,
+        Value::DType(_) | Value::List(_) | Value::Tuple(_) => {
+            g.unsupported("Unsupported array offset")?
+        }
     }
     if safe.truthy() {
         inner = format!("SAFE_{inner}");

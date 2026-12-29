@@ -1094,7 +1094,9 @@ impl Generator {
     pub(crate) fn rename_func_sql(&mut self, name: &str, id: NodeId) -> Sql {
         fn flatten(value: &Value, out: &mut Vec<Value>) {
             match value {
-                Value::List(values) => values.iter().for_each(|value| flatten(value, out)),
+                Value::List(values) | Value::Tuple(values) => {
+                    values.iter().for_each(|value| flatten(value, out));
+                }
                 value => out.push(value.clone()),
             }
         }

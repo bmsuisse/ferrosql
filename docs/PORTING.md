@@ -140,6 +140,9 @@ in trees.
 
 ## Known differences from sqlglot
 
+- A node keeps no Python object for text or a number: a subclass of `str` or `int` (`str` enums too) reads back as
+  `str` or `int`, a subclass of `list` as a list, and a tuple subclass, set, `dict.values()` or generator as a
+  tuple, which also renders more than once. A tuple is dumped and pickled as a list.
 - Unported code raises `NotPorted` (`NotImplementedError` in Python), overridden dialect methods
   included (see above).
 - Warnings are kept in `ferrosql_core::log` until taken. The `info` record of an applied array

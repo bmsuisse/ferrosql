@@ -290,6 +290,8 @@ class Expr(Node):
     def set(self, arg_key, value, index=None, overwrite=True):
         if index is None:
             _detach(self, arg_key, value)
+        elif type(self._get(arg_key)) is tuple:
+            raise TypeError("'tuple' object does not support item assignment")
         self._set(arg_key, value, index, overwrite)
 
     # py: expressions/core.py::Expression._set_parent

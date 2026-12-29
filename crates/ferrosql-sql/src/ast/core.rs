@@ -976,9 +976,10 @@ impl Ast {
             Value::Str(value) => hash_str(value),
             Value::BigInt(value) => hash_str(value),
             Value::DType(value) => hash_str(value.name()),
-            Value::Node(id) => self[*id].hash.get().unwrap_or_default(),
+            // `hash` itself for a node in a tuple, which no walk has hashed
+            Value::Node(id) => self.hash(*id),
             Value::Host(host) => host.hash,
-            Value::List(values) => {
+            Value::List(values) | Value::Tuple(values) => {
                 let hashes: Vec<_> = values.iter().map(|value| self.hash_value(value)).collect();
                 hash_tuple(&hashes)
             }

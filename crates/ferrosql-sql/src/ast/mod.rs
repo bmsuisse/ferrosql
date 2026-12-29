@@ -131,6 +131,8 @@ pub enum Value {
     DType(DType),
     Node(NodeId),
     List(Vec<Value>),
+    /// A Python `tuple`: read like a list, but its nodes get no parent and no walk enters it.
+    Tuple(Vec<Value>),
     /// Any other object a host language put in the tree.
     Host(Arc<Host>),
 }
@@ -239,7 +241,7 @@ impl Value {
             Value::Int(value) => *value != 0,
             Value::Str(value) => !value.is_empty(),
             Value::BigInt(_) | Value::DType(_) | Value::Node(_) => true,
-            Value::List(values) => !values.is_empty(),
+            Value::List(values) | Value::Tuple(values) => !values.is_empty(),
             Value::Host(host) => host.truthy,
         }
     }
@@ -272,10 +274,10 @@ impl Value {
         }
     }
 
-    /// The items of a list; empty for anything else.
+    /// The items of a list or tuple; empty for anything else.
     pub fn items(&self) -> &[Value] {
         match self {
-            Value::List(values) => values,
+            Value::List(values) | Value::Tuple(values) => values,
             _ => &[],
         }
     }
@@ -283,7 +285,9 @@ impl Value {
     fn each_node_mut(&mut self, fun: &mut impl FnMut(&mut NodeId)) {
         match self {
             Value::Node(id) => fun(id),
-            Value::List(values) => values.iter_mut().for_each(|v| v.each_node_mut(fun)),
+            Value::List(values) | Value::Tuple(values) => {
+                values.iter_mut().for_each(|v| v.each_node_mut(fun));
+            }
             _ => {}
         }
     }

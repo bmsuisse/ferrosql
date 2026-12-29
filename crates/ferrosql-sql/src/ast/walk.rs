@@ -213,7 +213,9 @@ impl Ast {
     pub fn closes_cycle(&self, parent: NodeId, value: &Value) -> bool {
         match value {
             Value::Node(id) => *id == parent || self.ancestors(parent).any(|above| above == *id),
-            Value::List(values) => values.iter().any(|v| self.closes_cycle(parent, v)),
+            Value::List(values) | Value::Tuple(values) => {
+                values.iter().any(|v| self.closes_cycle(parent, v))
+            }
             _ => false,
         }
     }

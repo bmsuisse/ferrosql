@@ -190,7 +190,7 @@ fn plain(ast: &Ast, value: &Arg) -> Value {
         Arg::Str(found) => found.as_str().into(),
         Arg::DType(dtype) => dtype.value().into(),
         Arg::Node(id) => json!({"$tree": dump(ast, serde::dump(ast, *id))}),
-        Arg::List(items) => items.iter().map(|item| plain(ast, item)).collect(),
+        Arg::List(items) | Arg::Tuple(items) => items.iter().map(|item| plain(ast, item)).collect(),
         // Only the Python bindings make these
         Arg::Host(host) => host.text.as_str().into(),
     }

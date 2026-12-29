@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **As a drop-in for sqlglot:**
+  - Tuples, subclasses of `list`, `str` and `int`, `str` enums, sets, `dict.values()` and generators given to a
+    node or `set` were dropped or refused. They are now taken as sqlglot takes them.
+
 ## 0.6.1
 
 - **Wrong results fixed** (sqlglot shares most of them; details in `docs/fixes.md`):

@@ -522,7 +522,7 @@ fn py_eq(ast: &Ast, a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::Node(a), Value::Node(b)) => ast.eq(*a, *b),
         (Value::Bool(a), Value::Int(b)) | (Value::Int(b), Value::Bool(a)) => i64::from(*a) == *b,
-        (Value::List(a), Value::List(b)) => {
+        (Value::List(a), Value::List(b)) | (Value::Tuple(a), Value::Tuple(b)) => {
             a.len() == b.len() && a.iter().zip(b).all(|(a, b)| py_eq(ast, a, b))
         }
         _ => a == b,
