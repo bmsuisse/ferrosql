@@ -8,6 +8,105 @@ use crate::dialects::ParserClass;
 
 use super::Parser;
 
+/// How a source reads an unquoted word of `VALUE_WORDS`, by its docs (docs/fixes.md): the
+/// dialects, the words they read as a value where no column has the name, and the words which are
+/// only values there. Any other word is a name to them; a dialect not listed is not known.
+type Readings = (
+    &'static [&'static str],
+    &'static [&'static str],
+    &'static [&'static str],
+);
+const WORD_READINGS: &[Readings] = &[
+    (
+        &["spark", "spark2", "databricks"],
+        &[
+            "current_date",
+            "current_time",
+            "current_timestamp",
+            "current_user",
+            "localtime",
+            "localtimestamp",
+            "session_user",
+            "user",
+        ],
+        &[],
+    ),
+    (
+        &["duckdb"],
+        &[
+            "current_catalog",
+            "current_date",
+            "current_role",
+            "current_schema",
+            "current_time",
+            "current_timestamp",
+            "current_user",
+            "localtime",
+            "localtimestamp",
+            "session_user",
+            "user",
+        ],
+        &[],
+    ),
+    (
+        &["bigquery", "sqlite"],
+        &[],
+        &["current_date", "current_time", "current_timestamp"],
+    ),
+    (
+        &["mysql", "snowflake"],
+        &[],
+        &[
+            "current_date",
+            "current_time",
+            "current_timestamp",
+            "current_user",
+            "localtime",
+            "localtimestamp",
+        ],
+    ),
+    (
+        &["tsql", "fabric"],
+        &[],
+        &[
+            "current_date",
+            "current_time",
+            "current_timestamp",
+            "current_user",
+            "session_user",
+            "system_user",
+            "user",
+        ],
+    ),
+    (
+        &["presto"],
+        &[],
+        &[
+            "current_date",
+            "current_time",
+            "current_timestamp",
+            "current_user",
+            "localtime",
+            "localtimestamp",
+        ],
+    ),
+    (
+        &["trino"],
+        &[],
+        &[
+            "current_catalog",
+            "current_date",
+            "current_role",
+            "current_schema",
+            "current_time",
+            "current_timestamp",
+            "current_user",
+            "localtime",
+            "localtimestamp",
+        ],
+    ),
+];
+
 impl Parser {
     /// Marks what Spark or Databricks wrote, a call or a type.
     pub(super) fn note_spark(&mut self, node: NodeId) {
@@ -16,9 +115,13 @@ impl Parser {
         }
     }
 
-    /// Marks tables and unqualified `user` columns whose name PostgreSQL reads as a value.
+    /// Marks the tables and unqualified columns whose name PostgreSQL reads as a value, where the
+    /// source reads a name (`true`) or is not known (`false`).
     pub(super) fn note_value_words(&mut self, statements: &[Option<NodeId>]) {
         let dialect = self.dialect.data.name;
+        let reading = WORD_READINGS
+            .iter()
+            .find(|(dialects, ..)| dialects.contains(&dialect));
         let marks: Vec<(NodeId, bool)> = statements
             .iter()
             .flatten()
@@ -34,20 +137,90 @@ impl Parser {
                     return None;
                 }
                 let word = self.ast.name(name).to_ascii_lowercase();
-                if !column {
-                    return VALUE_WORDS.contains(&word.as_str()).then_some((name, true));
-                }
-                // T-SQL's `USER` is the current user too
-                if word != "user" || matches!(dialect, "tsql" | "fabric") {
+                if !VALUE_WORDS.contains(&word.as_str()) {
                     return None;
                 }
-                let known = matches!(dialect, "spark" | "spark2" | "databricks" | "hive");
-                Some((name, known))
+                if !column {
+                    return Some((name, true));
+                }
+                if word == "default" && self.is_default_keyword(node) {
+                    return None;
+                }
+                let Some((_, either, value)) = reading else {
+                    return Some((name, false));
+                };
+                if value.contains(&word.as_str())
+                    || either.contains(&word.as_str()) && !self.in_column_scope(node, &word)
+                {
+                    return None;
+                }
+                Some((name, true))
             })
             .collect();
         for (name, known) in marks {
             self.ast[name].meta.insert(VALUE_WORD.into(), known);
         }
+    }
+
+    /// `VALUES (DEFAULT)` and `SET a = DEFAULT`, which some parsers read as a column.
+    fn is_default_keyword(&self, column: NodeId) -> bool {
+        let Some(parent) = self.ast[column].parent else {
+            return false;
+        };
+        match self.ast[parent].kind {
+            Kind::Tuple => true,
+            Kind::EQ => self.ast[parent]
+                .parent
+                .is_some_and(|set| self.ast.is_any(set, &[Kind::Update, Kind::OnConflict])),
+            _ => false,
+        }
+    }
+
+    /// Whether a column named `word` can exist where `column` stands: a statement or query with a
+    /// source holds it, outer ones included, or a parameter of its function has the name.
+    fn in_column_scope(&self, column: NodeId, word: &str) -> bool {
+        let mut child = column;
+        while let Some(parent) = self.ast[child].parent {
+            let arg = self.ast[child].arg_key.as_deref().unwrap_or("");
+            match self.ast[parent].kind {
+                // a default refers to no column
+                Kind::DefaultColumnConstraint => return false,
+                // the columns of the table being defined
+                Kind::Schema => return true,
+                Kind::Update | Kind::Delete | Kind::Merge if arg != "with_" => return true,
+                // not the `VALUES` or query which fills the table
+                Kind::Insert if matches!(arg, "conflict" | "where" | "returning") => return true,
+                Kind::Join
+                    if matches!(arg, "on" | "using") || self.ast.is(child, Kind::Lateral) =>
+                {
+                    return true;
+                }
+                Kind::Create if arg == "expression" => {
+                    let function = self.ast.child(parent, "this");
+                    let named = function.is_some_and(|function| {
+                        self.ast.expressions(function).iter().any(|parameter| {
+                            parameter
+                                .as_node()
+                                .and_then(|parameter| self.ast.child(parameter, "this"))
+                                .is_some_and(|name| self.ast.name(name).eq_ignore_ascii_case(word))
+                        })
+                    });
+                    if named {
+                        return true;
+                    }
+                }
+                _ => {
+                    // a source sees neither its siblings nor, as a CTE, the query's
+                    if !matches!(arg, "from_" | "joins" | "with_")
+                        && self.ast.get(parent, "from_").truthy()
+                    {
+                        return true;
+                    }
+                }
+            }
+            child = parent;
+        }
+        false
     }
 
     /// Presto and Trino type `DECIMAL '1.23'` by its digits, while a cast to `DECIMAL` has scale 0.

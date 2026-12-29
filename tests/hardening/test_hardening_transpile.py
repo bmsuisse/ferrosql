@@ -143,7 +143,7 @@ def test_what_postgresql_has_no_equivalent_for_is_reported(sql: str) -> None:
         ("SELECT group FROM t", 'SELECT "group" FROM t'),
         ("SELECT t.order, x AS End FROM t", 'SELECT t.order, x AS "end" FROM t'),
         ("SELECT order FROM user", 'SELECT "order" FROM "user"'),
-        ("SELECT user, current_user", 'SELECT "user", CURRENT_USER'),
+        ("SELECT user, current_user", "SELECT user, CURRENT_USER"),
     ],
 )
 def test_postgresql_group_by_all_and_reserved_words(sql: str, written: str) -> None:
@@ -206,8 +206,8 @@ def test_user_is_a_column_in_spark(read: str, sql: str, written: str) -> None:
 @pytest.mark.parametrize(
     ("sql", "read", "write"),
     [
-        ("SELECT user FROM t", "duckdb", "postgres"),
-        ("SELECT user FROM t", "mysql", "postgres"),
+        ("SELECT user FROM t", "hive", "postgres"),
+        ("SELECT localtime FROM t", "oracle", "postgres"),
         ("SELECT a FROM t ORDER BY ALL", "databricks", "postgres"),
         ("CREATE FUNCTION IF NOT EXISTS f() RETURNS INT RETURN 1", "databricks", "postgres"),
         ("CREATE FUNCTION f(a INT, b INT DEFAULT a) RETURNS INT RETURN b", "databricks", "postgres"),
@@ -223,3 +223,58 @@ def test_user_is_a_column_in_spark(read: str, sql: str, written: str) -> None:
 def test_what_cannot_be_written_is_reported(sql: str, read: str, write: str) -> None:
     with pytest.raises(UnsupportedError):
         ferrosql.transpile(sql, read=read, write=write, unsupported_level=ferrosql.ErrorLevel.RAISE)
+
+
+@pytest.mark.parametrize(
+    ("read", "sql", "written"),
+    [
+        (
+            "databricks",
+            "INSERT INTO ev (localtime) SELECT localtime FROM src",
+            'INSERT INTO ev ("localtime") SELECT "localtime" FROM src',
+        ),
+        (
+            "databricks",
+            "CREATE FUNCTION f(localtime STRING) RETURNS STRING RETURN localtime",
+            'CREATE FUNCTION f("localtime" TEXT) RETURNS TEXT RETURN "localtime"',
+        ),
+        ("tsql", "SELECT localtime, current_schema FROM t", 'SELECT "localtime", "current_schema" FROM t'),
+        ("snowflake", "SELECT session_user FROM t", 'SELECT "session_user" FROM t'),
+        ("mysql", "SELECT user", 'SELECT "user"'),
+        ("duckdb", "SELECT user FROM t", 'SELECT "user" FROM t'),
+        ("trino", "SELECT user FROM t", 'SELECT "user" FROM t'),
+        # read as a value by the source, when no column can have the name
+        ("databricks", "SELECT user", "SELECT user"),
+        ("databricks", "INSERT INTO l VALUES (user)", "INSERT INTO l VALUES (user)"),
+        ("databricks", "SELECT * FROM (SELECT user) AS d", "SELECT * FROM (SELECT user) AS d"),
+        ("databricks", "WITH c AS (SELECT user) SELECT * FROM c", "WITH c AS (SELECT user) SELECT * FROM c"),
+        (
+            "databricks",
+            "CREATE FUNCTION f(a STRING) RETURNS STRING RETURN user",
+            "CREATE FUNCTION f(a TEXT) RETURNS TEXT RETURN user",
+        ),
+        ("duckdb", "SELECT user", "SELECT user"),
+        # reserved in the source, so never a column there
+        ("tsql", "SELECT user FROM t", "SELECT user FROM t"),
+        # and where one can
+        ("databricks", "SELECT (SELECT user) FROM t", 'SELECT (SELECT "user") FROM t'),
+        ("databricks", "DELETE FROM t WHERE user = 'x'", 'DELETE FROM t WHERE "user" = \'x\''),
+        (
+            "databricks",
+            "SELECT 1 FROM a JOIN b ON user = b.u",
+            'SELECT 1 FROM a JOIN b ON "user" = b.u',
+        ),
+        ("databricks", "SELECT default FROM t", 'SELECT "default" FROM t'),
+        ("trino", "INSERT INTO t VALUES (1, default)", "INSERT INTO t VALUES (1, default)"),
+        ("trino", "UPDATE t SET a = default", "UPDATE t SET a = default"),
+        ("postgres", "CREATE FUNCTION f(a TEXT DEFAULT user) RETURNS TEXT RETURN a", None),
+        ("postgres", "CREATE FUNCTION f(a TEXT DEFAULT current_role) RETURNS TEXT RETURN a", None),
+        ("databricks", "CREATE FUNCTION f(a STRING DEFAULT user) RETURNS STRING RETURN a", None),
+    ],
+)
+def test_value_words_by_source(read: str, sql: str, written: str | None) -> None:
+    out = _pg(sql, read)
+    if written is None:
+        assert "default user" in out.lower() or "default current_role" in out.lower()
+    else:
+        assert out == written
