@@ -104,6 +104,56 @@ def rename_func(name):
     return lambda self, expression: self.func(name, *exp.flatten(expression.args.values()))
 
 
+# The sqlglot release that is ported, `release` of upstream.json
+_SQLGLOT_VERSION = "30.41.0"
+
+
+class _Sqlglot(types.ModuleType):
+    """The module `sqlglot` after `install_as_sqlglot`: `ferrosql` under that name."""
+
+    __path__ = []  # only what is in `sys.modules` can be imported below it
+    __version__ = _SQLGLOT_VERSION
+    __version_tuple__ = tuple(map(int, _SQLGLOT_VERSION.split(".")))
+
+    # The package, not the extension module that `ferrosql` is here
+    def __getattr__(self, name):
+        return getattr(sys.modules["ferrosql"], name)
+
+    # Settings such as `sqlglot.pretty` are read by the core from the package
+    def __setattr__(self, name, value):
+        setattr(sys.modules["ferrosql"], name, value)
+
+    def __delattr__(self, name):
+        delattr(sys.modules["ferrosql"], name)
+
+    def __dir__(self):
+        return dir(sys.modules["ferrosql"])
+
+
+def install_as_sqlglot():
+    """Makes `import sqlglot` and `sqlglot.*` give ferrosql's modules.
+
+    Call it before anything imports sqlglot, as at the start of a program. Packages which use
+    private names of sqlglot or subclass its parser do not work: see the book.
+
+    Raises:
+        ImportError: sqlglot is imported already, whose classes would not mix with ferrosql's.
+    """
+    found = sys.modules.get("sqlglot")
+    if isinstance(found, _Sqlglot):
+        return
+    if found is not None:
+        raise ImportError("sqlglot is imported already: call ferrosql.install_as_sqlglot() before that")
+    root = _Sqlglot("sqlglot")
+    # `find_spec("sqlglot")` refuses a module without one
+    root.__dict__["__spec__"] = ModuleSpec("sqlglot", None, is_package=True)
+    sys.modules["sqlglot"] = root
+    for name, module in list(sys.modules.items()):
+        package, _, path = name.partition(".")
+        if package == "ferrosql" and path and not path.startswith(("_", "ferrosql")):
+            sys.modules[f"sqlglot.{path}"] = module
+
+
 # Import paths of sqlglot. Called once the whole package exists.
 def _aliases():
     errors = "ErrorLevel SqlglotError ParseError TokenError UnsupportedError OptimizeError SchemaError ExecuteError highlight_sql"
@@ -143,6 +193,7 @@ def _aliases():
     builders = {name.removesuffix("_") if name in ("alias_", "table_") else name: getattr(exp, name)
                 for name in _BUILDERS.split()}
     _export(
+        install_as_sqlglot=install_as_sqlglot,
         exp=exp,
         Expr=exp.Expr,
         Parser=dialects.Dialect.Parser,

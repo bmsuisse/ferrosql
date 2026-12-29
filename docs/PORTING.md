@@ -112,6 +112,9 @@ class is made (`sqlglot_names.py`, from `tools/gen_overrides.py`, lists sqlglot'
 attributes, the flags, strings, `STRUCT_DELIMITER` and `TYPE_MAPPING` are honoured (`Dialect::set_generator_flags`;
 `UNREAD_FLAGS` in `tools/gen_dialects.py` lists those the Rust generator does not read).
 
+`install_as_sqlglot()` (`modules.py`) puts every `ferrosql.*` module into `sys.modules` under `sqlglot.*`.
+`_SQLGLOT_VERSION` there is what it answers as `sqlglot.__version__`; a test compares it with `upstream.json`.
+
 ## Edit and check
 
 ```sh

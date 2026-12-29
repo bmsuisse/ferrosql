@@ -1,9 +1,11 @@
 """What a package written against sqlglot passes in: it must be taken as sqlglot takes it."""
 
 import enum
+import json
 import pickle
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -147,7 +149,7 @@ assert parse_one("select cast(a as boolean)").sql("sqlite") == "SELECT CAST(a AS
 assert parse_one("select cast(a as text)").sql("oracle") == "SELECT CAST(a AS LONGTEXT)"
 assert "TIME ZONE" in parse_one("select cast(a as timestamptz)").sql("oracle")
 """
-    subprocess.run([sys.executable, "-c", code], check=True)
+    run_python(code)
 
 
 def test_an_attribute_set_inside_a_method():
@@ -355,3 +357,68 @@ def test_assigning_into_selects_changes_the_tree(sql):
         selects = query.find(exp.Subquery).selects if "* from (" in sql else query.selects
     selects[0] = exp.alias_(exp.column("A"), "a", quoted=True)
     assert 'SELECT A AS "a"' in query.sql()
+
+
+def run_python(code):
+    # A process of its own: `sys.modules` of this one must stay as it is
+    subprocess.run([sys.executable, "-c", code], check=True)
+
+
+def test_install_as_sqlglot():
+    run_python("""
+import importlib.util, sys
+import ferrosql
+assert "sqlglot" not in sys.modules
+ferrosql.install_as_sqlglot()
+ferrosql.install_as_sqlglot()
+
+import sqlglot
+import sqlglot.expressions.query
+from sqlglot import *
+from sqlglot import exp as short, parse_one, transpile
+from sqlglot.dialects.duckdb import DuckDB
+from sqlglot.errors import ParseError
+from sqlglot.expressions import Select
+from sqlglot.lineage import lineage
+from sqlglot.optimizer.qualify import qualify
+
+assert short is sqlglot.expressions is ferrosql.expressions
+assert DuckDB is ferrosql.dialects.DuckDB and ParseError is ferrosql.ParseError
+assert importlib.util.find_spec("sqlglot").name == "sqlglot"
+assert qualify(parse_one("select a from t"), schema={"t": {"a": "int"}}).sql()
+assert list(lineage("a", "select a from t", schema={}).walk())
+sqlglot.pretty = True
+assert ferrosql.pretty and "\\n" in parse_one("select 1 from t").sql()
+for missing in ("sqlglot._typing", "sqlglot.generators.python", "sqlglot.executor.context"):
+    try:
+        importlib.import_module(missing)
+    except ModuleNotFoundError:
+        pass
+    else:
+        raise AssertionError(missing)
+""")
+
+
+def test_install_as_sqlglot_refuses_when_sqlglot_is_imported():
+    run_python("""
+import sys, types
+import ferrosql
+sys.modules["sqlglot"] = types.ModuleType("sqlglot")
+try:
+    ferrosql.install_as_sqlglot()
+except ImportError:
+    pass
+else:
+    raise AssertionError
+""")
+
+
+def test_the_version_of_the_stand_in_is_the_ported_one():
+    release = json.loads((Path(__file__).parents[2] / "upstream.json").read_text())["release"]
+    run_python(f"""
+import ferrosql
+ferrosql.install_as_sqlglot()
+import sqlglot
+assert sqlglot.__version__ == "{release.removeprefix("v")}"
+assert ferrosql.__version__ != sqlglot.__version__
+""")
