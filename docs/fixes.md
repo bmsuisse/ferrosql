@@ -86,6 +86,8 @@ The executor returns other rows than sqlglot's where DuckDB shows its rows to be
 - `optimize_joins` moves no condition out of a `SEMI` join (nor, as in sqlglot, an `ANTI` join), so it cannot reorder
   the join ahead of a table its condition reads.
 - `-NULL` and `~NULL` are `NULL`; `NULLIF` and `IS [NOT] DISTINCT FROM` run.
+- A table which `tables` lacks is named (`tests/hardening/test_hardening_product.py`). sqlglot 30.41.0 says
+  `projection_reachability requires star-free selections`.
 
 Newer Databricks and DuckDB syntax (`tests/hardening/test_hardening_syntax.py`). No `FIXES` entry:
 

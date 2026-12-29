@@ -37,3 +37,33 @@ def test_format_says_where_a_statement_does_not_parse(sql, line, message):
     assert found.line == line
     assert found.reason.startswith(f"it does not parse, {message}"), found.reason
     assert "\n" not in found.reason and "\r" not in found.reason
+
+
+ROWS = {"t": [{"n": 1}]}
+
+
+@pytest.mark.parametrize(
+    "sql,table",
+    [
+        ("SELECT * FROM nope", "nope"),
+        ("SELECT * FROM t JOIN nope ON 1 = 1", "nope"),
+        ("SELECT * FROM db.nope", "db.nope"),
+        ("WITH x AS (SELECT * FROM t) SELECT * FROM x, Nope", "nope"),
+        ("SELECT * FROM t WHERE n IN (SELECT * FROM nope)", "nope"),
+        ("SELECT n FROM nope", "nope"),
+    ],
+)
+def test_execute_names_the_table_which_tables_lacks(sql, table):
+    with pytest.raises(ferrosql.OptimizeError, match=f"^table '{table}' is not in `tables`$"):
+        ferrosql.executor.execute(sql, tables=ROWS)
+
+
+def test_execute_names_a_table_which_only_the_schema_has():
+    with pytest.raises(ferrosql.ExecuteError, match="table 'nope' is not in `tables`"):
+        ferrosql.executor.execute("SELECT * FROM nope", schema={"nope": {"a": "int"}}, tables=ROWS)
+
+
+def test_execute_keeps_other_errors():
+    with pytest.raises(ferrosql.OptimizeError, match="Column 'm' could not be resolved"):
+        ferrosql.executor.execute("WITH x AS (SELECT n FROM t) SELECT m FROM x", tables=ROWS)
+    assert ferrosql.executor.execute("WITH x AS (SELECT * FROM t) SELECT * FROM x", tables=ROWS).rows == [(1,)]
