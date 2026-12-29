@@ -378,6 +378,7 @@ def test_a_deterministic_function_which_reads_a_table_is_stable():
         ("SELECT f(a).b FROM t", "SELECT (F(a)).b FROM t"),
         ("SELECT s.f(a).b FROM t", "SELECT (s.f(a)).b FROM t"),
         ("SELECT CAST(a AS ARRAY<INT>)[0] FROM t", "SELECT (CAST(a AS INT[]))[1] FROM t"),
+        ("SELECT ARRAY(xs, ys)[0][1] FROM t", "SELECT (ARRAY[xs, ys])[1][2] FROM t"),
         ("SELECT SPLIT(a, ',')[0] FROM t", "SELECT (REGEXP_SPLIT_TO_ARRAY(a, ','))[1] FROM t"),
         ("SELECT SPLIT(a, ',', -1) FROM t", "SELECT REGEXP_SPLIT_TO_ARRAY(a, ',') FROM t"),
         ("SELECT a.b.c, xs[0].y FROM t", "SELECT a.b.c, xs[1].y FROM t"),
@@ -400,6 +401,7 @@ def test_a_field_or_index_of_an_expression_is_parenthesized_for_postgres(sql, ex
         "SELECT COALESCE(xs, ys)[0] FROM t",
         "SELECT CASE WHEN a THEN xs ELSE ys END[0] FROM t",
         "SELECT f(a)[i] FROM t",
+        "SELECT COLLECT_LIST(xs)[0][i] FROM t",
         "SELECT f(a)[0].b FROM t",
         "SELECT (SELECT xs FROM t)[0]",
         "SELECT MAP_VALUES(m) FROM t",
@@ -469,6 +471,12 @@ def test_postgres_keeps_a_number_and_its_own_index():
     sql = "SELECT (F(a))[1], (F(a))[i] FROM t"
     level = ferrosql.ErrorLevel.RAISE
     assert ferrosql.transpile(sql, read="postgres", write="postgres", unsupported_level=level) == [sql]
+
+
+@pytest.mark.parametrize("call", ["COLLECT_LIST(xs)", "ARRAY(xs, xs)"])
+def test_both_indexes_of_a_list_of_lists_are_shifted_for_duckdb(call):
+    sql = _to(f"SELECT {call}[0][1] FROM t", "duckdb")
+    assert _rows("CREATE TABLE t AS SELECT [5, 6] AS xs", sql) == [(6,)]
 
 
 def test_an_at_sign_elsewhere_is_no_version():

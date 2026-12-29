@@ -451,7 +451,14 @@ impl Generator {
         let (Some(this), &[item]) = (this, items) else {
             return Ok(());
         };
-        if !self.ast.is_any(this, &[Kind::Paren, Kind::Subquery]) || self.ast.is_string(item) {
+        let mut base = this;
+        while self.ast.is(base, Kind::Bracket)
+            && let Some(inner) = self.ast.child(base, "this")
+        {
+            base = inner;
+        }
+        let parens = [Kind::Paren, Kind::Subquery];
+        if self.takes_field(base) && !self.ast.is_any(base, &parens) || self.ast.is_string(item) {
             return Ok(());
         }
         let json = [DType::JSON, DType::JSONB, DType::VARIANT];
@@ -620,7 +627,7 @@ impl Generator {
     ) -> Result<Shape, SqlglotError> {
         let is_key = |name: &str| key.is_some_and(|key| name.eq_ignore_ascii_case(key));
         let data_type = match outer {
-            Shape::Untyped => return Ok(Shape::Untyped),
+            Shape::Untyped | Shape::List => return Ok(Shape::Untyped),
             Shape::Typed(data_type) => data_type,
             Shape::Struct(literal) => {
                 let value = self

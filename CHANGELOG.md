@@ -10,6 +10,8 @@
   - Databricks to PostgreSQL: parentheses around a field or an index of a call, routine clauses such as
     `READS SQL DATA` are mapped or dropped, `SPLIT` is `REGEXP_SPLIT_TO_ARRAY`, map functions warn, and
     `MAP_FROM_ENTRIES` leaves no gap in the `SELECT` list (#17).
+  - An index of `COLLECT_LIST` or `ARRAY_AGG` is shifted for DuckDB and PostgreSQL. To PostgreSQL, an index which may
+    be off by one (`COALESCE(xs, ys)[0]`) is reported as unsupported.
   - Databricks to DuckDB: time travel is `AT (VERSION => 3)`, and `s.col.*` over a struct is `UNNEST(s.col)` (#18).
   - Databricks to DuckDB: `ROUND(x, 2, 'HALF_TO_EVEN')` is `ROUND_EVEN(x, 2)` in short queries too.
   - Lineage MCP server: `tables`, `search`, `duplicates`, `summary`, `impact`, `lineage` and `sql` answer `next_offset`
