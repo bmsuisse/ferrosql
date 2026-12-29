@@ -1,28 +1,23 @@
 # Installation
 
-ferrosql is installed from git, so you need `git` and a recent Rust toolchain.
-
 ## Python
 
-Python 3.10 or later. With uv:
+Python 3.10 or later. The wheels need no Rust toolchain.
 
 ```sh
-uv venv
-uv pip install "git+https://github.com/bmsuisse/ferrosql"
-```
-
-With pip:
-
-```sh
-python -m venv .venv
-. .venv/bin/activate
-pip install "git+https://github.com/bmsuisse/ferrosql"
+uv pip install ferrosql   # or: pip install ferrosql
 ```
 
 ## Rust
 
 ```sh
-cargo add ferrosql --git https://github.com/bmsuisse/ferrosql
+cargo add ferrosql
 ```
 
 For the async API, add `--features tokio`.
+
+## TypeScript and C#
+
+Both are built from a checkout for now and need a Rust toolchain: see the READMEs of
+[the Node and Bun package](https://github.com/bmsuisse/ferrosql/tree/main/crates/ferrosql-node) and
+[the .NET package](https://github.com/bmsuisse/ferrosql/tree/main/dotnet).
