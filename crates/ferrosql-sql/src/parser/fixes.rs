@@ -1,7 +1,8 @@
 //! What the parser notes for the generator's fixes; see `docs/fixes.md`.
 
 use crate::ast::{
-    DType, FROM_DUCKDB, FROM_SPARK, GROUP_SYNTAX, GROUPED, GroupSyntax, Kind, NodeId,
+    DType, FROM_DUCKDB, FROM_SPARK, GROUP_SYNTAX, GROUPED, GroupSyntax, Kind, NodeId, VALUE_WORD,
+    VALUE_WORDS,
 };
 use crate::dialects::ParserClass;
 
@@ -12,6 +13,40 @@ impl Parser {
     pub(super) fn note_spark(&mut self, node: NodeId) {
         if matches!(self.dialect.data.name, "spark" | "databricks") {
             self.ast[node].meta.insert(FROM_SPARK.into(), true);
+        }
+    }
+
+    /// Marks tables and unqualified `user` columns whose name PostgreSQL reads as a value.
+    pub(super) fn note_value_words(&mut self, statements: &[Option<NodeId>]) {
+        let dialect = self.dialect.data.name;
+        let marks: Vec<(NodeId, bool)> = statements
+            .iter()
+            .flatten()
+            .flat_map(|&statement| self.ast.walk(statement, false))
+            .filter_map(|node| {
+                let column = match self.ast[node].kind {
+                    Kind::Table => false,
+                    Kind::Column if !self.ast.get(node, "table").truthy() => true,
+                    _ => return None,
+                };
+                let name = self.ast.child(node, "this")?;
+                if !self.ast.is(name, Kind::Identifier) || self.ast.get(name, "quoted").truthy() {
+                    return None;
+                }
+                let word = self.ast.name(name).to_ascii_lowercase();
+                if !column {
+                    return VALUE_WORDS.contains(&word.as_str()).then_some((name, true));
+                }
+                // T-SQL's `USER` is the current user too
+                if word != "user" || matches!(dialect, "tsql" | "fabric") {
+                    return None;
+                }
+                let known = matches!(dialect, "spark" | "spark2" | "databricks" | "hive");
+                Some((name, known))
+            })
+            .collect();
+        for (name, known) in marks {
+            self.ast[name].meta.insert(VALUE_WORD.into(), known);
         }
     }
 

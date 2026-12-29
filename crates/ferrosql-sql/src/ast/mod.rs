@@ -81,6 +81,27 @@ pub const FROM_DUCKDB: &str = "from_duckdb";
 /// The same for a call or type written in Spark or Databricks.
 pub const FROM_SPARK: &str = "from_spark";
 
+/// The meta key of an unquoted name which PostgreSQL reads as a value: `true` where the source
+/// reads a name, `false` where that is not known (docs/fixes.md).
+pub const VALUE_WORD: &str = "value_word";
+
+/// The words which PostgreSQL reads as values.
+pub const VALUE_WORDS: &[&str] = &[
+    "current_catalog",
+    "current_date",
+    "current_role",
+    "current_schema",
+    "current_time",
+    "current_timestamp",
+    "current_user",
+    "default",
+    "localtime",
+    "localtimestamp",
+    "session_user",
+    "system_user",
+    "user",
+];
+
 /// The meta key of a bitwise operation written as a function call.
 pub const GROUPED: &str = "grouped";
 

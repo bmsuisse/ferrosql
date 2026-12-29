@@ -30,22 +30,28 @@ FIXED = {
     "clauses": ("duckdb", ("WITH (x=1) (a INT)", "PARTITIONED BY (BUCKET(a, 16))")),
 }
 
-# test_hardening_transpile.py: PostgreSQL's reserved words are quoted, and what it cannot express warns.
-# Exact inputs read as PostgreSQL, then built trees written to it.
+# test_hardening_transpile.py: PostgreSQL's reserved words are quoted as names, and what it cannot express raises.
+# What ferrosql writes for an input read as PostgreSQL instead of sqlglot's text; the trees still match.
 QUOTED = {
-    "SELECT * FROM t ARRAY JOIN",
-    "FROM t |> AGGREGATE SUM(a) AS s DESC, COUNT(*) GROUP BY b ASC",
-    "SELECT ARRAY<INT>[1], ARRAY<>",
-    "SELECT CAST(a AS DECIMAL(1) ARRAY[1]), CAST(b AS INT ARRAY)",
-    "SELECT DISTINCT ALL a",
-    "SELECT DISTINCT a ALL",
-    "SELECT f(FROM := 1)",
-    "SELECT SELECT := 1",
-    "SELECT a IS",
-    "LOCKING TABLE t FOR ACCESS SELECT 1",
-    "LOCKING TABLE t IN SHARE MODE SELECT 1",
+    "SELECT * FROM t ARRAY JOIN": 'SELECT * FROM t AS "array" CROSS JOIN',
+    "FROM t |> AGGREGATE SUM(a) AS s DESC, COUNT(*) GROUP BY b ASC": 'WITH __tmp1 AS (SELECT b AS "asc", SUM(a) AS s, COUNT(*) FROM t GROUP BY "asc" ORDER BY s DESC) SELECT * FROM __tmp1',
+    "SELECT ARRAY<INT>[1], ARRAY<>": 'SELECT CAST(ARRAY[1] AS INT[]), "array" <>',
+    "SELECT CAST(a AS DECIMAL(1) ARRAY[1]), CAST(b AS INT ARRAY)": 'SELECT CAST(a AS DECIMAL(1)) AS "array"',
+    "SELECT DISTINCT ALL a": 'SELECT DISTINCT "all" AS a',
+    "SELECT DISTINCT a ALL": 'SELECT DISTINCT a AS "all"',
+    "SELECT a IS": 'SELECT a AS "is"',
+    "LOCKING TABLE t FOR ACCESS SELECT 1": 'LOCKING AS "table"',
+    "LOCKING TABLE t IN SHARE MODE SELECT 1": 'LOCKING AS "table"',
 }
-WARNED = {"type_values_struct", "type_MAP", "type_STRUCT", "positional_map_bracket", "posexplode of three names"}
+# What built trees written to PostgreSQL give where `unsupported` raises: the message, or the error's class
+NO_MAPS = "STRUCT and MAP types are not supported"
+RAISES = {
+    "type_values_struct": NO_MAPS,
+    "type_MAP": NO_MAPS,
+    "type_STRUCT": NO_MAPS,
+    "positional_map_bracket": NO_MAPS,
+    "posexplode of three names": "UnsupportedError",
+}
 
 # The executor's `%` takes the dividend's sign, as SQL's does: the rows ferrosql gives instead
 REMAINDER = {
@@ -70,13 +76,7 @@ REMAINDER = {
 
 def fixed(case):
     """Whether a case, `(read, ..., sql)`, is one a fix changes."""
-    if not isinstance(case, tuple):
-        return False
-    if case[0] == "postgres" and isinstance(case[-1], str) and case[-1] in QUOTED:
-        return True
-    if case[0] in WARNED and case[1] == "postgres":
-        return True
-    return any(
+    return isinstance(case, tuple) and any(
         case[0] == read and any(part in case[-1] for part in parts) for read, parts in FIXED.values()
     )
 
@@ -100,6 +100,13 @@ class Differences:
         # where sqlglot crashes, the port may do anything but crash itself (a Rust panic still fails)
         if expected == ("error", "other") or (got != expected and fixed(case)):
             return
+        if isinstance(case, tuple) and len(case) == 3:
+            name, write, sql = case
+            if name == "postgres" and expected[0] == "ok" and isinstance(sql, str) and sql in QUOTED:
+                expected = "ok", [(tree, out and QUOTED[sql]) for tree, out in expected[1]]
+            # the third part of a built tree's case is its options or unsupported level
+            if name in RAISES and write == "postgres" and ("RAISE" in str(sql) or sql == "IMMEDIATE"):
+                expected = "error", RAISES[name]
         for remainder, rows in REMAINDER.items():  # a case may be unhashable
             if case == remainder:
                 expected = ("ok", (["x"], rows))

@@ -1432,6 +1432,15 @@ impl Parser {
         };
         let expected = self.destructive_keywords(&raw_tokens);
         keep_query_comments(&mut raw_tokens);
+        // PostgreSQL and its kin read these words as they wrote them
+        let value_words = !matches!(
+            self.dialect.data.name,
+            "postgres" | "redshift" | "materialize" | "risingwave"
+        ) && raw_tokens.iter().any(|token| {
+            crate::ast::VALUE_WORDS
+                .iter()
+                .any(|word| token.text.eq_ignore_ascii_case(word))
+        });
         // Most inputs are a single statement (optionally ending in a bare `;`), so reuse `raw_tokens` in place.
         let trailing_bare_semi = raw_tokens
             .last()
@@ -1471,6 +1480,9 @@ impl Parser {
             let statements = self.unported.finish("Parser", statements)?;
             self.require_nodes(expected, &statements)?;
             self.ast.set_limit(0);
+            if value_words {
+                self.note_value_words(&statements);
+            }
             return Ok((self.ast, statements));
         }
         let (mut chunks, raw_tokens) = match !single_stmt {
@@ -1523,6 +1535,9 @@ impl Parser {
         let statements = self.unported.finish("Parser", statements)?;
         self.require_nodes(expected, &statements)?;
         self.ast.set_limit(0);
+        if value_words {
+            self.note_value_words(&statements);
+        }
         Ok((self.ast, statements))
     }
 }

@@ -111,6 +111,9 @@ impl Generator {
         out: &mut String,
     ) -> Result<(), SqlglotError> {
         self.reach("column_parts");
+        if self.class == GeneratorClass::Postgres {
+            self.check_bare_user(id)?;
+        }
         if self.flag(id, "shadow") && self.dialect.projection_aliases_shadow_source_names {
             if let Some(child) = self.ast.child(id, "this") {
                 return self.push_sql(child, out);
@@ -197,12 +200,10 @@ impl Generator {
             text = Cow::Owned(text.replace(end, &self.escaped_identifier_end));
         }
         let mut reserved = self.table.reserved_keywords.contains(lower.as_ref());
-        // PostgreSQL folds a plain name to lower case, and reads some of these words as values
-        if reserved && !quoted && self.class == GeneratorClass::Postgres {
-            reserved = !self.reads_reserved(id, &lower);
-            if reserved {
-                text = Cow::Borrowed(lower.as_ref());
-            }
+        // PostgreSQL folds a plain name to lower case
+        if !quoted && self.class == GeneratorClass::Postgres && self.quotes_reserved(id, &lower) {
+            reserved = true;
+            text = Cow::Borrowed(lower.as_ref());
         }
         if quoted
             || self.dialect.can_quote(&self.ast, id, self.options.identify)

@@ -173,11 +173,21 @@ sqlglot does the same as before these fixes in every case (`tests/hardening/test
   (<https://duckdb.org/docs/current/sql/statements/create_macro>).
 - DuckDB: `EXPLODE(map) AS (k, v)`, `INLINE`, `INLINE_OUTER`, `EXPLODE_OUTER` of a map and `POSEXPLODE` of a map unnest
   one column each, in the select list, `FROM` and `LATERAL`. `POSEXPLODE_OUTER` in the select list is unsupported.
-- PostgreSQL: `GROUP BY ALL` becomes the positions of the columns without an aggregate, unsupported with `*`, a window,
-  a subquery or a function that sqlglot does not know. A function body is `RETURN x`, without `AS`
+- PostgreSQL: a bare `GROUP BY ALL` becomes the positions of the columns without an aggregate, unsupported with `*`, a
+  window, a subquery or a function that sqlglot does not know. `GROUP BY ALL a`, `ALL ROLLUP (..)`, `ALL CUBE (..)` and
+  `ALL GROUPING SETS (..)` stay: they are PostgreSQL's own. A function body is `RETURN x`, without `AS`
   (<https://www.postgresql.org/docs/current/sql-createfunction.html>).
-- PostgreSQL: its reserved words are quoted in lower case where they are names
-  (<https://www.postgresql.org/docs/current/sql-keywords-appendix.html>). An unqualified `user` stays as written, and
-  PostgreSQL reads it as the current user even where a column has that name.
+- PostgreSQL: its reserved words are quoted in lower case where they name a column, alias, table or parameter, not where
+  they are syntax kept as a name (`GRANT .. TO CURRENT_USER`, `LIMIT ALL`)
+  (<https://www.postgresql.org/docs/current/sql-keywords-appendix.html>).
+- PostgreSQL: a table named like a value (`FROM current_date`, `FROM user`) is quoted, unless PostgreSQL or Redshift
+  wrote it, where it is a call. An unqualified `user` column from Spark, Databricks or Hive is `"user"`
+  (<https://docs.databricks.com/aws/en/sql/language-manual/functions/user>). From PostgreSQL, Redshift and T-SQL, whose
+  `USER` is the current user (<https://learn.microsoft.com/en-us/sql/t-sql/functions/user-transact-sql>), it stays.
+  From other dialects it stays and is reported as unsupported.
 - PostgreSQL: unsupported are temporary functions, functions without `RETURNS` or `RETURN` table functions, `STRUCT` and
-  `MAP` types, `LATERAL VIEW`, several aliases for one generator, `INLINE`, `POSEXPLODE` and `EXPLODE_OUTER`.
+  `MAP` types, `LATERAL VIEW`, several aliases for one generator, `INLINE`, `POSEXPLODE` and `EXPLODE_OUTER`, `ORDER BY ALL`,
+  `CREATE FUNCTION IF NOT EXISTS` and a parameter default which refers to a column (DuckDB too).
+- DuckDB: unsupported are `EXPLODE_OUTER`, `POSEXPLODE_OUTER` and `INLINE_OUTER` outside the rewrites above, and
+  `EXPLODE` of a map written out without aliases. A map in a column is not known to be one, and DuckDB rejects its
+  `UNNEST`.

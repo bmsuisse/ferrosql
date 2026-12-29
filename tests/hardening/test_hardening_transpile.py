@@ -143,8 +143,83 @@ def test_what_postgresql_has_no_equivalent_for_is_reported(sql: str) -> None:
         ("SELECT group FROM t", 'SELECT "group" FROM t'),
         ("SELECT t.order, x AS End FROM t", 'SELECT t.order, x AS "end" FROM t'),
         ("SELECT order FROM user", 'SELECT "order" FROM "user"'),
-        ("SELECT user, current_user", "SELECT user, CURRENT_USER"),
+        ("SELECT user, current_user", 'SELECT "user", CURRENT_USER'),
     ],
 )
 def test_postgresql_group_by_all_and_reserved_words(sql: str, written: str) -> None:
     assert _to(sql, "postgres") == written
+
+
+def _pg(sql: str, read: str = "postgres") -> str:
+    return ferrosql.transpile(sql, read=read, write="postgres", unsupported_level=ferrosql.ErrorLevel.RAISE)[0]
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT SUM(b) FROM t GROUP BY ALL a",
+        "SELECT SUM(b) FROM t GROUP BY ALL a, c",
+        "SELECT SUM(b) FROM t GROUP BY ALL ROLLUP (a)",
+        "SELECT SUM(b) FROM t GROUP BY ALL CUBE (a)",
+        "SELECT SUM(b) FROM t GROUP BY ALL GROUPING SETS (a)",
+        "SELECT * FROM current_date",
+        "SELECT * FROM current_user",
+        "SELECT * FROM current_timestamp AS d(x)",
+        "SELECT * FROM user",
+        "GRANT SELECT ON t TO CURRENT_USER",
+        "GRANT SELECT ON t TO SESSION_USER",
+        "REVOKE SELECT ON t FROM CURRENT_ROLE",
+        "SELECT user FROM t WHERE user = 'x'",
+        "CREATE FUNCTION f(INOUT a INT) RETURN a + 1",
+        "CREATE FUNCTION f(a INT, OUT b INT) RETURN a",
+    ],
+)
+def test_valid_postgresql_stays_as_written(sql: str) -> None:
+    assert _pg(sql) == sql
+
+
+@pytest.mark.parametrize("read", ["sqlite", "snowflake", "tsql", "mysql"])
+def test_limit_all_is_not_a_column(read: str) -> None:
+    assert _pg("SELECT a FROM t LIMIT ALL", read).endswith(" LIMIT ALL")
+
+
+@pytest.mark.parametrize("read", ["spark", "databricks"])
+@pytest.mark.parametrize(
+    ("sql", "written"),
+    [
+        ("SELECT user FROM t", 'SELECT "user" FROM t'),
+        ("SELECT USER, t.user FROM t WHERE user = 'x'", 'SELECT "user", t.user FROM t WHERE "user" = \'x\''),
+        ("UPDATE t SET user = 'y'", 'UPDATE t SET "user" = \'y\''),
+        ("INSERT INTO s (user) SELECT user FROM t", 'INSERT INTO s ("user") SELECT "user" FROM t'),
+        (
+            "CREATE FUNCTION f(user STRING) RETURNS STRING RETURN user",
+            'CREATE FUNCTION f("user" TEXT) RETURNS TEXT RETURN "user"',
+        ),
+        ("SELECT user.user FROM t AS user", 'SELECT "user".user FROM t AS "user"'),
+        ("SELECT * FROM current_date", 'SELECT * FROM "current_date"'),
+    ],
+)
+def test_user_is_a_column_in_spark(read: str, sql: str, written: str) -> None:
+    assert _pg(sql, read) == written
+
+
+@pytest.mark.parametrize(
+    ("sql", "read", "write"),
+    [
+        ("SELECT user FROM t", "duckdb", "postgres"),
+        ("SELECT user FROM t", "mysql", "postgres"),
+        ("SELECT a FROM t ORDER BY ALL", "databricks", "postgres"),
+        ("CREATE FUNCTION IF NOT EXISTS f() RETURNS INT RETURN 1", "databricks", "postgres"),
+        ("CREATE FUNCTION f(a INT, b INT DEFAULT a) RETURNS INT RETURN b", "databricks", "postgres"),
+        ("CREATE FUNCTION f(a INT, b INT DEFAULT a + 1) RETURNS INT RETURN b", "databricks", "duckdb"),
+        ("SELECT EXPLODE_OUTER(a) AS e FROM t", "databricks", "duckdb"),
+        ("SELECT EXPLODE_OUTER(a) FROM t", "databricks", "duckdb"),
+        ("SELECT EXPLODE(MAP(1, 2)) FROM t", "databricks", "duckdb"),
+        ("SELECT INLINE_OUTER(xs) FROM t", "databricks", "duckdb"),
+        ("SELECT x FROM t LATERAL VIEW INLINE_OUTER(xs) i AS x", "databricks", "duckdb"),
+        ("SELECT POSEXPLODE_OUTER(a) FROM t", "databricks", "duckdb"),
+    ],
+)
+def test_what_cannot_be_written_is_reported(sql: str, read: str, write: str) -> None:
+    with pytest.raises(UnsupportedError):
+        ferrosql.transpile(sql, read=read, write=write, unsupported_level=ferrosql.ErrorLevel.RAISE)

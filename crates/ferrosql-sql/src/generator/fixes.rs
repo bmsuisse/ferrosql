@@ -1,10 +1,116 @@
 use crate::ast::{
-    DType, FROM_DUCKDB, FROM_SPARK, GROUP_SYNTAX, GROUPED, GroupSyntax, Kind, NodeId, Value, nodes,
+    DType, FROM_DUCKDB, FROM_SPARK, GROUP_SYNTAX, GROUPED, GroupSyntax, Kind, NodeId, VALUE_WORD,
+    VALUE_WORDS, Value, nodes,
 };
 
 use super::{Generator, Sql};
 use crate::dialects::PropertiesLocation;
 use crate::errors::SqlglotError;
+
+/// `pg_get_keywords()` of PostgreSQL 18, categories R and T: no plain name (docs/fixes.md).
+const POSTGRES_RESERVED: &[&str] = &[
+    "all",
+    "analyse",
+    "analyze",
+    "and",
+    "any",
+    "array",
+    "as",
+    "asc",
+    "asymmetric",
+    "authorization",
+    "binary",
+    "both",
+    "case",
+    "cast",
+    "check",
+    "collate",
+    "collation",
+    "column",
+    "concurrently",
+    "constraint",
+    "create",
+    "cross",
+    "current_catalog",
+    "current_date",
+    "current_role",
+    "current_schema",
+    "current_time",
+    "current_timestamp",
+    "current_user",
+    "default",
+    "deferrable",
+    "desc",
+    "distinct",
+    "do",
+    "else",
+    "end",
+    "except",
+    "false",
+    "fetch",
+    "for",
+    "foreign",
+    "freeze",
+    "from",
+    "full",
+    "grant",
+    "group",
+    "having",
+    "ilike",
+    "in",
+    "initially",
+    "inner",
+    "intersect",
+    "into",
+    "is",
+    "isnull",
+    "join",
+    "lateral",
+    "leading",
+    "left",
+    "like",
+    "limit",
+    "localtime",
+    "localtimestamp",
+    "natural",
+    "not",
+    "notnull",
+    "null",
+    "offset",
+    "on",
+    "only",
+    "or",
+    "order",
+    "outer",
+    "overlaps",
+    "placing",
+    "primary",
+    "references",
+    "returning",
+    "right",
+    "select",
+    "session_user",
+    "similar",
+    "some",
+    "symmetric",
+    "system_user",
+    "table",
+    "tablesample",
+    "then",
+    "to",
+    "trailing",
+    "true",
+    "union",
+    "unique",
+    "user",
+    "using",
+    "variadic",
+    "verbose",
+    "when",
+    "where",
+    "window",
+    "with",
+];
 
 impl Generator {
     pub(super) fn fixed_sql(&mut self, id: NodeId) -> Option<Sql> {
@@ -59,13 +165,25 @@ impl Generator {
             Kind::Table => return self.generator_source_sql(id),
             Kind::Create => self.fix_function(id)?,
             Kind::DefaultColumnConstraint
-                if !postgres
-                    && self
-                        .ast
-                        .find_ancestor(id, &[Kind::UserDefinedFunction])
-                        .is_some() =>
+                if self
+                    .ast
+                    .find_ancestor(id, &[Kind::UserDefinedFunction])
+                    .is_some() =>
             {
-                return Ok(Some(format!(":= {}", self.sql_key(id, "this")?)));
+                if self.ast.find(id, &[Kind::Column], true).is_some() {
+                    self.unsupported("A default which refers to a column is not supported")?;
+                }
+                if !postgres {
+                    return Ok(Some(format!(":= {}", self.sql_key(id, "this")?)));
+                }
+            }
+            Kind::Ordered if postgres => {
+                let all = self.ast.child(id, "this").is_some_and(|key| {
+                    self.ast.is(key, Kind::Var) && self.ast.name(key).eq_ignore_ascii_case("ALL")
+                });
+                if all {
+                    self.unsupported("ORDER BY ALL is not supported")?;
+                }
             }
             Kind::Inline if !postgres => {
                 let parent = self.ast[id].parent;
@@ -87,6 +205,28 @@ impl Generator {
                 if postgres =>
             {
                 self.unsupported("INLINE, POSEXPLODE and EXPLODE_OUTER are not supported")?;
+            }
+            // What reaches the output as a call: DuckDB has no such function
+            Kind::PosexplodeOuter | Kind::ExplodeOuter | Kind::_ExplodeOuter => {
+                self.unsupported("EXPLODE_OUTER and POSEXPLODE_OUTER are not supported")?;
+            }
+            Kind::Anonymous
+                if !postgres
+                    && self
+                        .ast
+                        .text(id, "this")
+                        .eq_ignore_ascii_case("INLINE_OUTER") =>
+            {
+                self.unsupported("INLINE_OUTER is not supported")?;
+            }
+            // ponytail: only a map written out is known to be one, as no types are at hand
+            Kind::Explode | Kind::Unnest if !postgres => {
+                let first = self.ast.expressions(id).first().and_then(Value::as_node);
+                let value = self.ast.child(id, "this").or(first);
+                let maps = [Kind::Map, Kind::VarMap, Kind::StarMap];
+                if value.is_some_and(|value| self.ast.is_any(value, &maps)) {
+                    self.unsupported("UNNEST of a MAP is not supported")?;
+                }
             }
             Kind::Lateral if postgres => {
                 let call = self.ast.child(id, "this");
@@ -210,8 +350,12 @@ impl Generator {
         if *self.ast.get(group, "all") != Value::Bool(true) {
             return Ok(None);
         }
-        let more = ["grouping_sets", "cube", "rollup", "totals"];
-        if more.iter().any(|key| self.flag(group, key)) {
+        // `GROUP BY ALL a` and `ALL ROLLUP (..)` are PostgreSQL's own, where ALL keeps duplicates
+        let listed = ["expressions", "grouping_sets", "cube", "rollup"];
+        if listed.iter().any(|key| self.flag(group, key)) {
+            return Ok(None);
+        }
+        if self.flag(group, "totals") {
             self.unsupported("GROUP BY ALL is not supported for these columns")?;
             return Ok(None);
         }
@@ -281,11 +425,19 @@ impl Generator {
         if postgres && temporary {
             self.unsupported("Temporary functions are not supported")?;
         }
+        if postgres && self.flag(create, "exists") {
+            self.unsupported("CREATE FUNCTION IF NOT EXISTS is not supported")?;
+        }
         let body = self.ast.child(create, "expression");
         let Some(body) = body.filter(|&body| self.ast.is(body, Kind::Return)) else {
             return Ok(());
         };
-        if postgres && untyped {
+        // `OUT` parameters give the result type
+        let out = self
+            .ast
+            .find_all(create, &[Kind::InOutColumnConstraint], true)
+            .any(|mode| self.flag(mode, "output"));
+        if postgres && untyped && !out {
             self.unsupported("A function without RETURNS is not supported")?;
         }
         if table {
@@ -302,38 +454,54 @@ impl Generator {
         Ok(())
     }
 
-    /// Whether PostgreSQL reads a reserved word as written: as a value (`user`, `DEFAULT`), after a
-    /// dot, or as syntax.
-    pub(super) fn reads_reserved(&self, name: NodeId, lower: &str) -> bool {
+    /// Whether `name` is a reserved word of PostgreSQL used as a name, which is quoted: a column,
+    /// alias, table or parameter, not syntax kept as a name (`TO CURRENT_USER`, `LIMIT ALL`).
+    pub(super) fn quotes_reserved(&self, name: NodeId, lower: &str) -> bool {
+        if !POSTGRES_RESERVED.contains(&lower) {
+            return false;
+        }
         let Some(parent) = self.ast[name].parent else {
             return false;
         };
-        let is = |kind| self.ast.is(parent, kind);
-        let child = |key| self.ast.child(parent, key);
-        let after_dot = child("this") == Some(name)
-            && (is(Kind::Column) || is(Kind::Table))
-            && (child("table").is_some() || child("db").is_some());
-        // sqlglot reads the mode `variadic x` and a lone `INITIALLY IMMEDIATE` as column definitions
-        if after_dot || matches!(lower, "variadic" | "initially") && is(Kind::ColumnDef) {
-            return true;
+        let this = self.ast.child(parent, "this") == Some(name);
+        let qualified = ["table", "db"].iter().any(|key| self.flag(parent, key));
+        match self.ast[parent].kind {
+            // PostgreSQL reads any word after a dot
+            Kind::Column | Kind::Table if this && qualified => false,
+            Kind::Column | Kind::Table if this && VALUE_WORDS.contains(&lower) => {
+                *self.ast[name].meta.get(VALUE_WORD) == Value::Bool(true)
+            }
+            Kind::Column => !self.ast[parent]
+                .parent
+                .is_some_and(|clause| self.ast.is_any(clause, &[Kind::Limit, Kind::Offset])),
+            // sqlglot reads `variadic x` and a lone `INITIALLY IMMEDIATE` as column definitions
+            Kind::ColumnDef => !matches!(lower, "variadic" | "initially"),
+            Kind::Table
+            | Kind::TableAlias
+            | Kind::Alias
+            | Kind::Aliases
+            | Kind::Schema
+            // The pipe syntax's rewrite groups by the bare alias
+            | Kind::Group
+            | Kind::Join
+            | Kind::UserDefinedFunction
+            | Kind::PrimaryKey
+            | Kind::ForeignKey
+            | Kind::Constraint => true,
+            _ => false,
         }
-        let value = matches!(
-            lower,
-            "current_catalog"
-                | "current_date"
-                | "current_role"
-                | "current_schema"
-                | "current_time"
-                | "current_timestamp"
-                | "current_user"
-                | "default"
-                | "localtime"
-                | "localtimestamp"
-                | "session_user"
-                | "system_user"
-                | "user"
-        );
-        value && is(Kind::Column)
+    }
+
+    pub(super) fn check_bare_user(&mut self, column: NodeId) -> Result<(), SqlglotError> {
+        let unclear = !self.flag(column, "table")
+            && self
+                .ast
+                .child(column, "this")
+                .is_some_and(|name| *self.ast[name].meta.get(VALUE_WORD) == Value::Bool(false));
+        if unclear {
+            self.unsupported("An unqualified user is the current user in PostgreSQL")?;
+        }
+        Ok(())
     }
 
     /// Whether a joined `MATCH_RECOGNIZE` needs parentheses: Databricks reads
