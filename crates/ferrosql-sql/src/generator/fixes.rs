@@ -285,6 +285,10 @@ impl Generator {
             return Ok(());
         }
         let alias = self.ast.child(source, "alias");
+        // `LATERAL VIEW` without a table name is in no parsed query
+        if alias.is_none() && self.flag(source, "view") {
+            return Ok(());
+        }
         if alias.is_some_and(|alias| !self.nodes(alias, "columns").is_empty()) {
             return Ok(());
         }
@@ -872,7 +876,8 @@ impl Generator {
             Kind::Extract
                 if !self.ast[id].meta.get(FROM_SPARK).truthy()
                     && self.ast.child(id, "this").is_some_and(|field| {
-                        self.ast.name(field).eq_ignore_ascii_case("EPOCH")
+                        self.ast.is(field, Kind::Var)
+                            && self.ast.name(field).eq_ignore_ascii_case("EPOCH")
                     }) =>
             {
                 let Some(value) = self.ast.child(id, "expression") else {

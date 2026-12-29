@@ -188,8 +188,8 @@ pub(super) fn temporary_storage_provider(
 fn date_trunc_sql(g: &mut Generator, id: NodeId) -> Sql {
     let mut unit = helpers::weekstart_unit_to_str(g, id, "DAY", false)?;
     let this = value(g, id, "this");
-    // what Spark itself wrote stays NULL
-    if !g.ast[id].meta.get(FROM_SPARK).truthy()
+    // only what was parsed, and not from Spark, where these units are NULL as well
+    if *g.ast[id].meta.get(FROM_SPARK) == Value::Bool(false)
         && let Some(written) = unit.filter(|&unit| g.ast.is_string(unit))
         && let Some(operand) = g.ast.child(id, "this")
     {
@@ -434,6 +434,7 @@ pub(super) fn bracket_sql(g: &mut Generator, id: NodeId) -> Sql {
     if g.ast[id].meta.get(FROM_DUCKDB).truthy()
         && let &[Value::Node(index)] = g.ast.expressions(id)
         && helpers::int_value(&g.ast, index).is_some_and(|index| index < 0)
+        && g.shifts_container(g.ast.child(id, "this"))?
     {
         let args = [value(g, id, "this"), index.into()];
         // out of bounds is NULL, as in DuckDB; Spark 2 is so without `TRY_`

@@ -143,7 +143,7 @@ impl Parser {
         }
         if self
             .ast
-            .is_any(call, &[Kind::StrPosition, Kind::Quantile, Kind::Reduce, Kind::DateTrunc, Kind::TimestampTrunc, Kind::ArrayFilter, Kind::Transform])
+            .is_any(call, &[Kind::StrPosition, Kind::Quantile, Kind::Reduce, Kind::TimestampTrunc, Kind::ArrayFilter, Kind::Transform])
         {
             self.note_spark(call);
         }
@@ -154,9 +154,13 @@ impl Parser {
         {
             self.note_spark(call);
         }
-        // spark2 too, whose `TRUNC` is as NULL as theirs
-        if self.ast.is(call, Kind::DateTrunc) && self.dialect.data.name == "spark2" {
-            self.ast[call].meta.insert(FROM_SPARK.into(), true);
+        // parsed from elsewhere is `false`, as a tree built by hand keeps sqlglot's text
+        if self.ast.is(call, Kind::DateTrunc) {
+            let spark = matches!(
+                self.dialect.data.name,
+                "spark" | "spark2" | "databricks" | "hive"
+            );
+            self.ast[call].meta.insert(FROM_SPARK.into(), spark);
         }
         if !self.ast.is(call, Kind::RegexpReplace) {
             return;

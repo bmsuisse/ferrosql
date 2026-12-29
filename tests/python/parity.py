@@ -19,6 +19,8 @@ KEPT = ("INSTR(a, b, 1, 2)", "CAST(b AS TIME WITHOUT TIME ZONE)")
 FIXED = {
     9709: ("snowflake", (r"REGEXP_REPLACE(x, '(a)', '\\1b')",)),
     "spark": ("spark", KEPT),
+    # test_hardening_functions.py: DuckDB knows no unit `MM`
+    "short-units": ("spark2", ("SELECT TRUNC(x, 'mm')",)),
     "databricks": ("databricks", ("INSTR(a, b, 1, 2)",)),
     # test_hardening_tsql_blocks.py
     "continued": ("postgres", ("\n'b'", "\n 'b'")),
@@ -76,6 +78,11 @@ REMAINDER = {
 }
 
 
+# test_hardening_functions.py: ferrosql's text for a part of what a case compares. The week of a date which starts
+# on Monday is Spark's `WEEK`; `ISOWEEK` is NULL there.
+REWRITTEN = {"DATE_TRUNC(x, ISOWEEK)": ("TRUNC(x, \'ISOWEEK\')", "TRUNC(x, \'WEEK\')")}
+
+
 # Cases, `(sql, ...)` or `(sql, dialect, ...)`, where sqlglot returns other rows or types or raises on a star it could keep (docs/fixes.md):
 # test_hardening_wrong_results.py asserts what ferrosql gives instead.
 WRONG_RESULTS = (
@@ -122,6 +129,9 @@ class Differences:
             # the third part of a built tree's case is its options or unsupported level
             if name in RAISES and write == "postgres" and ("RAISE" in str(sql) or sql == "IMMEDIATE"):
                 expected = "error", RAISES[name]
+        for part, (theirs, ours) in REWRITTEN.items():
+            if isinstance(case, str) and part in case and expected[0] == "ok":
+                expected = "ok", expected[1].replace(theirs, ours)
         for remainder, rows in REMAINDER.items():  # a case may be unhashable
             if case == remainder:
                 expected = ("ok", (["x"], rows))

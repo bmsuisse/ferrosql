@@ -922,7 +922,7 @@ impl Generator {
         self.shifts_container(this)
     }
 
-    pub(super) fn shifts_container(&mut self, this: Option<NodeId>) -> Result<bool, SqlglotError> {
+    pub(crate) fn shifts_container(&mut self, this: Option<NodeId>) -> Result<bool, SqlglotError> {
         let Some(this) = this else {
             return Ok(false);
         };

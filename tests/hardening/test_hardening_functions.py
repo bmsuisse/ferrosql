@@ -57,12 +57,16 @@ def test_date_truncation_spark_cannot_do_is_reported(unit, caplog):
             "SELECT TRY_ELEMENT_AT(TRY_ELEMENT_AT(ARRAY(ARRAY(1, 2), ARRAY(3, 4)), -1), -2)",
             3,
         ),
-        ("SELECT l[-1] FROM (SELECT [10, 20] AS l)", "SELECT TRY_ELEMENT_AT(l, -1) FROM (SELECT ARRAY(10, 20) AS l)", 20),
+        ("SELECT range(5)[-1]", "SELECT TRY_ELEMENT_AT(IF(FALSE, ARRAY(), SEQUENCE(0, 4)), -1)", 4),
     ],
 )
 def test_negative_list_index_counts_from_the_end(sql, expected, value):
     assert spark(sql) == expected
     assert duckdb.sql(sql).fetchall() == [(value,)]
+
+
+def test_negative_index_of_an_unknown_column_stays():
+    assert spark("SELECT l[-1] FROM t") == "SELECT l[-1] FROM t"
 
 
 def test_negative_index_from_another_source_is_not_from_the_end():
