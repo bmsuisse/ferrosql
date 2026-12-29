@@ -1,6 +1,7 @@
 """Pipe syntax: every operator reads the result of the one before it. DuckDB decides."""
 
 import random
+import time
 
 import duckdb
 import pytest
@@ -258,6 +259,20 @@ def test_all_columns_of_one_table_after_a_cte_are_reported() -> None:
     sql = "FROM t JOIN u ON a = k |> ORDER BY w |> LIMIT 3 |> WHERE w > 0 |> SELECT t.*"
     with pytest.raises(UnsupportedError):
         ferrosql.transpile(sql, read="databricks", write="duckdb", unsupported_level=ErrorLevel.RAISE)
+
+
+def test_many_leading_froms_parse_in_linear_time() -> None:
+    def best(arms: int) -> float:
+        sql = " UNION ALL ".join(["FROM t SELECT a"] * arms)
+        times = []
+        for _ in range(3):
+            start = time.perf_counter()
+            ferrosql.parse_one(sql, read="databricks")
+            times.append(time.perf_counter() - start)
+        return min(times)
+
+    # eight times the arms: 64 times as long if quadratic
+    assert best(8000) < 24 * best(1000)
 
 
 def step(r, cols, ordered, n, join):

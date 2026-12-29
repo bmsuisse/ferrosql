@@ -204,6 +204,12 @@ impl Parser {
                 TokenType::L_PAREN => depth += 1,
                 TokenType::R_PAREN | TokenType::SEMICOLON if depth == 0 => break,
                 TokenType::R_PAREN => depth -= 1,
+                // the next `FROM` looks for itself, which keeps a long `UNION` linear
+                TokenType::UNION | TokenType::EXCEPT | TokenType::INTERSECT
+                    if depth == 0 && !found =>
+                {
+                    break;
+                }
                 TokenType::PIPE if depth == 0 && self.opens_bar_operator(index) => {
                     found = found
                         || self.tokens.get(index + 1).is_some_and(|next| {

@@ -311,7 +311,10 @@ it at another place, so ferrosql starts a CTE there: after `LIMIT`, after a comp
 aggregate of ordered or distinct rows, before `UNPIVOT` of filtered rows. Also kept: `GROUP BY` of a pipe
 `SELECT`, `GROUP BY ALL`, the order of `GROUP AND ORDER BY`, and the parentheses of a set operand with its
 own `ORDER BY` or `LIMIT`. `PIVOT` and `UNPIVOT` after a `JOIN` take the joined rows; sqlglot pivots the
-first table (two deviations).
+first table (two deviations). From Databricks and Spark, which still read `t.a` after `t` moved into a
+CTE, the CTE's name stands there for the first table; where the column may not keep its name (a joined
+table, `t.*` after a join, a `RIGHT` or `FULL JOIN .. USING`) it is reported as unsupported. A sort
+without a `LIMIT` is dropped before a `JOIN` or `DISTINCT`.
 A `GROUP BY` ordinal of a pipe `AGGREGATE` counts the input's columns
 (<https://spark.apache.org/docs/latest/sql-pipe-syntax.html>), so it is DuckDB's `#1`, reported as unsupported
 elsewhere. sqlglot groups by the constant.

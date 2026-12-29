@@ -14,7 +14,7 @@ use crate::optimizer::normalize_identifiers::normalize_identifiers;
 use crate::optimizer::py_values::Number;
 use crate::parsers::{Key, Table, listed, ported};
 use crate::tokens::TokenType;
-use crate::trie::FastMap;
+use crate::trie::{FastMap, FastSet};
 
 hooks! { query;
     parse_hint_function_call => parse_hint_function_call_base() -> Res;
@@ -76,8 +76,8 @@ const PER_ROWS: &[Kind] = &[Kind::Window, Kind::AggFunc, Kind::Explode, Kind::Un
 #[derive(Clone, Default)]
 struct PipeSources {
     /// The first source of each CTE of the chain.
-    first: Vec<String>,
-    joined: Vec<String>,
+    first: FastSet<String>,
+    joined: FastSet<String>,
     /// A `RIGHT` or `FULL JOIN .. USING` made a key of both sides.
     coalesced: bool,
 }
@@ -2757,13 +2757,14 @@ impl Parser {
                 continue;
             };
             let table = self.ast.name(source).to_ascii_lowercase();
-            let before = seen.get(&table).cloned().unwrap_or_default();
+            // taken, not copied: the chain of a pipe reads each CTE once
+            let before = seen.remove(&table).unwrap_or_default();
             let first = self.ast.alias_or_name(source).to_owned();
             if table.starts_with("__tmp") {
                 self.requalify(select, &first, &before);
             }
             let mut after = before;
-            after.first.push(first.to_ascii_lowercase());
+            after.first.insert(first.to_ascii_lowercase());
             let mut joins = nodes(&self.ast, source, "joins");
             joins.extend(nodes(&self.ast, select, "joins"));
             for join in joins {
@@ -2772,7 +2773,7 @@ impl Parser {
                     && (side.eq_ignore_ascii_case("RIGHT") || side.eq_ignore_ascii_case("FULL"));
                 if let Some(joined) = self.ast.child(join, "this") {
                     let joined = self.ast.alias_or_name(joined).to_ascii_lowercase();
-                    after.joined.push(joined);
+                    after.joined.insert(joined);
                 }
             }
             seen.insert(name, after);
