@@ -99,7 +99,6 @@
 {"id": "6b910047e214", "kind": "databricks", "function": "cast", "status": "known-different", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/cast"}
 {"id": "6efd0b032c3e", "kind": "databricks", "function": "cast", "status": "known-different", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/cast"}
 {"id": "75f687d8b5b5", "kind": "databricks", "function": "cast", "status": "known-different", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/cast"}
-{"id": "81346c1b4359", "kind": "databricks", "function": "cast", "status": "known-different", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/cast"}
 {"id": "830eb0f67651", "kind": "databricks", "function": "cast", "status": "known-different", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/cast"}
 {"id": "832082e6dc3f", "kind": "databricks", "function": "cast", "status": "known-different", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/cast"}
 {"id": "8a706dadc8d8", "kind": "databricks", "function": "cast", "status": "known-different", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/cast"}
@@ -127,7 +126,6 @@
 {"id": "dae9556b856e", "kind": "databricks", "function": "cast", "status": "known-different", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/cast"}
 {"id": "dbadc35bbd95", "kind": "databricks", "function": "cast", "status": "known-different", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/cast"}
 {"id": "e0ced3a3b1e8", "kind": "databricks", "function": "cast", "status": "known-different", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/cast"}
-{"id": "e35966577404", "kind": "databricks", "function": "cast", "status": "known-different", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/cast"}
 {"id": "e3ea376f2c01", "kind": "databricks", "function": "cast", "status": "known-different", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/cast"}
 {"id": "e8a18ca42ce3", "kind": "databricks", "function": "cast", "status": "known-different", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/cast"}
 {"id": "f8e041491506", "kind": "databricks", "function": "cast", "status": "known-different", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/cast"}
@@ -173,7 +171,6 @@
 {"id": "1567ef70d19a", "kind": "databricks", "function": "date_trunc", "status": "known-different", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/date_trunc"}
 {"id": "1cd2cfb5e317", "kind": "databricks", "function": "date_trunc", "status": "known-different", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/date_trunc"}
 {"id": "ea77ef4523a7", "kind": "databricks", "function": "date_trunc", "status": "known-different", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/date_trunc"}
-{"id": "eb9e02e82044", "kind": "databricks", "function": "date_trunc", "status": "known-different", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/date_trunc"}
 {"id": "f6445933d94b", "kind": "databricks", "function": "date_trunc", "status": "known-different", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/date_trunc"}
 {"id": "0506bc5e1e57", "kind": "databricks", "function": "dateadd2", "status": "known-different", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/dateadd2"}
 {"id": "4c0cfc7936b6", "kind": "databricks", "function": "dayname", "status": "known-different", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/dayname"}
@@ -433,7 +430,6 @@
 {"id": "c2521a3b5f0b", "kind": "databricks", "function": "hmac", "status": "known-different", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/hmac"}
 {"id": "c9dd1d83bbb7", "kind": "databricks", "function": "hour", "status": "known-different", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/hour"}
 {"id": "fa24491e7157", "kind": "databricks", "function": "hypot", "status": "known-different", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/hypot"}
-{"id": "8e1526cf308b", "kind": "databricks", "function": "ilike", "status": "known-different", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/ilike"}
 {"id": "7dc05bd7458d", "kind": "databricks", "function": "in", "status": "known-different", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/in"}
 {"id": "e215c1ac8d2e", "kind": "databricks", "function": "in", "status": "known-different", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/in"}
 {"id": "cd6dbd05cfd9", "kind": "databricks", "function": "inline", "status": "known-different", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/inline"}
@@ -441,7 +437,6 @@
 {"id": "b4e4a4f970c1", "kind": "databricks", "function": "inline_outer", "status": "known-different", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/inline_outer"}
 {"id": "25db31313df0", "kind": "databricks", "function": "instr", "status": "known-different", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/instr"}
 {"id": "dbcee7795a8c", "kind": "databricks", "function": "instr", "status": "known-different", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/instr"}
-{"id": "2891f6ba6f18", "kind": "databricks", "function": "int", "status": "known-different", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/int"}
 {"id": "73c709d30404", "kind": "databricks", "function": "int", "status": "known-different", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/int"}
 {"id": "08ee2067e803", "kind": "databricks", "function": "ip_as_binary", "status": "known-different", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/ip_as_binary"}
 {"id": "0cd6d4206cc7", "kind": "databricks", "function": "ip_as_binary", "status": "known-different", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/ip_as_binary"}
@@ -541,7 +536,6 @@
 {"id": "7a014bb77326", "kind": "databricks", "function": "last_day", "status": "known-different", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/last_day"}
 {"id": "3d9a0ed694d5", "kind": "databricks", "function": "levenshtein", "status": "known-different", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/levenshtein"}
 {"id": "0530b59ae264", "kind": "databricks", "function": "like", "status": "known-different", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/like"}
-{"id": "4b424d77610e", "kind": "databricks", "function": "like", "status": "known-different", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/like"}
 {"id": "266132b12f6a", "kind": "databricks", "function": "listagg", "status": "known-different", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/listagg"}
 {"id": "118686b07bbf", "kind": "databricks", "function": "locate", "status": "known-different", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/locate"}
 {"id": "c496151c227e", "kind": "databricks", "function": "locate", "status": "known-different", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/locate"}
@@ -676,7 +670,6 @@
 {"id": "ea89897e74ff", "kind": "databricks", "function": "regexp_substr", "status": "known-different", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/regexp_substr"}
 {"id": "65b7b536b107", "kind": "databricks", "function": "replace", "status": "known-different", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/replace"}
 {"id": "58dcd835239a", "kind": "databricks", "function": "reverse", "status": "known-different", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/reverse"}
-{"id": "9037a1b2dad8", "kind": "databricks", "function": "rint", "status": "known-different", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/rint"}
 {"id": "105bc952f1b2", "kind": "databricks", "function": "round", "status": "known-different", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/round"}
 {"id": "165357c83cb3", "kind": "databricks", "function": "round", "status": "known-different", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/round"}
 {"id": "365ce1ada22d", "kind": "databricks", "function": "round", "status": "known-different", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/round"}
@@ -1165,7 +1158,6 @@
 {"id": "4fbeeb69783d", "kind": "databricks", "function": "trunc", "status": "known-different", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/trunc"}
 {"id": "acd4c2187447", "kind": "databricks", "function": "trunc", "status": "known-different", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/trunc"}
 {"id": "cad60f60c4ab", "kind": "databricks", "function": "trunc", "status": "known-different", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/trunc"}
-{"id": "d394f429534a", "kind": "databricks", "function": "trunc", "status": "known-different", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/trunc"}
 {"id": "eb334613c9b1", "kind": "databricks", "function": "trunc", "status": "known-different", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/trunc"}
 {"id": "0d6cb93f8b41", "kind": "databricks", "function": "try_add", "status": "known-different", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/try_add"}
 {"id": "3e36f3c852ff", "kind": "databricks", "function": "try_add", "status": "known-different", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/try_add"}
@@ -2745,7 +2737,6 @@
 {"id": "9118d2bf21a2", "kind": "duckdb-tests", "function": "test_date_part", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/date/test_date_part.test"}
 {"id": "c6ddd1d543f8", "kind": "duckdb-tests", "function": "test_date_part", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/timestamp/test_date_part.test"}
 {"id": "c936495baf64", "kind": "duckdb-tests", "function": "test_date_part", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/timestamp/test_date_part.test"}
-{"id": "38d9a79cd7bb", "kind": "duckdb-tests", "function": "test_date_trunc", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/date/test_date_trunc.test"}
 {"id": "86abe23a08cc", "kind": "duckdb-tests", "function": "test_date_trunc", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/date/test_date_trunc.test"}
 {"id": "485e528e9519", "kind": "duckdb-tests", "function": "test_division_by_zero", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/operator/test_division_by_zero.test"}
 {"id": "4db995432177", "kind": "duckdb-tests", "function": "test_division_by_zero", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/operator/test_division_by_zero.test"}
@@ -2950,7 +2941,6 @@
 {"id": "f1bc73398fa0", "kind": "duckdb-tests", "function": "test_icu_datesub", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/timestamp/test_icu_datesub.test"}
 {"id": "fb117d055783", "kind": "duckdb-tests", "function": "test_icu_datesub", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/timestamp/test_icu_datesub.test"}
 {"id": "fc2f9f9ac43d", "kind": "duckdb-tests", "function": "test_icu_datesub", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/timestamp/test_icu_datesub.test"}
-{"id": "465298c8a28b", "kind": "duckdb-tests", "function": "test_icu_datetrunc", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/timestamp/test_icu_datetrunc.test"}
 {"id": "680e7afe08ab", "kind": "duckdb-tests", "function": "test_icu_datetrunc", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/timestamp/test_icu_datetrunc.test"}
 {"id": "6d612fe64aeb", "kind": "duckdb-tests", "function": "test_icu_datetrunc", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/timestamp/test_icu_datetrunc.test"}
 {"id": "83a4c044558b", "kind": "duckdb-tests", "function": "test_icu_datetrunc", "status": "known-different", "source": "https://github.com/duckdb/duckdb/blob/v2.0.1/test/sql/function/timestamp/test_icu_datetrunc.test"}
@@ -3729,8 +3719,6 @@
 {"id": "cbe0d5f253ca", "kind": "spark", "function": "date_trunc", "status": "known-different", "source": "DESCRIBE FUNCTION EXTENDED date_trunc"}
 {"id": "fead2c0209b0", "kind": "spark", "function": "date_trunc", "status": "known-different", "source": "DESCRIBE FUNCTION EXTENDED date_trunc"}
 {"id": "8feb8f633343", "kind": "spark", "function": "dateadd", "status": "known-different", "source": "DESCRIBE FUNCTION EXTENDED dateadd"}
-{"id": "0c8ff246a2e3", "kind": "spark", "function": "datepart", "status": "known-different", "source": "DESCRIBE FUNCTION EXTENDED datepart"}
-{"id": "1bcbb50f6a07", "kind": "spark", "function": "datepart", "status": "known-different", "source": "DESCRIBE FUNCTION EXTENDED datepart"}
 {"id": "478b4568964e", "kind": "spark", "function": "datepart", "status": "known-different", "source": "DESCRIBE FUNCTION EXTENDED datepart"}
 {"id": "9a1deb4304c3", "kind": "spark", "function": "datepart", "status": "known-different", "source": "DESCRIBE FUNCTION EXTENDED datepart"}
 {"id": "39fbbaa6143b", "kind": "spark", "function": "dayname", "status": "known-different", "source": "DESCRIBE FUNCTION EXTENDED dayname"}
@@ -3788,8 +3776,6 @@
 {"id": "9d291a676041", "kind": "spark", "function": "hmac", "status": "known-different", "source": "DESCRIBE FUNCTION EXTENDED hmac"}
 {"id": "38c4ebe76167", "kind": "spark", "function": "hour", "status": "known-different", "source": "DESCRIBE FUNCTION EXTENDED hour"}
 {"id": "b6779b8fa818", "kind": "spark", "function": "hypot", "status": "known-different", "source": "DESCRIBE FUNCTION EXTENDED hypot"}
-{"id": "79fd0d8ea185", "kind": "spark", "function": "ilike", "status": "known-different", "source": "DESCRIBE FUNCTION EXTENDED ilike"}
-{"id": "fe48bf62035b", "kind": "spark", "function": "ilike", "status": "known-different", "source": "DESCRIBE FUNCTION EXTENDED ilike"}
 {"id": "7bf38c7e19ab", "kind": "spark", "function": "inline_outer", "status": "known-different", "source": "DESCRIBE FUNCTION EXTENDED inline_outer"}
 {"id": "bc7b980f24de", "kind": "spark", "function": "inline_outer", "status": "known-different", "source": "DESCRIBE FUNCTION EXTENDED inline_outer"}
 {"id": "a264a9a8c343", "kind": "spark", "function": "instr", "status": "known-different", "source": "DESCRIBE FUNCTION EXTENDED instr"}
@@ -3837,8 +3823,6 @@
 {"id": "ad5e123adc0d", "kind": "spark", "function": "len", "status": "known-different", "source": "DESCRIBE FUNCTION EXTENDED len"}
 {"id": "f53ac131f3cb", "kind": "spark", "function": "length", "status": "known-different", "source": "DESCRIBE FUNCTION EXTENDED length"}
 {"id": "3f16708960d4", "kind": "spark", "function": "levenshtein", "status": "known-different", "source": "DESCRIBE FUNCTION EXTENDED levenshtein"}
-{"id": "4f1f55a3b1a0", "kind": "spark", "function": "like", "status": "known-different", "source": "DESCRIBE FUNCTION EXTENDED like"}
-{"id": "770f79083d24", "kind": "spark", "function": "like", "status": "known-different", "source": "DESCRIBE FUNCTION EXTENDED like"}
 {"id": "1d60e462b9ff", "kind": "spark", "function": "log1p", "status": "known-different", "source": "DESCRIBE FUNCTION EXTENDED log1p"}
 {"id": "75171f615334", "kind": "spark", "function": "lpad", "status": "known-different", "source": "DESCRIBE FUNCTION EXTENDED lpad"}
 {"id": "f948dd122eee", "kind": "spark", "function": "lpad", "status": "known-different", "source": "DESCRIBE FUNCTION EXTENDED lpad"}
@@ -3939,7 +3923,6 @@
 {"id": "7c98bdc81376", "kind": "spark", "function": "regexp_substr", "status": "known-different", "source": "DESCRIBE FUNCTION EXTENDED regexp_substr"}
 {"id": "3f0ac02ebe0f", "kind": "spark", "function": "reverse", "status": "known-different", "source": "DESCRIBE FUNCTION EXTENDED reverse"}
 {"id": "c09b46b5ced4", "kind": "spark", "function": "reverse", "status": "known-different", "source": "DESCRIBE FUNCTION EXTENDED reverse"}
-{"id": "b47a1d469c0a", "kind": "spark", "function": "rint", "status": "known-different", "source": "DESCRIBE FUNCTION EXTENDED rint"}
 {"id": "4e0642e90e27", "kind": "spark", "function": "rlike", "status": "known-different", "source": "DESCRIBE FUNCTION EXTENDED rlike"}
 {"id": "69d9745cf584", "kind": "spark", "function": "rpad", "status": "known-different", "source": "DESCRIBE FUNCTION EXTENDED rpad"}
 {"id": "6ae2299bca08", "kind": "spark", "function": "rpad", "status": "known-different", "source": "DESCRIBE FUNCTION EXTENDED rpad"}
