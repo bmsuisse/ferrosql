@@ -516,7 +516,7 @@ impl Generator {
         Ok(())
     }
 
-    fn takes_field(&self, base: NodeId) -> bool {
+    pub(super) fn takes_field(&self, base: NodeId) -> bool {
         match self.ast[base].kind {
             // a field of a field, not a call after a schema name
             Kind::Dot => self
