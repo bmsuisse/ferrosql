@@ -89,19 +89,30 @@ impl<'a> Fragment<'a> {
         let Some(first) = self.texts.first() else {
             return false;
         };
-        let mut words = first.split_ascii_whitespace().map(str::to_ascii_uppercase);
+        let mut words = first.split_ascii_whitespace();
         let mut word = || words.next().unwrap_or_default();
-        match (word().as_str(), word().as_str()) {
-            (
-                "WHERE" | "SET" | "HAVING" | "QUALIFY" | "LIMIT" | "OFFSET" | "RETURNING" | "JOIN",
-                _,
-            )
-            | ("ORDER" | "GROUP", "BY")
-            | ("INNER" | "LEFT" | "RIGHT" | "FULL" | "CROSS", "JOIN") => true,
-            ("LEFT" | "RIGHT" | "FULL", "OUTER") if word() == "JOIN" => true,
-            ("SELECT" | "WITH" | "VALUES", _) => false,
-            _ => scan_sql_fragments(self.texts.iter().map(Cow::as_ref)).1,
+        let is = |word: &str, of: &[&str]| of.iter().any(|w| word.eq_ignore_ascii_case(w));
+        let (w0, w1) = (word(), word());
+        if is(
+            w0,
+            &[
+                "WHERE",
+                "SET",
+                "HAVING",
+                "QUALIFY",
+                "LIMIT",
+                "OFFSET",
+                "RETURNING",
+                "JOIN",
+            ],
+        ) || is(w0, &["ORDER", "GROUP"]) && is(w1, &["BY"])
+            || is(w0, &["INNER", "LEFT", "RIGHT", "FULL", "CROSS"]) && is(w1, &["JOIN"])
+            || is(w0, &["LEFT", "RIGHT", "FULL"]) && is(w1, &["OUTER"]) && is(word(), &["JOIN"])
+        {
+            return true;
         }
+        !is(w0, &["SELECT", "WITH", "VALUES"])
+            && scan_sql_fragments(self.texts.iter().map(Cow::as_ref)).1
     }
 }
 
