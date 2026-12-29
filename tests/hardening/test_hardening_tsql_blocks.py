@@ -1,5 +1,7 @@
 """T-SQL statements a destructive-statement check must see, and related parse gaps."""
 
+import time
+
 import pytest
 
 import ferrosql
@@ -612,3 +614,150 @@ def test_a_stray_end_is_split_as_it_is_parsed():
 def test_the_compact_path_reads_a_star_operand_as_the_parser():
     sql = "SELECT a > * REPLACE FROM t"
     assert ferrosql.transpile(sql, "duckdb", "duckdb") == [ferrosql.parse_one(sql, "duckdb").sql("duckdb")]
+
+
+def shape(node):
+    if isinstance(node, exp.IfBlock):
+        other = node.args.get("false")
+        return "IF(" + shape(node.args["true"]) + (" | " + shape(other) if other else "") + ")"
+    if isinstance(node, exp.WhileBlock):
+        return "WHILE(" + shape(node.args["body"]) + ")"
+    if isinstance(node, exp.Block):
+        inner = [shape(part) for part in node.expressions if not isinstance(part, exp.EndStatement)]
+        return inner[0] if len(inner) == 1 else "[" + ", ".join(inner) + "]"
+    if isinstance(node, exp.Create) and isinstance(node.expression, exp.Block):
+        return "Create(" + shape(node.expression) + ")"
+    if isinstance(node, exp.Command):
+        return node.this.upper()
+    return type(node).__name__
+
+
+# Which statement stands under which: each is one of T-SQL's grammar
+@pytest.mark.parametrize(
+    "sql, want",
+    [
+        ("IF @a=1 SELECT 1; ELSE INSERT INTO u SELECT 1; EXEC p;", "IF(Select | Insert), Execute"),
+        ("IF @a=1 SELECT 1; -- c\nELSE DELETE FROM t", "IF(Select | Delete)"),
+        ("IF @a=1 SELECT 1;;\nELSE DELETE FROM t", "IF(Select | Delete)"),
+        ("DECLARE @a INT\nIF (@a=1) TRUNCATE TABLE t", "Declare, IF(TruncateTable)"),
+        ("SET @b = 1\nIF (@a = 1) TRUNCATE TABLE t", "Set, IF(TruncateTable)"),
+        ("ALTER PROCEDURE p AS IF @a = 1 TRUNCATE TABLE t", "ALTER, IF(TruncateTable)"),
+        ("IF @a=1 BEGIN x: BEGIN SELECT 1; END; DELETE FROM t; END", "IF([X:, Select, Delete])"),
+        ("SET NOCOUNT ON\nDROP INDEX i ON dbo.t", "Set, Drop"),
+        (
+            "SET NOCOUNT ON\nDROP INDEX i ON dbo.t\nMERGE u USING t ON u.a = t.a WHEN MATCHED THEN DELETE;",
+            "Set, Drop, Merge",
+        ),
+        (
+            "ALTER PROCEDURE p AS BEGIN IF @a=1 BEGIN RETURN; END; DELETE FROM u; END",
+            "ALTER, [IF(RETURN), Delete]",
+        ),
+        (
+            "CREATE TRIGGER g ON t FOR INSERT AS BEGIN IF @a=1 BEGIN RETURN; END; DELETE FROM u; END",
+            "CREATE, [IF(RETURN), Delete]",
+        ),
+        ("IF 1=1 IF 2=2 PRINT 1; ELSE DELETE t", "IF(IF(PRINT | Delete))"),
+        ("IF 1=1 WHILE 2=2 BREAK; ELSE DROP TABLE t", "IF(WHILE(BREAK) | Drop)"),
+        ("IF 1=1 BEGIN TRAN DELETE t", "IF(Transaction), Delete"),
+        ("IF 1=1 PRINT CASE WHEN 1=1 THEN 1 ELSE 0 END ELSE DELETE t", "IF(PRINT | Delete)"),
+        ('SELECT [if],"begin" FROM t', "Select"),
+        ('SELECT [if], "begin", [end], [delete] FROM [else]', "Select"),
+        ("DROP TABLE IF EXISTS t", "Drop"),
+        ("IF 1=1 INSERT t EXEC p DELETE u", "IF(Insert), Delete"),
+        ("DECLARE c CURSOR FOR SELECT a FROM t FOR UPDATE", "DECLARE"),
+        ("CREATE PROC p AS SELECT 1; DELETE t", "Create([Select, Delete])"),
+        ("CREATE TRIGGER r ON t AFTER DELETE AS DELETE u", "CREATE, Delete"),
+        ("CREATE PROC p AS DELETE t\nGO\nDROP TABLE u", "Create(Delete), GO, Drop"),
+        ("IF @a=1 SELECT 1; ELSE DELETE FROM t;", "IF(Select | Delete)"),
+        ("IF @a=1 IF @b=1 SELECT 1; ELSE SELECT 2; ELSE DELETE FROM t", "IF(IF(Select | Select) | Delete)"),
+        ("IF (CASE WHEN @a=1 THEN 1 ELSE 0 END)=1 DELETE FROM t ELSE SELECT 1", "IF(Delete | Select)"),
+        ("CREATE PROC p AS BEGIN SELECT 1 END DELETE FROM t\nGO\nSELECT 2", "Create([Select, Delete]), GO, Select"),
+        ("IF @a=1 PRINT 'a' ELSE DELETE FROM t", "IF(PRINT | Delete)"),
+        (
+            "ALTER TABLE a ADD CONSTRAINT f FOREIGN KEY(x) REFERENCES b(x) ON DELETE SET NULL ON UPDATE CASCADE",
+            "Alter",
+        ),
+        (
+            "BEGIN TRY DELETE FROM t END TRY BEGIN CATCH IF @@TRANCOUNT>0 ROLLBACK; THROW END CATCH",
+            "[Delete, [IF(Rollback), THROW]]",
+        ),
+        ("IF @a=1 BEGIN BEGIN TRAN DELETE FROM t COMMIT END", "IF([Transaction, Delete, Commit])"),
+        ("INSERT INTO t EXEC p\nMERGE u USING t ON u.a=t.a WHEN MATCHED THEN DELETE;", "Insert, Merge"),
+        (
+            "SELECT go FROM t ORDER BY 1 OFFSET 0 ROWS FETCH NEXT 1 ROWS ONLY\nGO\nFETCH NEXT FROM c",
+            "Select, GO, FETCH",
+        ),
+        # A word of a script which starts statements is no alias, argument or query of the one before
+        ("BEGIN SELECT a FROM #t\nFETCH NEXT FROM c INTO @b END", "[Select, FETCH]"),
+        ("EXEC (@s)\nDEALLOCATE c\nRETURN @r", "Execute, DEALLOCATE, RETURN"),
+        ("EXEC p\nIF @a = 1 DELETE FROM t", "Execute, IF(Delete)"),
+        ("CREATE TABLE n (z INT)\nSELECT @m", "Create, Select"),
+        ("INSERT INTO t DEFAULT VALUES\nSELECT a INTO u FROM v", "Insert, Select"),
+        (
+            "CREATE FUNCTION f() RETURNS INT AS BEGIN RETURN; DROP INDEX i ON #t; END",
+            "Create([RETURN, Drop])",
+        ),
+        ("BEGIN WHILE @a=1 BEGIN SELECT 1;\nEND\nCREATE INDEX i ON t (a);\nEND", "[WHILE(Select), Create]"),
+        ("RAISERROR('x', 16, 1) WITH NOWAIT\nSET @a += 1\nDELETE FROM t", "RAISERROR, SET, Delete"),
+        ("ALTER PARTITION FUNCTION f() MERGE RANGE (1)\nDELETE FROM t", "ALTER, Delete"),
+        ("GRANT SELECT ON t TO u WITH GRANT OPTION\nDELETE FROM t", "Grant, Delete"),
+    ],
+)
+def test_each_statement_stands_where_it_is_written(sql, want):
+    assert ", ".join(shape(tree) for tree in trees(sql)) == want
+    assert split_written(sql) == written(sql)
+
+
+@pytest.mark.parametrize("level", [ferrosql.ErrorLevel.IGNORE, ferrosql.ErrorLevel.WARN])
+def test_a_quoted_name_is_no_keyword(level):
+    sql = "DELETE FROM t WHERE [if] IN (SELECT a FROM u)"
+    assert [tree.sql("tsql") for tree in ferrosql.parse(sql, "tsql", error_level=level)] == [sql]
+
+
+@pytest.mark.parametrize("level", [ferrosql.ErrorLevel.IGNORE, ferrosql.ErrorLevel.WARN])
+@pytest.mark.parametrize("sql", ["IF @a = 1; DELETE FROM t", "BEGIN DELETE FROM t", "SELECT 1; ELSE DELETE FROM t"])
+def test_ignore_and_warn_keep_what_cannot_be_read(sql, level):
+    with pytest.raises(ParseError):
+        trees(sql)
+    [tree] = ferrosql.parse(sql, "tsql", error_level=level)
+    assert isinstance(tree, exp.Command) and tree.sql("tsql") == sql
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "DELETE TOP (10) FROM t",
+        "DELETE TOP (@n) PERCENT FROM t WHERE a = 1",
+        "UPDATE TOP (10) t SET a = 1",
+        "UPDATE TOP (@n + 1) PERCENT t SET a = 1",
+        "INSERT TOP (5) INTO t SELECT a FROM u",
+        "INSERT INTO t DEFAULT VALUES",
+        "INSERT INTO t OUTPUT inserted.a DEFAULT VALUES",
+    ],
+)
+def test_top_and_default_values_round_trip(sql):
+    assert written(sql) == [sql]
+
+
+@pytest.mark.parametrize("sql", ["DELETE TOP (10) FROM t", "UPDATE TOP (10) t SET a = 1"])
+def test_top_of_a_change_is_never_dropped(sql):
+    assert "LIMIT 10" in ferrosql.transpile(sql, "tsql", "mysql")[0]
+    with pytest.raises(ferrosql.errors.UnsupportedError):
+        ferrosql.transpile(sql, "tsql", "postgres", unsupported_level=ferrosql.ErrorLevel.RAISE)
+
+
+@pytest.mark.parametrize("call", ["EXECUTE q", "EXECUTE q.r 1, @a AS OUTPUT"])
+def test_execute_is_a_procedure_body(call):
+    sql = f"CREATE PROCEDURE p AS {call}"
+    assert written(sql) == [sql]
+
+
+def test_default_values_is_kept_elsewhere():
+    assert ferrosql.transpile("INSERT INTO t DEFAULT VALUES", "tsql", "postgres") == ["INSERT INTO t DEFAULT VALUES"]
+
+
+def test_the_time_grows_with_the_script_and_no_faster():
+    sql = "\n".join(["CREATE PROCEDURE p AS BEGIN IF @a=1 PRINT 'x' END\nGO"] * 8000)
+    start = time.process_time()
+    assert len(trees(sql)) == 16000
+    assert time.process_time() - start < 5

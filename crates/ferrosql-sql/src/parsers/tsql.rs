@@ -603,10 +603,10 @@ pub fn opens_module(tokens: &[Token]) -> bool {
 
 /// Where the statement which starts at `from` and is kept as written ends.
 pub(crate) fn command_end(tokens: &[Token], from: usize) -> usize {
+    // To its batch's end: `modules` has cut the chunk where a body is read
     if defines_module(tokens, from) {
-        return module_end(tokens, from);
+        return batch_end(tokens, from);
     }
-
     let permission = ["GRANT", "DENY", "REVOKE"]
         .iter()
         .any(|word| is(tokens, from, word));
@@ -658,11 +658,20 @@ pub(crate) fn command_end(tokens: &[Token], from: usize) -> usize {
     tokens.len()
 }
 
-/// The triggers and altered modules which are kept as written: no `;` splits one.
-pub(crate) fn kept_modules(tokens: &[Token]) -> Vec<Range<usize>> {
-    let mut kept: Vec<Range<usize>> = Vec::new();
+fn batch_end(tokens: &[Token], from: usize) -> usize {
+    (from + 1..tokens.len())
+        .find(|&i| starter(tokens, i) == Some("GO"))
+        .unwrap_or(tokens.len())
+}
+
+/// The chunks of a script's triggers and altered modules, which are kept as written: the ranges
+/// which no `;` splits, and where the head ends of each whose body is read, as it holds a condition
+/// or a statement which drops or deletes.
+pub(crate) fn modules(tokens: &[Token]) -> (Vec<Range<usize>>, Vec<usize>) {
+    let (mut kept, mut heads) = (Vec::new(), Vec::new());
+    let mut done = 0;
     for from in 0..tokens.len() {
-        if kept.last().is_some_and(|range| from < range.end) || !defines_module(tokens, from) {
+        if from < done || !defines_module(tokens, from) {
             continue;
         }
         // A procedure or function which is created is read
@@ -671,35 +680,30 @@ pub(crate) fn kept_modules(tokens: &[Token]) -> Vec<Range<usize>> {
         if !altered && !is(tokens, from + 1 + or, "TRIGGER") {
             continue;
         }
-        let end = module_end(tokens, from);
-        if end == tokens.len() || starter(tokens, end) == Some("GO") {
-            kept.push(from..end);
-        }
-    }
-    kept
-}
-
-/// A module is kept as written to its batch's end, unless its body holds a condition or a
-/// statement which drops or deletes: then only its head, and the body is read.
-fn module_end(tokens: &[Token], from: usize) -> usize {
-    let batch = (from + 1..tokens.len())
-        .find(|&i| starter(tokens, i) == Some("GO"))
-        .unwrap_or(tokens.len());
-    let head = (from + 1..batch).find(|&i| {
-        is(tokens, i, "AS") && (follows(tokens, i + 1) || is(tokens, i + 1, "BEGIN"))
-    });
-    match head {
-        Some(head)
-            if (head..batch).any(|i| {
+        done = batch_end(tokens, from);
+        let head = (from + 1..done).find(|&i| {
+            let mut body = i + 1;
+            while tokens
+                .get(body)
+                .is_some_and(|token| token.token_type == TokenType::SEMICOLON)
+            {
+                body += 1;
+            }
+            is(tokens, i, "AS") && (follows(tokens, body) || is(tokens, body, "BEGIN"))
+        });
+        let read = head.filter(|&head| {
+            (head..done).any(|i| {
                 destructive(tokens, i).is_some()
                     || matches!(starter(tokens, i), Some("IF" | "WHILE"))
                         && !(is(tokens, i + 1, "EXISTS") && !is(tokens, i + 2, "("))
-            }) =>
-        {
-            head + 1
+            })
+        });
+        match read {
+            Some(head) => heads.push(head + 1),
+            None => kept.push(from..done),
         }
-        _ => batch,
     }
+    (kept, heads)
 }
 
 /// `UPDATE(a)` of a trigger's condition is a function, the statement follows no `NOT`, `AND`, `OR`,

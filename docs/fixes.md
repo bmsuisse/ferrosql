@@ -168,40 +168,39 @@ and `x[0]` of Spark or Databricks back), where sqlglot shifts only what it sees 
 sqlglot keeps these as `Command` text or rejects them. A consumer looking for `Delete`, `Drop` or `TruncateTable`
 must not lose one.
 
-- A T-SQL reading is sound if no statement's word is taken for a name, no statement takes or loses the next one,
-  no condition hides in `Command` text before a destructive statement and, where there are blocks, the SQL written
-  back has the input's statements and names and closes each `BEGIN`. The reading below is used if sound, else the
-  one of sqlglot if sound (and it shows no `IF` or `WHILE` node), else the one of sqlglot where nothing destructive
-  is in the script, else it is a `ParseError`. `statements()` reads each piece on its own, so its trees can differ
-  from those of the script; after a piece which leaves a block open the rest is read as one piece.
-- T-SQL: since the block reading comes first, `BEGIN IF @a = 1 EXEC (@s) END`, `BEGIN INSERT INTO t EXEC q; END` and
-  `BEGIN WAITFOR DELAY '..'; .. END` are one `Block` each, where 0.6.1 gives `Command` text and a loose `END`. Each is
-  written back as SQL which parses to itself, with every `DELETE` of the input in the trees.
-- T-SQL: a bare `go` column in a block with a destructive statement is a `ParseError`, as it cannot be told from a
-  batch separator read as a name. `[go]` is read.
-- T-SQL: an `IF` or `WHILE` body is one statement or up to its own `END`, and is written with `BEGIN` and `END`
-  (sqlglot writes `IF c DELETE FROM t; END`, and puts the statements which follow into the body).
-- T-SQL: without a `;`, a new statement also starts at `IF @..`, `IF EXISTS (..)`, after `SET x ON` and `BEGIN TRAN`
-  at words no statement holds (`PRINT`, `RETURN`, `TRUNCATE`, ..), before `FETCH .. FROM` and `CLOSE c` on its own
-  line, and after `WITH ROLLBACK IMMEDIATE`. `CLOSE`, `OPEN`, `DEALLOCATE`, `SAVE`, `ENABLE`, `DISABLE`, `FETCH`
-  and `WAITFOR` are commands, not names. A function's `AS BEGIN` body is read up to its `END`.
-- T-SQL: `EXEC ('..')` keeps its string (sqlglot writes `[..]`), `INSERT INTO t EXEC p` is one statement, and a
-  `RETURN`, `BREAK` or `CONTINUE` is no name.
+- T-SQL needs no `;`: each statement ends where its grammar ends, and the next starts there
+  (<https://learn.microsoft.com/en-us/sql/t-sql/language-elements/transact-sql-syntax-conventions-transact-sql>).
+  `parse()` and `statements()` read one token stream this way. A word which starts a statement is no alias, argument
+  or name; quoted (`[if]`, `"end"`) it is never a keyword. A query without any such word (`SELECT`, `INSERT`,
+  `UPDATE`) is read as before.
+- What stays `Command` text (`SET` options, `DECLARE .. CURSOR`, `ALTER PROCEDURE`, `DROP USER`, ..) ends at the
+  next statement, so it swallows none. What cannot be read is a `ParseError`, never a guess. At `IGNORE` and `WARN`,
+  which do not raise, the whole script is then one `Command` which keeps its text.
+- `statements()` cuts at `;`, and reads on to the end of the script where a piece is not complete: an open block, an
+  `IF` without its body, or a procedure, function or trigger, whose body ends only at `GO`.
 - T-SQL: `BEGIN .. END` is a `Block`; `BEGIN TRY .. END TRY BEGIN CATCH .. END CATCH` is a `Block` of two
   `Block`s. An empty one holds a `Semicolon`. A missing `END` is an error.
+- T-SQL: an `IF` or `WHILE` body is one statement or a `BEGIN .. END` block, is written with `BEGIN` and `END`, and
+  follows its condition without a `;`. One `;` may stand before `ELSE`
+  (<https://learn.microsoft.com/en-us/sql/t-sql/language-elements/if-else-transact-sql>). sqlglot puts the statements
+  which follow into the body.
+- T-SQL: a trigger or an altered module is one `Command` up to its `GO`. With an `IF`, a `WHILE` or a destructive
+  statement in it, the `Command` is its head (`CREATE TRIGGER .. AS`) and the body is read as the statements which
+  follow, so none is hidden in text. These then look like statements of the batch: the head says whose they are.
 - T-SQL: a `DELETE`, `DROP`, `TRUNCATE`, `ALTER TABLE` or `MERGE` keyword which ends up neither in its node nor as
-  the start of its own `Command` is a `ParseError`, as is such a keyword inside a `Command`'s text. A destructive
-  statement is parsed or refused, never dropped. Dynamic SQL in strings stays a string.
-- T-SQL: statements still need a `;`, except around `BEGIN`, `END` and `GO`, after `ELSE` and `SET x ON|OFF`. An `IF` or
-  `WHILE` condition takes no alias, so its body follows it directly; `RETURN x`, `BREAK` and `CONTINUE` before more
-  text are `Command`s. A `Command` can still swallow other statements (`SELECT`, `UPDATE`, `EXEC`).
-- T-SQL: `DENY` and `THROW` before more text are `Command`s; `PRINT` takes an expression; `AS SET ..` starts a
-  procedure's body.
+  the start of its own `Command` is a `ParseError`. Dynamic SQL in strings stays a string.
+- T-SQL: `label:` and `THROW`, `GOTO`, `CLOSE`, `OPEN`, `DEALLOCATE`, `SAVE`, `ENABLE`, `DISABLE`, `FETCH`,
+  `WAITFOR`, `RETURN`, `BREAK` and `CONTINUE` are commands, not names. `PRINT` takes one expression. `FETCH` belongs to
+  a query only after `OFFSET n ROWS`. `CREATE TABLE t (..)` takes a query only after `AS`.
+- T-SQL: `EXEC ('..')` keeps its string (sqlglot writes `[..]`) and `INSERT INTO t EXEC p` is one statement.
+- T-SQL: `DELETE`, `UPDATE` and `INSERT TOP (n) [PERCENT]` keep their `TOP`, which sqlglot writes `DELETE TOP AS _t0(..)`;
+  other dialects get `LIMIT`, or the unsupported message, never nothing
+  (<https://learn.microsoft.com/en-us/sql/t-sql/queries/top-transact-sql>). `INSERT .. DEFAULT VALUES` keeps its
+  `DEFAULT VALUES`, also in T-SQL and with `OUTPUT`.
 - A script whose parse stops early, as at a stray `ELSE`, is a `ParseError` (sqlglot drops the rest). A BigQuery
   script keeps such an `ELSE` as a `Command`.
-- Still as sqlglot: `ALTER VIEW v AS SELECT 5 SET @a = 1` reads `SET` as an alias (nothing destructive or
-  conditional in it, so it is not checked), and `IF .. END; ELSE` is written with the `;`.
-- T-SQL: in a `Block`, `END` closes it and is no alias. `ALTER TABLE t DELETE x`, which is not T-SQL, gives an `ALTER` command and a `Delete`.
+- Still as sqlglot: `IF .. END; ELSE` is written with the `;`, and a CTE needs no `;` before its `WITH`, which SQL
+  Server asks for.
 - T-SQL: `PRIMARY KEY CLUSTERED` and `NONCLUSTERED` need no column list.
 - PostgreSQL: `'a'`, a newline and `'b'` are one string `'ab'` (sqlglot writes `CONCAT`), also for `E'..'`.
 

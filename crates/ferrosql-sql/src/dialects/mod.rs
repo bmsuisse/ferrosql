@@ -786,6 +786,8 @@ pub(crate) fn is_plain_query(tokens: &[Token]) -> bool {
             TokenType::ELSE => cases > 0,
             TokenType::END => cases.checked_sub(1).map(|open| cases = open).is_some(),
             TokenType::SET => std::mem::take(&mut set),
+            // `INSERT INTO t DEFAULT VALUES` may be followed by a query
+            TokenType::DEFAULT => false,
             TokenType::COLON | TokenType::COMMAND | TokenType::RENAME | TokenType::SHOW => false,
             // `WITH` is a clause of most queries
             _ => matches!(statement_word(keyword(token)), None | Some("WITH")),

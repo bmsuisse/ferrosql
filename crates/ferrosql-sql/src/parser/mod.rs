@@ -1442,9 +1442,9 @@ impl Parser {
             true => destructive_keywords(&raw_tokens),
             false => Vec::new(),
         };
-        let kept = match self.script {
-            true => crate::parsers::tsql::kept_modules(&raw_tokens),
-            false => Vec::new(),
+        let (kept, heads) = match self.script {
+            true => crate::parsers::tsql::modules(&raw_tokens),
+            false => Default::default(),
         };
         keep_query_comments(&mut raw_tokens);
         // PostgreSQL and its kin read these words as they wrote them
@@ -1519,6 +1519,9 @@ impl Parser {
         };
         let mut tokens = raw_tokens.into_iter().enumerate().peekable();
         while let Some((i, mut token)) = tokens.next() {
+            if heads.binary_search(&i).is_ok() {
+                chunks.push(Vec::new());
+            }
             let last = chunks.len() - 1;
             if token.token_type == TokenType::SEMICOLON
                 && !kept.iter().any(|module| module.contains(&i))

@@ -358,8 +358,15 @@ impl Parser {
                 }
             }
 
-            let extra = self.parse_function_properties()?;
-            self.extend_properties(&mut properties, extra);
+            // T-SQL's `AS EXECUTE q` is the body, not the property `EXECUTE AS`
+            let execute = self.script
+                && self.prev().token_type == TokenType::ALIAS
+                && self.peek_texts(&["EXECUTE"])
+                && self.next_type() != TokenType::ALIAS;
+            if !execute {
+                let extra = self.parse_function_properties()?;
+                self.extend_properties(&mut properties, extra);
+            }
 
             if expression.is_none() {
                 if self.match_(TokenType::COMMAND) {
