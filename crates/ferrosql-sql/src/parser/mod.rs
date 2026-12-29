@@ -1435,9 +1435,11 @@ impl Parser {
             self.dialect.data.name,
             "postgres" | "redshift" | "materialize" | "risingwave"
         ) && raw_tokens.iter().any(|token| {
+            // read once, as bytes: this runs for every token of every query
+            let text = token.text.as_bytes();
             crate::ast::VALUE_WORDS
                 .iter()
-                .any(|word| token.text.eq_ignore_ascii_case(word))
+                .any(|word| text.eq_ignore_ascii_case(word.as_bytes()))
         });
         // Most inputs are a single statement (optionally ending in a bare `;`), so reuse `raw_tokens` in place.
         let trailing_bare_semi = raw_tokens
