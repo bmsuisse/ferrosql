@@ -159,6 +159,9 @@ them unless said otherwise. No `FIXES` entry:
   subquery, `ORDER BY`, `LIMIT`, `OFFSET` and the `DISTINCT` of a `QUALIFY` query apply outside it, and a
   `DISTINCT ON` key naming an output column or a position reads that column inside the window. Without a limit the
   order is only repeated outside if every key is an output column; sqlglot's tests pin the other outputs.
+- [#9605](https://github.com/tobymao/sqlglot/issues/9605): `lineage` follows a column of `UNION BY NAME` by its
+  name, and knows the columns only the right operand has. It still raises, as sqlglot's tests pin, for a column of
+  the left operand which a narrower right one lacks.
 
 A literal index between 0-based and 1-based dialects (`x[1]` of DuckDB, Postgres or Presto to Spark or Databricks,
 and `x[0]` of Spark or Databricks back), where sqlglot shifts only what it sees to be a list:
