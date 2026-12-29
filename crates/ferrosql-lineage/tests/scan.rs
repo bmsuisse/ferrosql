@@ -1633,3 +1633,93 @@ fn a_rename_owns_the_name_it_gives() {
     assert_eq!(graph.coverage().ambiguous_names, 1);
     assert!(graph.sql_file("a.b_name").is_none());
 }
+
+/// The coverage of a folder with `item.sql` and one more file.
+fn covered(dir: &TempDir, dialect: &str, sql: &str) -> bool {
+    dir.write("item.sql", "select id from raw.items");
+    dir.write("other.sql", sql);
+    let (graph, _) = ferrosql_lineage::analyze::analyze_with_dialect(&dir.0, dialect).unwrap();
+    graph.coverage().complete
+}
+
+#[test]
+fn a_body_in_any_kind_of_string_is_not_read() {
+    let dir = TempDir::new("ferrosql-lineage-string-bodies");
+    for (dialect, body) in [
+        ("postgres", "'select max(id) from raw.items'"),
+        ("postgres", "E'select max(id) from raw.items'"),
+        ("postgres", "e'select max(id) from raw.items'"),
+        ("postgres", "U&'select max(id) from raw.items'"),
+        ("postgres", "N'select max(id) from raw.items'"),
+        ("postgres", "$$ select max(id) from raw.items $$"),
+        ("postgres", "$q$ select max(id) from raw.items $q$"),
+        ("postgres", "'select max(id) ' 'from raw.items'"),
+        ("databricks", "r'select max(id) from raw.items'"),
+        ("databricks", "X'73656c656374'"),
+        ("databricks", "\"select max(id) from raw.items\""),
+    ] {
+        let sql = format!("create function f() returns int language sql as {body}");
+        assert!(!covered(&dir, dialect, &sql), "{dialect}: {body}");
+    }
+    // a number is no string
+    let number = "create function f() returns int return 1";
+    assert!(covered(&dir, "databricks", number));
+}
+
+#[test]
+fn what_runs_sql_from_a_string_makes_the_answer_incomplete() {
+    let dir = TempDir::new("ferrosql-lineage-string-queries");
+    let sql = "'select id from raw.items'";
+    for (dialect, expr) in [
+        ("postgres", format!("query_to_xml({sql}, true, true, '')")),
+        (
+            "postgres",
+            format!("query_to_xmlschema({sql}, true, true, '')"),
+        ),
+        (
+            "postgres",
+            format!("query_to_xml_and_xmlschema({sql}, true, true, '')"),
+        ),
+        (
+            "postgres",
+            "cursor_to_xml('c', 1, true, true, '')".to_owned(),
+        ),
+        ("duckdb", format!("(select max(id) from query({sql}))")),
+        (
+            "duckdb",
+            "(select max(id) from query_table('raw.items'))".to_owned(),
+        ),
+        (
+            "databricks",
+            "(select max(id) from identifier('raw.items'))".to_owned(),
+        ),
+    ] {
+        let function = format!("create function f() returns int return {expr}");
+        assert!(!covered(&dir, dialect, &function), "{dialect}: {function}");
+    }
+    for (dialect, query) in [
+        (
+            "databricks",
+            "select id from identifier('raw.items')".to_owned(),
+        ),
+        (
+            "databricks",
+            "select * from table_changes('raw.items', 1)".to_owned(),
+        ),
+        (
+            "duckdb",
+            "select id from query_table('raw.items')".to_owned(),
+        ),
+        ("duckdb", format!("select id from query({sql})")),
+        (
+            "postgres",
+            format!("select query_to_xml({sql}, true, true, '') as x"),
+        ),
+        (
+            "duckdb",
+            format!("create temp view v as from query({sql}); select 1 as a"),
+        ),
+    ] {
+        assert!(!covered(&dir, dialect, &query), "{dialect}: {query}");
+    }
+}

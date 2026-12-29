@@ -242,9 +242,12 @@ table the same file creates, if another file writes to the table, or if a file w
   and it is in `used_by_unknown` of the tables the function reads. Calls match by the last part of the
   name, so `` `project.dataset.f` `` is `f`. A name no file of the folder defines (a built-in, an
   external UDF) reads nothing one can know of, as in any query. A body counts as read only if it is
-  SQL the parser reads. A string body (Python, JavaScript, SQL in quotes or `$$`), a procedural body,
-  `identifier()` or `table_changes()` may read anything: the file is in `used_by_unknown` of every
-  table, with the reason, and `coverage.complete` is `false`. So is a function which calls one.
+  SQL the parser reads. A string body of any kind (Python, JavaScript, SQL in quotes, `E'..'` or
+  `$$`) or a procedural body may read anything, and so may any file which calls `identifier()`,
+  `table_changes()`, DuckDB's `query()` or `query_table()`, or Postgres' `query_to_xml()`,
+  `query_to_xmlschema()`, `query_to_xml_and_xmlschema()` or `cursor_to_xml()`. The file is then in
+  `used_by_unknown` of every table, with the reason, and `coverage.complete` is `false`. So is a
+  function which calls one.
 - **Other statements:** a table named by a statement other than the one which defines the file's
   table (a temporary view, say) has the file in its `used_by_unknown`.
 - **Layer:** the first subdirectory name relative to `<folder>`, or `root` for top-level files.

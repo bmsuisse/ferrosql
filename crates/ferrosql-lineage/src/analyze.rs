@@ -1637,7 +1637,15 @@ fn parse_one(file: &SqlFile, dialect: &Dialect) -> ParsedFile {
             })
             .collect();
         let created = created_names(&ast, &statements);
-        let functions = functions_of(&ast, &statements);
+        let mut functions = functions_of(&ast, &statements);
+        if statements
+            .iter()
+            .flatten()
+            .any(|&s| reads_by_string(&ast, s))
+        {
+            let why = "it reads a table which a string names";
+            functions.unseen = functions.unseen.or(Some(why));
+        }
         let found = match found {
             Ok(found) => found,
             Err(err) => {
@@ -1719,6 +1727,40 @@ fn function_name(name: &str) -> String {
     name.rsplit('.').next().unwrap_or(name).to_lowercase()
 }
 
+/// Every kind of quoted literal; a number is none.
+fn is_string_literal(ast: &Ast, node: NodeId) -> bool {
+    let quoted = [
+        Kind::National,
+        Kind::RawString,
+        Kind::UnicodeString,
+        Kind::ByteString,
+        Kind::HexString,
+        Kind::BitString,
+        Kind::Heredoc,
+    ];
+    ast.is_string(node) || ast.is_any(node, &quoted)
+}
+
+/// Whether a statement calls what reads a table a string names, or runs SQL from a string.
+fn reads_by_string(ast: &Ast, stmt: NodeId) -> bool {
+    const CALLS: [&str; 8] = [
+        "identifier",
+        "table_changes",
+        "query",
+        "query_table",
+        "query_to_xml",
+        "query_to_xmlschema",
+        "query_to_xml_and_xmlschema",
+        "cursor_to_xml",
+    ];
+    ast.walk(stmt, true).any(|n| {
+        ast.is(n, Kind::Anonymous)
+            && CALLS
+                .iter()
+                .any(|f| ast.text(n, "this").eq_ignore_ascii_case(f))
+    })
+}
+
 /// What the functions of a file read. A body counts as read only if it is SQL which was parsed.
 fn functions_of(ast: &Ast, statements: &[Option<NodeId>]) -> Functions {
     let mut found = Functions {
@@ -1758,7 +1800,7 @@ fn functions_of(ast: &Ast, statements: &[Option<NodeId>]) -> Functions {
                 unseen = Some("a procedural function body is not read");
             }
             // code in a language which is not read
-            Some(body) if ast.is_any(body, &[Kind::Heredoc, Kind::Literal, Kind::RawString]) => {
+            Some(body) if is_string_literal(ast, body) => {
                 unseen = Some("a function body which is a string is not read");
             }
             Some(_) => {}
@@ -1780,16 +1822,6 @@ fn functions_of(ast: &Ast, statements: &[Option<NodeId>]) -> Functions {
                     found.reads.push(read);
                 }
             }
-        }
-        // these two read the table a string names
-        let by_string = ast.walk(stmt, true).any(|n| {
-            ast.is(n, Kind::Anonymous)
-                && ["identifier", "table_changes"]
-                    .iter()
-                    .any(|f| ast.text(n, "this").eq_ignore_ascii_case(f))
-        });
-        if by_string {
-            unseen = Some("a function reads a table which a string names");
         }
         found.unseen = found.unseen.or(unseen);
     }
