@@ -100,3 +100,40 @@ def test_databricks_date_fields_to_duckdb(sql, value):
 )
 def test_duckdb_seconds_are_whole(sql, expected):
     assert spark(sql) == expected
+
+
+@pytest.mark.parametrize(
+    "sql,value",
+    [
+        ("SELECT filter(array(0, 2, 3), (x, i) -> x > i)", [2, 3]),
+        ("SELECT transform(array(1, 2, 3), (x, i) -> x + i)", [1, 3, 5]),
+        ("SELECT transform(array(5, 7), (x, I) -> i * 10 + x)", [5, 17]),
+        ("SELECT transform(array(5, 7), (x, i) -> transform(array(1, 2), (y, i) -> i))", [[0, 1], [0, 1]]),
+        ("SELECT transform(array(5, 7), (x, i) -> transform(array(1), y -> i + y))", [[1], [2]]),
+        ("SELECT transform(array(5, 7), (x, i) -> named_struct('i', i).i)", [0, 1]),
+        # a subscript is not shifted either, so the two cancel
+        ("SELECT transform(array(5, 7, 9), (x, i) -> array(5, 7, 9)[i])", [5, 7, 9]),
+        ("SELECT transform(array(5, 7, 9), (x, i) -> element_at(array(5, 7, 9), i + 1))", [5, 7, 9]),
+    ],
+)
+def test_databricks_lambda_index_starts_at_zero(sql, value):
+    out = ferrosql.transpile(sql, read="databricks", write="duckdb")[0]
+    assert duckdb.sql(out).fetchall() == [(value,)]
+
+
+@pytest.mark.parametrize(
+    "sql,expected",
+    [
+        ("SELECT list_filter([0, 2, 3], lambda x, i: x > i)", "SELECT FILTER(ARRAY(0, 2, 3), (x, i) -> x > (i + 1))"),
+        ("SELECT list_transform([1, 2], (x, i) -> x + i)", "SELECT TRANSFORM(ARRAY(1, 2), (x, i) -> x + (i + 1))"),
+    ],
+)
+def test_duckdb_lambda_index_starts_at_one(sql, expected):
+    assert spark(sql) == expected
+
+
+@pytest.mark.parametrize("dialect", ["databricks", "duckdb"])
+def test_lambda_index_of_the_same_dialect_stays(dialect):
+    sql = "SELECT TRANSFORM(a, (x, i) -> x + i)"
+    assert "- 1" not in ferrosql.transpile(sql, read=dialect, write=dialect)[0]
+    assert "+ 1" not in ferrosql.transpile(sql, read=dialect, write=dialect)[0]

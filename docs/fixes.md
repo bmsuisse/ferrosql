@@ -307,3 +307,6 @@ reads differently. No `FIXES` entry.
 - Fields of a date. Spark and Databricks `date_part('dow', d)` count from 1 on Sunday, `dow_iso` is `ISODOW`, and
   `second` has a fraction, which DuckDB reads from `microsecond`. DuckDB's `second` is whole: `CAST(.. AS INT)`.
   <https://docs.databricks.com/aws/en/sql/language-manual/functions/date_part>
+- The index of a lambda, `(x, i) -> ..` in `filter` and `transform`, starts at 0 in Spark and Databricks and at 1 in
+  DuckDB: `i` is read as `(i - 1)` or `(i + 1)`. In a subscript that is not shifted either (`a[i]`), it stays.
+  <https://docs.databricks.com/aws/en/sql/language-manual/functions/transform>

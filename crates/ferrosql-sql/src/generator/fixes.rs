@@ -5,6 +5,7 @@ use crate::ast::{
 use crate::dialects::GeneratorClass;
 
 use super::{Generator, Sql};
+use crate::expressions::Convert;
 use crate::dialects::PropertiesLocation;
 use crate::errors::SqlglotError;
 
@@ -814,6 +815,10 @@ impl Generator {
         if self.ast.is(id, Kind::ToMap) && self.ast[id].meta.get(FROM_DUCKDB).truthy() {
             return self.map_literal(id);
         }
+        let indexed = matches!(self.ast[id].kind, Kind::ArrayFilter | Kind::Transform);
+        if indexed && self.ast[id].meta.get(FROM_DUCKDB).truthy() {
+            self.rebase_lambda_index(id, Kind::Add);
+        }
         if !self.ast[id].meta.get(FROM_SPARK).truthy() {
             return Ok(None);
         }
@@ -871,6 +876,10 @@ impl Generator {
             }
             Kind::Extract | Kind::Anonymous if self.ast[id].meta.get(FROM_SPARK).truthy() => {
                 self.spark_date_part(id)
+            }
+            Kind::ArrayFilter | Kind::Transform if self.ast[id].meta.get(FROM_SPARK).truthy() => {
+                self.rebase_lambda_index(id, Kind::Sub);
+                Ok(None)
             }
             // Spark's `percentile` interpolates, DuckDB's `quantile` picks a value.
             Kind::Quantile if self.ast[id].meta.get(FROM_SPARK).truthy() => {
@@ -1183,6 +1192,79 @@ impl Generator {
                 Ok(Some(format!("CAST({seconds} AS INT)")))
             }
             _ => Ok(None),
+        }
+    }
+
+    /// Spark counts the index of `(x, i) -> ..` from 0, DuckDB from 1.
+    // ponytail: the `i` of `a[i]` is left, as such a subscript is not shifted either and the two
+    // cancel; a map keyed by the index is then one off
+    fn rebase_lambda_index(&mut self, call: NodeId, step: Kind) {
+        let lambda = self.ast.child(call, "expression");
+        let Some(lambda) = lambda.filter(|&lambda| self.ast.is(lambda, Kind::Lambda)) else {
+            return;
+        };
+        let (&[_, Value::Node(index)], Some(body)) = (
+            self.ast.expressions(lambda),
+            self.ast.child(lambda, "this"),
+        ) else {
+            return;
+        };
+        let (ast, offset) = (&self.ast, self.dialect.index_offset);
+        let named = |node| ast.name(node).eq_ignore_ascii_case(ast.name(index));
+        let reads = |node: NodeId| {
+            let Some(parent) = ast[node].parent else {
+                return false;
+            };
+            let value = match ast[node].kind {
+                Kind::Column => !ast.get(node, "table").truthy(),
+                // not a part of a column, a field or a key
+                Kind::Identifier => match ast[parent].kind {
+                    Kind::Column | Kind::TableAlias => false,
+                    Kind::Lambda | Kind::Dot | Kind::Alias => {
+                        ast.child(parent, "this") == Some(node)
+                    }
+                    Kind::PropertyEQ => ast.child(parent, "expression") == Some(node),
+                    _ => true,
+                },
+                _ => false,
+            };
+            if !value || !named(node) {
+                return false;
+            }
+            // nor where a nested lambda has that name, or in a subscript which is to be shifted
+            let mut below = node;
+            while let Some(above) = ast[below].parent.filter(|&above| above != lambda) {
+                let hidden = match ast[above].kind {
+                    Kind::Lambda => ast
+                        .expressions(above)
+                        .iter()
+                        .any(|param| param.as_node().is_some_and(named)),
+                    Kind::Bracket => {
+                        ast.child(above, "this") != Some(below)
+                            && !matches!(ast.index_offset(above), Value::Int(own) if own == offset)
+                    }
+                    _ => false,
+                };
+                if hidden {
+                    return false;
+                }
+                below = above;
+            }
+            true
+        };
+        let reads: Vec<NodeId> = ast.walk(body, false).filter(|&node| reads(node)).collect();
+        for node in reads {
+            let one = self.ast.number("1");
+            let read = self.ast.copy(node);
+            let shifted = self.ast.binop(read, step, &Convert::Node(one), false);
+            let shifted = self.ast.paren(shifted, false);
+            self.ast.replace(node, shifted);
+        }
+        // once only, should the node be written again
+        for source in [FROM_DUCKDB, FROM_SPARK] {
+            if self.ast[call].meta.get(source).truthy() {
+                self.ast[call].meta.insert(source.into(), false);
+            }
         }
     }
 
