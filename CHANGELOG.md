@@ -8,7 +8,8 @@
 - **Fixed:**
   - A comment next to `UNION`, `EXCEPT` or `INTERSECT` is kept (#16).
   - Databricks to PostgreSQL: parentheses around a field or an index of a call, routine clauses such as
-    `READS SQL DATA`, and no gap in the `SELECT` list for `MAP_FROM_ENTRIES` (#17).
+    `READS SQL DATA` are mapped or dropped, `SPLIT` is `REGEXP_SPLIT_TO_ARRAY`, map functions warn, and
+    `MAP_FROM_ENTRIES` leaves no gap in the `SELECT` list (#17).
   - Databricks to DuckDB: time travel is `AT (VERSION => 3)`, and `s.col.*` over a struct is `UNNEST(s.col)` (#18).
   - Databricks to DuckDB: `ROUND(x, 2, 'HALF_TO_EVEN')` is `ROUND_EVEN(x, 2)` in short queries too.
   - Lineage MCP server: `tables`, `search`, `duplicates`, `summary`, `impact`, `lineage` and `sql` answer `next_offset`
