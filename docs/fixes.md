@@ -157,3 +157,10 @@ must not lose one.
   `END` is an error. `ALTER TABLE t DELETE x`, which is not T-SQL, gives an `ALTER` command and a `Delete`.
 - T-SQL: `PRIMARY KEY CLUSTERED` and `NONCLUSTERED` need no column list.
 - PostgreSQL: `'a'`, a newline and `'b'` are one string `'ab'` (sqlglot writes `CONCAT`), also for `E'..'`.
+
+## Comments and SQL the target rejects (issues #11 to #14)
+
+sqlglot does the same as before these fixes in every case (`tests/hardening/test_hardening_transpile.py`).
+
+- A comment on the `(` of a CTE, `IN`, `EXISTS`, `ALL`, `ARRAY` or `WITH` query moves to the query's first word instead
+  of being lost. Still lost before `VALUES` and a `FROM` first query.

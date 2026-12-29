@@ -1431,6 +1431,7 @@ impl Parser {
             false => Vec::new(),
         };
         let expected = self.destructive_keywords(&raw_tokens);
+        keep_query_comments(&mut raw_tokens);
         // Most inputs are a single statement (optionally ending in a bare `;`), so reuse `raw_tokens` in place.
         let trailing_bare_semi = raw_tokens
             .last()
@@ -1523,6 +1524,34 @@ impl Parser {
         self.require_nodes(expected, &statements)?;
         self.ast.set_limit(0);
         Ok((self.ast, statements))
+    }
+}
+
+/// A comment on the `(` of a CTE, `IN`, `EXISTS`, `ALL`, `ARRAY` or `WITH` query is lost or moves
+/// again on the next pass: it goes to the query's first word (docs/fixes.md).
+fn keep_query_comments(tokens: &mut [Token]) {
+    for i in 2..tokens.len() {
+        if tokens[i - 1].token_type != TokenType::L_PAREN || tokens[i - 1].comments.is_empty() {
+            continue;
+        }
+        let before = &tokens[i - 2];
+        let opens = match tokens[i].token_type {
+            TokenType::WITH => true,
+            TokenType::SELECT => {
+                matches!(
+                    before.token_type,
+                    TokenType::ALIAS | TokenType::IN | TokenType::EXISTS | TokenType::ALL
+                ) || ["ARRAY", "MATERIALIZED"]
+                    .iter()
+                    .any(|word| before.text.eq_ignore_ascii_case(word))
+            }
+            _ => false,
+        };
+        if opens {
+            let mut comments = std::mem::take(&mut tokens[i - 1].comments);
+            comments.append(&mut tokens[i].comments);
+            tokens[i].comments = comments;
+        }
     }
 }
 
