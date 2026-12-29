@@ -1,6 +1,7 @@
 use crate::ast::{
     DType, FROM_DUCKDB, FROM_SPARK, GROUP_SYNTAX, GROUPED, GroupSyntax, Kind, NodeId, Value, nodes,
 };
+use crate::dialects::GeneratorClass;
 
 use super::{Generator, Sql};
 use crate::dialects::PropertiesLocation;
@@ -321,6 +322,25 @@ impl Generator {
             Kind::Dayname => self.full_name(id, "EEEE"),
             Kind::Monthname => self.full_name(id, "MMMM"),
             _ => self.duckdb_source_sql(id),
+        }
+    }
+
+    /// `v:a` becomes GET_JSON_OBJECT on Spark, which reads a string, so there a PARSE_JSON in
+    /// the same statement stays a string too.
+    // ponytail: per statement, not per value; follow the columns if a mix has to keep a VARIANT
+    pub(super) fn string_json_for_colon_access(&mut self, root: NodeId) {
+        let colon = |id| self.ast.is(id, Kind::JSONExtract) && self.flag(id, "variant_extract");
+        if !self.class.lineage().contains(&GeneratorClass::Spark)
+            || !self
+                .ast
+                .find_all(root, &[Kind::JSONExtract], true)
+                .any(colon)
+        {
+            return;
+        }
+        let calls: Vec<NodeId> = self.ast.find_all(root, &[Kind::ParseJSON], true).collect();
+        for call in calls {
+            self.ast[call].meta.insert(FROM_SPARK.into(), false);
         }
     }
 

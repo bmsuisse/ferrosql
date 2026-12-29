@@ -1,7 +1,8 @@
 use super::GeneratorPort;
 use super::func_of;
 use super::value;
-use crate::ast::{Ast, DType, Kind, NodeId, Value};
+use crate::ast::{Ast, DType, FROM_SPARK, Kind, NodeId, Value};
+use crate::dialects::GeneratorClass;
 use crate::dialects::helpers::{self, TEMPORAL_TYPES};
 use crate::errors::SqlglotError;
 use crate::expressions::{Convert, PyScalar};
@@ -387,13 +388,22 @@ fn to_date_sql(g: &mut Generator, id: NodeId) -> Sql {
     func_of(g, id, "TO_DATE", &["this"])
 }
 
+/// Spark takes the count of `MAX_BY(x, y, k)`, Hive does not (docs/fixes.md).
+fn arg_max_or_min(g: &mut Generator, id: NodeId, name: &str) -> Sql {
+    let spark = g.ast[id].meta.get(FROM_SPARK).truthy();
+    match spark && g.class.lineage().contains(&GeneratorClass::Spark) {
+        true => func_of(g, id, name, &["this", "expression", "count"]),
+        false => helpers::arg_max_or_min_no_count(g, id, name),
+    }
+}
+
 // py: generators/hive.py::HiveGenerator.TRANSFORMS
 fn transform(kind: Kind) -> Option<SqlFn> {
     Some(match kind {
         Kind::Property => helpers::property_sql,
         Kind::ApproxDistinct => helpers::approx_count_distinct_sql,
-        Kind::ArgMax => |g, id| helpers::arg_max_or_min_no_count(g, id, "MAX_BY"),
-        Kind::ArgMin => |g, id| helpers::arg_max_or_min_no_count(g, id, "MIN_BY"),
+        Kind::ArgMax => |g, id| arg_max_or_min(g, id, "MAX_BY"),
+        Kind::ArgMin => |g, id| arg_max_or_min(g, id, "MIN_BY"),
         Kind::Array => {
             |g, id| transforms::preprocess(g, id, &[transforms::inherit_struct_field_names], None)
         }

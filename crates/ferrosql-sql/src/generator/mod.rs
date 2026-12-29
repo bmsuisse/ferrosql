@@ -420,6 +420,7 @@ impl Generator {
     }
 
     fn finish_preprocess(&mut self, expression: NodeId) -> Result<NodeId, SqlglotError> {
+        self.string_json_for_colon_access(expression);
         match self.flags.ensure_bools {
             true => crate::transforms::ensure_bools(&mut self.ast, expression),
             false => Ok(expression),

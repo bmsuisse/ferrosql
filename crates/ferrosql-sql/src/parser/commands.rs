@@ -401,7 +401,10 @@ impl Parser {
         let mut style = self
             .match_texts(flags.describe_styles)
             .then(|| self.prev_upper());
+        let mut kind_is_name = false;
         if (kind.is_some() || style.is_some()) && self.match_(TokenType::DOT) {
+            // without a style the retreat goes back over the kind: it starts the name
+            kind_is_name = style.is_none();
             style = None;
             self.retreat(self.index - 2);
         }
@@ -430,7 +433,7 @@ impl Parser {
             [property] => (*property).into(),
             _ => format.into(),
         };
-        node!(
+        let describe = node!(
             self,
             Kind::Describe,
             this,
@@ -440,7 +443,11 @@ impl Parser {
             partition,
             format,
             as_json
-        )
+        )?;
+        if kind_is_name {
+            self.ast[describe].meta.insert("kind_is_name".into(), true);
+        }
+        Ok(describe)
     }
 
     // py: parser.py::Parser._parse_file_location

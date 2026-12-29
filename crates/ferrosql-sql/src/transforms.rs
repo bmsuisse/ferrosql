@@ -1188,6 +1188,14 @@ pub fn eliminate_full_outer_join(ast: &mut Ast, expression: NodeId) -> Res {
 /// Moves all CTEs to the top level.
 // py: transforms.py::move_ctes_to_top_level
 pub fn move_ctes_to_top_level(ast: &mut Ast, expression: NodeId) -> Res {
+    // Hoisting two CTEs of one name would rebind references to it, so they all stay nested
+    let mut names = HashSet::new();
+    if ast
+        .find_all(expression, &[Kind::CTE], true)
+        .any(|cte| !names.insert(ast.alias_or_name(cte).to_lowercase()))
+    {
+        return Ok(expression);
+    }
     let mut top = ast.child(expression, "with_");
     // As `find_all`, resumed after each move
     let mut walk = Walk::new(expression, true);
@@ -1332,12 +1340,15 @@ pub fn ctas_with_tmp_tables_to_create_tmp_view(
     if !ast.expression(expression).truthy() {
         return tmp_storage_provider(ast, expression);
     }
-    let [this, query] = ["this", "expression"].map(|key| ast.get(expression, key).clone());
+    // not `exists`: Spark rejects IF NOT EXISTS on a temporary view
+    let [this, query, replace] =
+        ["this", "expression", "replace"].map(|key| ast.get(expression, key).clone());
     Ok(make!(
         ast,
         Kind::Create,
         kind = "TEMPORARY VIEW",
         this,
+        replace,
         expression = query
     ))
 }

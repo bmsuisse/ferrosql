@@ -711,6 +711,10 @@ fn alterset(g: &mut Generator, id: NodeId) -> Sql {
     let copy_options = list("copy_options", " ")?;
     let tag = list("tag", ", ")?;
     let mut sql = "SET".to_owned();
+    // a CREATE VIEW position, so the property list leaves it out
+    if g.ast.find(id, &[Kind::SecureProperty], true).is_some() {
+        sql += " SECURE";
+    }
     if !exprs.is_empty() {
         sql += &format!(" {exprs}");
     }
