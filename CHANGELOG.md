@@ -16,6 +16,12 @@
   - BigQuery and MySQL: `|> SELECT DISTINCT`, `JSON_OBJECT(key, value)`, `VALUES ROW(1, 2), ROW(3, 4)`.
   - DuckDB: `date_trunc` with a column as the part, `MERGE .. UPDATE BY NAME`, `USING KEY`, `SET a = DEFAULT`,
     `PIVOT .. USING sum(x) * 100`, `RENAME a TO b`.
+- **Databricks to DuckDB and PostgreSQL:**
+  - `#11`: comments after the opening parenthesis of a CTE or `IN` subquery are kept.
+  - `#12`: `CROSS JOIN .. ON` becomes an inner join.
+  - `#13`: parameter defaults and generators with several aliases are valid DuckDB.
+  - `#14`: `GROUP BY ALL`, function bodies and reserved words are valid PostgreSQL, a column named `user` or
+    `localtime` does not turn into the login name or the time, and what cannot be translated is reported.
 - **Lineage app and MCP:**
   - `#9`: `a/b/name.sql` is linked to references to `a.b_name` where nothing else can be meant.
   - `#10`: a file which only creates functions is no error; what its bodies read is followed through the calls.
@@ -23,8 +29,7 @@
   - An answer is `complete` only if no file can hide a consumer. String and procedural function bodies, and calls
     such as `identifier('..')`, are listed in `used_by_unknown` with the reason.
 - **Docs:** install from PyPI and crates.io, and no old version numbers in the lineage pages.
-- **Performance:** parse 7.5 %, tokenize 9.4 % and transpile 6 % less time than 0.6.0. The library file is 190 KB
-  smaller.
+- **Performance:** tokenize, parse and transpile take 2 to 3 % less time than in 0.6.0.
 
 ## 0.6.0
 

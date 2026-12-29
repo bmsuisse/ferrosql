@@ -557,14 +557,7 @@ impl Transpiler {
     }
 
     pub fn transpile_uncached(&self, sql: &str) -> Outcome<Vec<String>> {
-        if let Some(found) =
-            crate::compact::transpile(sql, &self.read, &self.write, &self.parser, &self.generator)
-        {
-            return Outcome {
-                result: Ok(vec![found]),
-                logs: Vec::new(),
-            };
-        }
+        // `Dialect::transpile` takes the compact way itself
         Outcome::of(|| {
             self.read
                 .transpile(sql, &self.write, self.parser, &self.generator)
