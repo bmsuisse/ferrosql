@@ -419,3 +419,62 @@ def test_an_unsupported_expression_leaves_no_gap(sql, read, write, kept):
     assert kept in out and "SELECT AS" not in " ".join(out.split()), out
     with pytest.raises(UnsupportedError):
         ferrosql.transpile(sql, read=read, write=write, unsupported_level=ferrosql.ErrorLevel.RAISE)
+
+
+@pytest.mark.parametrize(
+    "databricks, duck",
+    [
+        ("t VERSION AS OF 3", "t AT (VERSION => 3)"),
+        ("t TIMESTAMP AS OF '2026-01-01'", "t AT (TIMESTAMP => '2026-01-01')"),
+        ("t FOR VERSION AS OF 3", "t AT (VERSION => 3)"),
+        ("t FOR SYSTEM_VERSION AS OF 3", "t AT (VERSION => 3)"),
+        ("t FOR TIMESTAMP AS OF '2026-01-01'", "t AT (TIMESTAMP => '2026-01-01')"),
+        ("t FOR SYSTEM_TIME AS OF '2026-01-01'", "t AT (TIMESTAMP => '2026-01-01')"),
+        ("t@v3", "t AT (VERSION => 3)"),
+        ("db.t@v3 AS x", "db.t AS x AT (VERSION => 3)"),
+        ("t@20190102030405006", "t AT (TIMESTAMP => '2019-01-02 03:04:05.006')"),
+        ("t VERSION AS OF 3 x", "t AS x AT (VERSION => 3)"),
+        ("t@v3 x JOIN u VERSION AS OF 4 AS y USING (a)", "t AS x AT (VERSION => 3) JOIN u AS y AT (VERSION => 4) USING (a)"),
+    ],
+)
+def test_time_travel_between_databricks_and_duckdb(databricks, duck):
+    sql = f"SELECT * FROM {databricks}"
+    assert _to(sql, "duckdb") == f"SELECT * FROM {duck}"
+    # the way back says the same
+    back = ferrosql.transpile(f"SELECT * FROM {duck}", read="duckdb", write="databricks")[0]
+    assert back == _to(sql, "databricks")
+    assert _to(back, "duckdb") == f"SELECT * FROM {duck}"
+    assert " AT (" not in back
+
+
+def test_an_at_sign_elsewhere_is_no_version():
+    for sql in ["SELECT * FROM t @ v3", "SELECT * FROM t@w"]:
+        assert "VERSION" not in ferrosql.transpile(sql, read="databricks", write="databricks")[0]
+
+
+TABLE = "CREATE TABLE t AS SELECT {'x': 1, 'y': {'z': 2}} AS col"
+
+
+@pytest.mark.parametrize(
+    "sql, rows",
+    [
+        ("SELECT s.col.* FROM t AS s", [(1, {"z": 2})]),
+        ("SELECT t.col.* FROM t", [(1, {"z": 2})]),
+        ("SELECT s.col.y.* FROM t AS s", [(2,)]),
+        ("SELECT col.* FROM t", [(1, {"z": 2})]),
+        ("SELECT s.* FROM t AS s", [({"x": 1, "y": {"z": 2}},)]),
+        ("SELECT (SELECT COUNT(*) FROM (SELECT s.col.*)) FROM t AS s", [(1,)]),
+    ],
+)
+def test_a_star_over_a_struct_runs_in_duckdb(sql, rows):
+    assert _rows(TABLE, _to(sql, "duckdb")) == rows
+
+
+@pytest.mark.parametrize("sql", ["SELECT col.y.* FROM t", "SELECT a.b.* FROM t AS s"])
+def test_a_star_over_a_struct_of_an_unknown_relation_is_unsupported(sql):
+    with pytest.raises(UnsupportedError):
+        _to(sql, "duckdb")
+
+
+def test_a_star_of_a_qualified_table_is_not_a_struct():
+    assert _to("SELECT db.t.* FROM db.t", "duckdb") == "SELECT db.t.* FROM db.t"

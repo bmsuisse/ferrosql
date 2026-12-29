@@ -126,6 +126,12 @@ impl Generator {
         {
             return Some(self.zero_based_position_sql(id));
         }
+        if self.ast.is(id, Kind::Table)
+            && matches!(self.dialect.data.name, "spark" | "databricks")
+            && let Err(error) = self.time_travel(id)
+        {
+            return Some(Err(error));
+        }
         if matches!(self.dialect.data.name, "duckdb" | "postgres") {
             match self.strict_sql(id) {
                 Ok(None) => (),
@@ -204,7 +210,11 @@ impl Generator {
             {
                 self.unsupported("STRUCT and MAP types are not supported")?;
             }
-            Kind::Table => return self.generator_source_sql(id),
+            Kind::Table => {
+                self.time_travel(id)?;
+                return self.generator_source_sql(id);
+            }
+            Kind::Select if !postgres => self.star_over_struct(id)?,
             Kind::Create => self.fix_function(id)?,
             Kind::DefaultColumnConstraint
                 if self
@@ -535,6 +545,139 @@ impl Generator {
             return Ok(None);
         }
         Ok(Some(format!("SECURITY {}", self.sql_key(id, "this")?)))
+    }
+
+    /// `VERSION AS OF` of Spark and `AT (VERSION => ..)` of DuckDB, each in the other's words.
+    fn time_travel(&mut self, table: NodeId) -> Result<(), SqlglotError> {
+        let (from, to) = match self.dialect.data.name {
+            "spark" | "databricks" => ("when", "version"),
+            _ => ("version", "when"),
+        };
+        let Some(clause) = self.ast.child(table, from) else {
+            return Ok(());
+        };
+        // a version is `this` `AS OF`, DuckDB's clause is `AT (kind => ..)`
+        let (point, kind, is) = match from {
+            "when" => ("kind", "this", "AT"),
+            _ => ("this", "kind", "AS OF"),
+        };
+        let point = self.ast.text(clause, point).to_ascii_uppercase();
+        if self.dialect.data.name == "postgres"
+            || !self.ast.text(clause, kind).eq_ignore_ascii_case(is)
+            || !matches!(point.as_str(), "TIMESTAMP" | "VERSION")
+        {
+            return self.unsupported("This time travel clause is not supported");
+        }
+        let Some(expression) = self.ast.child(clause, "expression") else {
+            return Ok(());
+        };
+        let travel = match to {
+            "when" => make!(
+                self.ast,
+                Kind::HistoricalData,
+                this = "AT",
+                kind = point.as_str(),
+                expression
+            ),
+            _ => make!(
+                self.ast,
+                Kind::Version,
+                this = point.as_str(),
+                expression,
+                kind = "AS OF"
+            ),
+        };
+        self.ast.pop(clause);
+        self.ast.set(table, to, travel);
+        Ok(())
+    }
+
+    /// DuckDB takes one name before `.*`: a field's star after a relation is `UNNEST`.
+    fn star_over_struct(&mut self, select: NodeId) -> Result<(), SqlglotError> {
+        for projection in self.nodes(select, "expressions") {
+            if !self.ast.is(projection, Kind::Column)
+                || !self
+                    .ast
+                    .child(projection, "this")
+                    .is_some_and(|this| self.ast.is(this, Kind::Star))
+                || self.ast.child(projection, "db").is_none()
+            {
+                continue;
+            }
+            let path: Vec<NodeId> = ["catalog", "db", "table"]
+                .iter()
+                .filter_map(|key| self.ast.child(projection, key))
+                .collect();
+            // `db.table.*` is a relation's star
+            if self.names_relation(select, &path) {
+                continue;
+            }
+            let plain = self.ast.child(projection, "this").is_some_and(|star| {
+                ["except", "replace", "rename"]
+                    .iter()
+                    .all(|key| !self.flag(star, key))
+            });
+            if !plain || !(1..path.len()).any(|end| self.names_relation(select, &path[..end])) {
+                self.unsupported("A star over a struct of an unknown relation is not supported")?;
+                continue;
+            }
+            let mut names = path.iter().rev().copied();
+            let (this, table, db) = (names.next(), names.next(), names.next());
+            let column = make!(self.ast, Kind::Column, this = this, table = table, db = db);
+            let unnest = make!(
+                self.ast,
+                Kind::Anonymous,
+                this = "UNNEST",
+                expressions = vec![Value::from(column)]
+            );
+            let comments = self.ast.pop_comments(projection);
+            self.ast.add_comments(unnest, &comments, false);
+            self.ast.replace(projection, unnest);
+        }
+        Ok(())
+    }
+
+    /// Whether `path` names a source of this query or of one around it.
+    fn names_relation(&self, select: NodeId, path: &[NodeId]) -> bool {
+        let same = |a: NodeId, b: NodeId| self.ast.name(a).eq_ignore_ascii_case(self.ast.name(b));
+        let named = |source: NodeId| {
+            let alias = self
+                .ast
+                .child(source, "alias")
+                .and_then(|alias| self.ast.child(alias, "this"));
+            if let Some(alias) = alias {
+                return path.len() == 1 && same(path[0], alias);
+            }
+            let parts: Vec<NodeId> = ["catalog", "db", "this"]
+                .iter()
+                .filter_map(|key| self.ast.child(source, key))
+                .collect();
+            self.ast.is(source, Kind::Table)
+                && parts.len() >= path.len()
+                && parts[parts.len() - path.len()..]
+                    .iter()
+                    .zip(path)
+                    .all(|(&part, &name)| same(part, name))
+        };
+        let mut query = Some(select);
+        while let Some(node) = query {
+            if self.ast.is(node, Kind::Select) {
+                let from = self.ast.child(node, "from_");
+                let from = from.and_then(|from| self.ast.child(from, "this"));
+                let joins = self.ast.get(node, "joins").items();
+                let joins = joins
+                    .iter()
+                    .filter_map(Value::as_node)
+                    .filter_map(|join| self.ast.child(join, "this"));
+                let laterals = self.ast.get(node, "laterals").items();
+                let laterals = laterals.iter().filter_map(Value::as_node);
+                if from.into_iter().chain(joins).chain(laterals).any(named) {
+                    return true;
+                }
+            }
+            query = self.ast[node].parent;
+        }
+        false
     }
 
     /// What PostgreSQL has no clause for (`docs/fixes.md`).

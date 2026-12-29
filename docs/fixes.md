@@ -215,6 +215,14 @@ sqlglot does the same as before these fixes in every case (`tests/hardening/test
   reads a table is `STABLE`, not `IMMUTABLE`. `LANGUAGE PYTHON|SCALA|JAVA|R` is unsupported.
   <https://www.postgresql.org/docs/current/sql-createfunction.html>,
   <https://www.postgresql.org/docs/current/xfunc-volatility.html>
+- Time travel: Spark's `[FOR] VERSION|TIMESTAMP AS OF`, `FOR SYSTEM_VERSION|SYSTEM_TIME AS OF`, `t@v3` and
+  `t@yyyyMMddHHmmssSSS` are DuckDB's `AT (VERSION|TIMESTAMP => ..)`, after the alias, and back
+  (<https://docs.databricks.com/aws/en/delta/history>,
+  <https://duckdb.org/docs/current/core_extensions/iceberg/iceberg_rest_catalogs#time-travel>). Other clauses, and any
+  in PostgreSQL, are unsupported. The numbers of versions belong to the catalog, so a Delta version is not one of
+  DuckLake.
+- DuckDB: a star of a struct's field after a relation, `s.col.*`, is `UNNEST(s.col)`, unsupported where the name before
+  the field is no source of the query (<https://duckdb.org/docs/current/sql/query_syntax/unnest>).
 - A function the target cannot write stays a call, after the warning, instead of leaving a gap in the list around it.
   So do `a!b`, and a byte string, written `BYTE_STRING('..')` so that it fails.
 - DuckDB: a SQL function parameter default is `:=`, and a `RETURN` query is parenthesized
