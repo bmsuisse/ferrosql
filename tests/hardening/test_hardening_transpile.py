@@ -267,8 +267,15 @@ def test_what_cannot_be_written_is_reported(sql: str, read: str, write: str) -> 
         (
             "databricks",
             "SELECT user FROM t UNION ALL SELECT user FROM u ORDER BY user",
-            'SELECT "user" FROM t UNION ALL SELECT "user" FROM u ORDER BY "user"',
+            'SELECT "user" FROM t UNION ALL SELECT "user" FROM u ORDER BY "user" NULLS FIRST',
         ),
+        ("databricks", "SELECT * FROM t CROSS JOIN f(user)", 'SELECT * FROM t CROSS JOIN F("user")'),
+        (
+            "databricks",
+            "SELECT * FROM t CROSS JOIN (SELECT user) AS d",
+            "SELECT * FROM t CROSS JOIN (SELECT user) AS d",
+        ),
+        ("databricks", "SELECT 1 AS user ORDER BY user", 'SELECT 1 AS "user" ORDER BY "user" NULLS FIRST'),
         (
             "databricks",
             "ALTER TABLE t ADD CONSTRAINT c CHECK (user <> 'x')",
@@ -290,3 +297,8 @@ def test_value_words_by_source(read: str, sql: str, written: str | None) -> None
         assert "default user" in out.lower() or "default current_role" in out.lower()
     else:
         assert out == written
+
+
+def test_a_part_of_a_query_reads_user_as_a_column() -> None:
+    query = ferrosql.select("a").from_("t").where("user = 'x'", dialect="databricks")
+    assert query.sql("postgres") == "SELECT a FROM t WHERE \"user\" = 'x'"

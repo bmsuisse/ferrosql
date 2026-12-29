@@ -196,11 +196,8 @@ impl Parser {
                 Kind::Update | Kind::Delete | Kind::Merge if arg != "with_" => return true,
                 // not the `VALUES` or query which fills the table
                 Kind::Insert if matches!(arg, "conflict" | "where" | "returning") => return true,
-                Kind::Join
-                    if matches!(arg, "on" | "using") || self.ast.is(child, Kind::Lateral) =>
-                {
-                    return true;
-                }
+                // a joined function reads the tables before it, a subquery without LATERAL does not
+                Kind::Join if !self.ast.is(child, Kind::Subquery) => return true,
                 // Spark reads the value before a parameter
                 Kind::Create if arg == "expression" && self.dialect.data.name == "duckdb" => {
                     let function = self.ast.child(parent, "this");
@@ -219,7 +216,7 @@ impl Parser {
                 _ => {
                     // a source sees neither its siblings nor, as a CTE, the query's
                     if !matches!(arg, "from_" | "joins" | "with_")
-                        && self.ast.get(parent, "from_").truthy()
+                        && (arg == "order" || self.ast.get(parent, "from_").truthy())
                     {
                         return true;
                     }
@@ -227,7 +224,8 @@ impl Parser {
             }
             child = parent;
         }
-        false
+        // a part of a query, as `where("user = 'x'")` reads: its source is not known
+        !self.ast.is_any(child, &[Kind::Query, Kind::DDL])
     }
 
     /// Presto and Trino type `DECIMAL '1.23'` by its digits, while a cast to `DECIMAL` has scale 0.
