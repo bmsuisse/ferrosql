@@ -1,10 +1,12 @@
 //! Column lineage graphs over `ferrosql_core::lineage`, with lazy Python AST wrapping.
 
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use ferrosql_core::ast::{Ast, Handle, NodeId};
 use ferrosql_core::errors::SqlglotError;
-use ferrosql_core::lineage::{Graph, Options, Query, graph_html, html_node, lineage_in};
+use ferrosql_core::lineage::{
+    Graph, Options, Query, graph_html, html_node, lineage_deferred, lineage_in, trim_source,
+};
 use ferrosql_core::parser::ParserOptions;
 use pyo3::exceptions::PyTypeError;
 use pyo3::intern;
@@ -16,20 +18,57 @@ use super::{Node, handle, wrap};
 use crate::api::{emit_logs, resolve};
 use crate::errors::to_py;
 
+/// The trees of one graph. `trim_selects` copies the query at every step, so a graph over a tree
+/// of its own makes the copies only when `expression` or `source` is first read. These are the only
+/// ways to the tree, and all the copies are made then, so nothing can tell that they were late.
+struct Trees {
+    /// `[expression, source]` of each node.
+    nodes: Vec<[Handle; 2]>,
+    /// The nodes whose `source` is still the whole query.
+    pending: Vec<usize>,
+}
+
+impl Trees {
+    fn trim(&mut self) -> Result<(), SqlglotError> {
+        let Some(&first) = self.pending.first() else {
+            return Ok(());
+        };
+        let pending = self.pending.iter().flat_map(|&i| self.nodes[i].clone());
+        let pairs: Vec<Handle> = pending.collect();
+        let sources = self.nodes[first][0].with(&pairs, |tree, _, ids| {
+            let pairs = ids.as_chunks::<2>().0.iter();
+            pairs
+                .map(|pair| {
+                    trim_source(tree.ast, pair[1], pair[0]).map(|source| tree.handle(source))
+                })
+                .collect::<Result<Vec<_>, _>>()
+        })?;
+        for (node, source) in self.pending.drain(..).zip(sources) {
+            self.nodes[node][1] = source;
+        }
+        Ok(())
+    }
+}
+
 enum LazyAst {
     Ready(Py<PyAny>),
-    Lazy(Handle, OnceLock<Py<Node>>),
+    /// A node of the graph, and 0 for its `expression` or 1 for its `source`.
+    Lazy(Arc<Mutex<Trees>>, usize, usize, OnceLock<Py<Node>>),
 }
 
 impl LazyAst {
     fn get(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         match self {
             Self::Ready(obj) => Ok(obj.clone_ref(py)),
-            Self::Lazy(handle, cell) => {
+            Self::Lazy(trees, node, side, cell) => {
                 if let Some(obj) = cell.get() {
                     return Ok(obj.clone_ref(py).into_any());
                 }
-                let built = wrap(py, handle)?.unbind();
+                let found = {
+                    let mut trees = trees.lock().unwrap_or_else(PoisonError::into_inner);
+                    trees.trim().map(|()| trees.nodes[*node][*side].clone())
+                };
+                let built = wrap(py, &found.map_err(|error| to_py(py, &error))?)?.unbind();
                 let _ = cell.set(built.clone_ref(py));
                 Ok(cell.get().unwrap_or(&built).clone_ref(py).into_any())
             }
@@ -58,15 +97,15 @@ impl LineageNode {
     fn new_lazy(
         py: Python<'_>,
         name: String,
-        expression: Handle,
-        source: Handle,
+        trees: &Arc<Mutex<Trees>>,
+        node: usize,
         source_name: String,
         reference_node_name: String,
     ) -> PyResult<Self> {
         Ok(Self {
             name,
-            expression: LazyAst::Lazy(expression, OnceLock::new()),
-            source: LazyAst::Lazy(source, OnceLock::new()),
+            expression: LazyAst::Lazy(trees.clone(), node, 0, OnceLock::new()),
+            source: LazyAst::Lazy(trees.clone(), node, 1, OnceLock::new()),
             downstream: PyList::empty(py).unbind(),
             source_name,
             reference_node_name,
@@ -313,40 +352,48 @@ fn _lineage<'py>(
     options.sources = &trees;
 
     // With `copy` or SQL text the query gets a tree of its own
-    let target = match query.cast::<Node>() {
-        Ok(node) if !copy => handle(node)?,
+    let (target, own) = match query.cast::<Node>() {
+        Ok(node) if !copy => (handle(node)?, false),
         _ => {
             let (ast, root) = tree(query, dialect)?;
-            Handle::new(ast, root)
+            (Handle::new(ast, root), true)
         }
     };
     let dialect = resolve(dialect)?;
     let schema = schema.borrow();
     let mut schema = schema.lock(py);
     let found = target.with(&[], |tree, id, _| {
-        let graph: Graph = lineage_in(column, tree.ast, id, &mut schema, &dialect, options)?;
-        let handles: Vec<_> = graph
+        // A tree the caller holds shows every change at once
+        let (graph, pending): (Graph, _) = match own {
+            true => lineage_deferred(column, tree.ast, id, &mut schema, &dialect, options)?,
+            false => {
+                let graph = lineage_in(column, tree.ast, id, &mut schema, &dialect, options)?;
+                (graph, Vec::new())
+            }
+        };
+        let nodes = graph
             .nodes
             .iter()
-            .map(|node| (tree.handle(node.expression), tree.handle(node.source)))
+            .map(|node| [tree.handle(node.expression), tree.handle(node.source)])
             .collect();
-        Ok::<_, SqlglotError>((graph, handles))
+        Ok::<_, SqlglotError>((graph, Trees { nodes, pending }))
     });
     drop(schema);
     emit_logs(py)?;
-    let (graph, handles) = found.map_err(|error| to_py(py, &error))?;
+    let (graph, trees) = found.map_err(|error| to_py(py, &error))?;
+    let trees = Arc::new(Mutex::new(trees));
 
     let mut nodes: Vec<Py<LineageNode>> = Vec::with_capacity(graph.nodes.len());
     let mut downstream_idx: Vec<Vec<usize>> = Vec::with_capacity(graph.nodes.len());
-    for (node, (expression, source)) in graph.nodes.into_iter().zip(handles) {
+    for (i, node) in graph.nodes.into_iter().enumerate() {
         downstream_idx.push(node.downstream);
         nodes.push(Py::new(
             py,
             LineageNode::new_lazy(
                 py,
                 node.name,
-                expression,
-                source,
+                &trees,
+                i,
                 node.source_name,
                 node.reference_node_name,
             )?,
