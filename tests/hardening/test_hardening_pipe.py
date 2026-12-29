@@ -206,6 +206,10 @@ def test_a_pivot_after_a_join_takes_the_joined_rows(con, sql: str, plain: str) -
             "SELECT t.a, c, w FROM t JOIN u ON a = k ORDER BY t.a, b, c, w LIMIT 3",
         ),
         ("FROM t |> EXTEND b + 1 AS n |> SELECT n, t.a", "SELECT b + 1, a FROM t"),
+        (
+            "FROM t |> WHERE c > 0 |> ORDER BY a |> JOIN t AS n USING (b) |> SELECT b",
+            "SELECT b FROM (SELECT * FROM t WHERE c > 0) JOIN t AS n USING (b)",
+        ),
     ],
 )
 def test_a_table_name_reaches_past_a_cte(con, sql: str, plain: str) -> None:

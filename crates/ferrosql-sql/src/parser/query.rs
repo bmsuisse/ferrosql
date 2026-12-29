@@ -3163,7 +3163,10 @@ impl Parser {
             return Ok(None);
         };
         if self.ast.is(query, Kind::Select) {
-            self.drop_unlimited_order(query);
+            // a `WHERE` left beside the join could name a column of both sides
+            if !self.ast.get(query, "where").truthy() {
+                self.drop_unlimited_order(query);
+            }
             let mut held = vec![
                 "group", "having", "qualify", "distinct", "order", "limit", "offset", "sample",
             ];
