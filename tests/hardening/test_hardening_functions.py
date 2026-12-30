@@ -649,6 +649,20 @@ def test_trunc_of_an_unknown_fraction_survives_the_round_trip(sql):
 
 
 @pytest.mark.parametrize(
+    "sql,value",
+    [
+        ("CAST(rint(2.5) AS STRING)", "2.0"),
+        ("CAST(rint(7) AS STRING)", "7.0"),
+        ("CAST(rint(CAST(2.5 AS DECIMAL(3, 1))) AS STRING)", "2.0"),
+    ],
+)
+def test_rint_is_a_double(sql, value):
+    there = duck(f"SELECT {sql}")
+    assert duckdb.sql(there).fetchall() == [(value,)]
+    assert duck(spark(there)) == there
+
+
+@pytest.mark.parametrize(
     "sql",
     ["CAST(IF(TRUE, 0.5, -1.7 // 2) AS INT)", "CAST(7.5 // 1 AS INT)", "CAST(a // 2.5 AS INT)"],
 )

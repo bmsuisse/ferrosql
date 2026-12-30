@@ -1446,11 +1446,7 @@ impl Generator {
                 self.day_names(id)?;
                 Ok(None)
             }
-            Kind::Rint if self.ast[id].meta.get(FROM_SPARK).truthy() => {
-                let value = self.ast.get(id, "this").clone();
-                let zero = self.ast.number("0");
-                self.func("ROUND_EVEN", &[value, zero.into()]).map(Some)
-            }
+            Kind::Rint if self.ast[id].meta.get(FROM_SPARK).truthy() => self.rint_sql(id),
             Kind::Extract | Kind::Anonymous if self.ast[id].meta.get(FROM_SPARK).truthy() => {
                 self.spark_date_part(id)
             }
@@ -2354,6 +2350,25 @@ impl Generator {
         }
     }
 
+    /// `rint` gives a DOUBLE, `ROUND_EVEN` the type of its argument.
+    fn rint_sql(&mut self, id: NodeId) -> Result<Option<String>, super::SqlglotError> {
+        let Some(value) = self.ast.child(id, "this") else {
+            return Ok(None);
+        };
+        let mut sql = self.sql(value)?;
+        if self.cast_to_double(value).is_none() {
+            sql = format!("CAST({sql} AS DOUBLE)");
+        }
+        Ok(Some(format!("ROUND_EVEN({sql}, 0)")))
+    }
+
+    /// The argument of `CAST(x AS DOUBLE)`.
+    fn cast_to_double(&self, id: NodeId) -> Option<NodeId> {
+        let to = self.ast.child(id, "to")?;
+        (self.ast.is(id, Kind::Cast) && self.ast.is_type(to, &[DType::DOUBLE]))
+            .then(|| self.ast.child(id, "this"))?
+    }
+
     /// DuckDB's `strptime` with a format which reads no fraction of a second.
     fn parses_whole_seconds(&self, value: Option<NodeId>) -> bool {
         value.is_some_and(|value| {
@@ -2458,15 +2473,16 @@ impl Generator {
             args[1] = "'utf-8'".into();
             return self.func(&name, &args).map(Some);
         }
+        // of a DOUBLE only, as `rint` is one and `ROUND_EVEN` keeps the type
         if name == "ROUND_EVEN"
             && self.ast[id].meta.get(FROM_DUCKDB).truthy()
             && let [value, places] = args.as_slice()
             && places
                 .as_node()
                 .is_some_and(|node| self.ast.name(node) == "0")
+            && let Some(value) = value.as_node().and_then(|value| self.cast_to_double(value))
         {
-            let value = value.clone();
-            return self.func("RINT", &[value]).map(Some);
+            return self.func("RINT", &[value.into()]).map(Some);
         }
         if is_date_part(&name) {
             return self.weekday_part(id);
