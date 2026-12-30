@@ -442,7 +442,7 @@ fn named_outputs(ast: &mut Ast, items: &[NodeId], taken: String) -> Res<Vec<Node
             // The names a query around another selects are bare identifiers
             let identifier = match ast.is(item, Kind::Column) {
                 true => ast.child(item, "this"),
-                false => Some(item).filter(|_| ast.is(item, Kind::Identifier)),
+                false => ast.is(item, Kind::Identifier).then_some(item),
             };
             let quoted = identifier.and_then(|this| match ast.get(this, "quoted") {
                 Value::Bool(quoted) => Some(*quoted),
