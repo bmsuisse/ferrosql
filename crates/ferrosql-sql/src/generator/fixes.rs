@@ -133,6 +133,17 @@ impl Generator {
             return Some(self.zero_based_position_sql(id));
         }
         match (self.dialect.data.name, self.ast[id].kind) {
+            // a time window of Spark's, which buckets rows
+            (_, Kind::Anonymous)
+                if !self.class.lineage().contains(&GeneratorClass::Spark2)
+                    && ["WINDOW", "SESSION_WINDOW"]
+                        .iter()
+                        .any(|name| self.ast.name(id).eq_ignore_ascii_case(name)) =>
+            {
+                if let Err(error) = self.unsupported("Spark's time windows are not supported") {
+                    return Some(Err(error));
+                }
+            }
             // `CURRENT_DATE` needs SQL Server 2025, and `GETDATE()` is a datetime
             ("tsql" | "fabric", Kind::CurrentDate) if self.is_date(id) && self.takes_a_date(id) => {
                 return Some(Ok("CAST(GETDATE() AS DATE)".to_owned()));
@@ -1570,7 +1581,8 @@ impl Generator {
         }
     }
 
-    /// Spark's `v:a::STRING` is the string itself, while DuckDB's `->` keeps the JSON quotes.
+    /// Spark's `v:a::STRING` is the string itself, while DuckDB's `->` keeps the JSON quotes. And
+    /// `:` on a string gives a string, so `123` is no BOOLEAN there, as the number of a VARIANT is.
     fn unquote_variant_string(&mut self, id: NodeId) {
         let text = [DType::TEXT, DType::VARCHAR, DType::CHAR];
         let Some(to) = self.ast.child(id, "to") else {
@@ -1583,8 +1595,11 @@ impl Generator {
         }) else {
             return;
         };
+        let variant = self.ast.child(extract, "this").is_some_and(|source| {
+            self.ast.is(source, Kind::ParseJSON) || self.ast.is_type(source, &[DType::VARIANT])
+        });
         // `[*]` gives a list, which `->>` would not write as JSON.
-        if !self.ast.is_type(to, &text)
+        if !(self.ast.is_type(to, &text) || !variant && self.ast.is_type(to, &[DType::BOOLEAN]))
             || self
                 .ast
                 .find(extract, &[Kind::JSONPathWildcard], true)

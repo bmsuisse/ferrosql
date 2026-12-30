@@ -95,6 +95,11 @@ Newer Databricks and DuckDB syntax (`tests/hardening/test_hardening_syntax.py`).
 - A DuckDB `MAP {k: v}` is `MAP(k, v)` for Spark and Databricks. sqlglot writes `MAP STRUCT(..)`, or raises `ValueError` for a key that is not a name.
 - Databricks and Spark `UPDATE` and `MERGE` towards DuckDB drop the target table in front of `SET` and insert columns, which DuckDB rejects.
 - Databricks `v:a::STRING` is `v ->> '$.a'` in DuckDB: `->` keeps the JSON quotes.
+- A cast of `v:a` to `BOOLEAN` is `v ->> '$.a'` too: `:` on a string gives a string, so the number `123` is no
+  boolean (<https://docs.databricks.com/aws/en/sql/language-manual/functions/try_variant_get>). The number of a
+  `VARIANT` is one, so `PARSE_JSON(x):a` and `CAST(x AS VARIANT):a` keep `->`; a `VARIANT` column is not known
+  as one.
+- `window` and `session_window` of Spark and Databricks are reported as unsupported elsewhere.
 - Spark and Databricks read `TABLE t`, alone, as a set-operation operand, or in parentheses, as a query. sqlglot reads a column `TABLE` with the alias `t`.
 - `IDENTIFIER(..)` names a table in DDL. sqlglot drops the argument of `DROP TABLE IDENTIFIER(:t)`.
 - A raw string is one more adjacent string literal: `'a' r'b'`.

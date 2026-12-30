@@ -334,6 +334,42 @@ def test_databricks_try_cast_after_a_json_path() -> None:
 
 
 @pytest.mark.parametrize(
+    ("value", "flag"),
+    [("123", None), ("1.5", None), ("1", True), ("0", False), ('"true"', True), ("false", False), ("null", None)],
+)
+def test_databricks_boolean_from_a_json_string(value: str, flag: bool | None) -> None:
+    # `:` on a string gives a string, and that is cast: the examples of try_variant_get
+    sql = f"""SELECT '{{"key": {value}}}':key ?::BOOLEAN"""
+    assert duckdb.sql(one(sql, "databricks", "duckdb")).fetchall() == [(flag,)]
+
+
+def test_databricks_boolean_from_a_json_number() -> None:
+    number = """'{"key": 123}'"""
+    with pytest.raises(duckdb.ConversionException):
+        duckdb.sql(one(f"SELECT {number}:key::BOOLEAN", "databricks", "duckdb")).fetchall()
+    # a number of a VARIANT is one
+    for variant in (f"PARSE_JSON({number})", f"CAST({number} AS VARIANT)"):
+        out = one(f"SELECT {variant}:key::BOOLEAN", "databricks", "duckdb")
+        assert "->>" not in out, out
+    assert duckdb.sql(one(f"SELECT PARSE_JSON({number}):key?::BOOLEAN", "databricks", "duckdb")).fetchall() == [(True,)]
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT window, MIN(val) FROM t GROUP BY window(stamp, INTERVAL 30 SECONDS)",
+        "SELECT session_window(stamp, '5 minutes'), COUNT(*) FROM t GROUP BY 1",
+    ],
+)
+def test_spark_time_windows_are_reported(sql: str) -> None:
+    for write in ("databricks", "spark", "spark2"):
+        ferrosql.transpile(sql, read="databricks", write=write, unsupported_level=ErrorLevel.RAISE)
+    for write in ("duckdb", "postgres", "tsql", "snowflake", "bigquery", "hive", "presto"):
+        with pytest.raises(SqlglotError):
+            ferrosql.transpile(sql, read="databricks", write=write, unsupported_level=ErrorLevel.RAISE)
+
+
+@pytest.mark.parametrize(
     "sql",
     [
         "SELECT CAST(a AS GEOGRAPHY(ANY)), CAST(b AS GEOMETRY(ANY))",
