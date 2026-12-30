@@ -679,28 +679,21 @@ def test_an_order_left_before_a_moved_distinct_is_reported() -> None:
         ferrosql.transpile(sql, read="duckdb", write="sqlite", unsupported_level=ferrosql.ErrorLevel.RAISE)
 
 
-def growth(run, small: int, large: int) -> float:
-    """How much longer `run` takes for the larger input; 64 for eight times the input if quadratic."""
-
-    def best(n: int) -> float:
-        times = []
-        for _ in range(3):
-            start = time.perf_counter()
-            run(n)
-            times.append(time.perf_counter() - start)
-        return min(times)
-
-    return best(large) / best(small)
+def seconds(run) -> float:
+    start = time.process_time()  # a busy machine must not count
+    run()
+    return time.process_time() - start
 
 
 def test_typing_the_keys_of_many_joins_is_linear() -> None:
-    def run(n: int) -> None:
-        joins = " ".join(f"LEFT JOIN (SELECT DISTINCT k FROM t{i}) AS s{i} ON a.k = s{i}.k" for i in range(n))
-        schema = {"a": {"k": "INT"}, **{f"t{i}": {"k": "INT"} for i in range(n)}}
-        out = optimized(f"SELECT a.k FROM a {joins}", schema)
-        assert "JOIN" not in out
+    joins = " ".join(f"LEFT JOIN (SELECT DISTINCT k FROM t{i}) AS s{i} ON a.k = s{i}.k" for i in range(200))
+    schema = {"a": {"k": "INT"}, **{f"t{i}": {"k": "INT"} for i in range(200)}}
 
-    assert growth(run, 25, 200) < 24
+    def run() -> None:
+        assert "JOIN" not in optimized(f"SELECT a.k FROM a {joins}", schema)
+
+    # 30 ms; typed once for each join it took 6 s
+    assert seconds(run) < 3
 
 
 @pytest.mark.parametrize("join", ["JOIN", "LEFT JOIN"])
@@ -732,11 +725,11 @@ def test_a_generated_pipe_cte_takes_no_name_the_statement_reads(name: str) -> No
 
 
 def test_lineage_over_union_by_name_is_linear_in_the_columns() -> None:
-    def run(n: int) -> None:
-        left, right = (", ".join(f"{name}{i}" for i in range(n)) for name in "ac")
-        lineage("a1", f"SELECT {left} FROM t UNION ALL BY NAME SELECT {right} FROM u", {}, dialect="duckdb")
+    left, right = (", ".join(f"{name}{i}" for i in range(8000)) for name in "ac")
+    sql = f"SELECT {left} FROM t UNION ALL BY NAME SELECT {right} FROM u"
 
-    assert growth(run, 1000, 8000) < 32
+    # 60 ms; quadratic it took 7 s
+    assert seconds(lambda: lineage("a1", sql, {}, dialect="duckdb")) < 2
 
 
 @pytest.mark.parametrize(
@@ -780,8 +773,8 @@ def test_a_wider_type_further_right_keeps_the_parentheses(expression: str) -> No
 
 
 def test_simplifying_many_unrelated_conditions_is_linear() -> None:
-    def run(n: int) -> None:
-        where = " AND ".join(f"a{i} > b{i}" for i in range(n))
-        simplify(ferrosql.parse_one(f"SELECT * FROM t WHERE {where}"))
+    where = " AND ".join(f"a{i} > b{i}" for i in range(4000))
+    query = ferrosql.parse_one(f"SELECT * FROM t WHERE {where}")
 
-    assert growth(run, 250, 2000) < 32
+    # 25 ms; comparing every pair it took 2.5 s
+    assert seconds(lambda: simplify(query)) < 1
