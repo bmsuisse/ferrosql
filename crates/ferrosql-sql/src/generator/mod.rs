@@ -415,7 +415,13 @@ impl Generator {
     // py: generator.py::Generator.preprocess
     fn preprocess(&mut self, expression: NodeId) -> Result<NodeId, SqlglotError> {
         // py: generator.py::Generator._move_ctes_to_top_level
+        // Not out of a procedure's body: `WITH` cannot stand before `CREATE PROCEDURE`
+        let module = self.ast.is(expression, Kind::Create)
+            && ["FUNCTION", "PROCEDURE", "PROC", "TRIGGER"]
+                .iter()
+                .any(|kind| self.ast.text(expression, "kind").eq_ignore_ascii_case(kind));
         if self.ast[expression].parent.is_none()
+            && !module
             && self
                 .flags
                 .expressions_without_nested_ctes

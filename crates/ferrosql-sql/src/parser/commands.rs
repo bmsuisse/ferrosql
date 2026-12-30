@@ -55,7 +55,7 @@ impl Parser {
             |p| p.parse_csv(Self::parse_declareitem),
         )?;
 
-        if expressions.is_empty() || self.has_curr() {
+        if expressions.is_empty() || !self.at_end() {
             return self.parse_as_command(&start);
         }
         node!(self, Kind::Declare, expressions, replace)
@@ -119,7 +119,7 @@ impl Parser {
         let principals = self.parse_csv(Self::parse_grant_principal)?;
         let grant_option = self.match_text_seq(&["WITH", "GRANT", "OPTION"]);
 
-        if self.has_curr() {
+        if !self.at_end() {
             return self.parse_as_command(&start);
         }
         node!(
@@ -148,7 +148,7 @@ impl Parser {
             .match_texts(&["CASCADE", "RESTRICT"])
             .then(|| self.prev_upper());
 
-        if self.has_curr() {
+        if !self.at_end() {
             return self.parse_as_command(&start);
         }
         node!(
@@ -244,7 +244,7 @@ impl Parser {
 
         let partition = self.parse_partition()?;
 
-        if self.has_curr() {
+        if !self.at_end() {
             return self.parse_as_command(&start).map(Some);
         }
         node!(
@@ -487,7 +487,7 @@ impl Parser {
         self.match_text_seq(&["WITH"]);
         let params = self.parse_wrapped(true, Self::parse_copy_parameters)?;
 
-        if self.has_curr() {
+        if !self.at_end() {
             return self.parse_as_command(&start);
         }
         node!(self, Kind::Copy, this, kind, credentials, files, params)
@@ -500,7 +500,7 @@ impl Parser {
         let comma = self.dialect.copy_params_are_csv;
 
         let mut options = Vec::new();
-        while self.has_curr() && !self.peek(TokenType::R_PAREN) {
+        while self.has_curr() && !self.peek(TokenType::R_PAREN) && !self.reserved() {
             let Some(option) = self.parse_var(true, None, false)? else {
                 break;
             };

@@ -41,16 +41,44 @@ impl Generator {
         let where_ = self.sql_key(id, "where")?;
         let returning = self.sql_key(id, "returning")?;
         let order = self.sql_key(id, "order")?;
-        let limit = self.sql_key(id, "limit")?;
+        let (top, limit) = self.dml_limit(id)?;
         let mut tables = self.expressions(id, Expressions::key("tables"))?;
         if !tables.is_empty() {
             tables.insert(0, ' ');
         }
-        let body = match self.flags.returning_end {
-            true => format!("{this}{using}{cluster}{where_}{returning}{order}{limit}"),
-            false => format!("{returning}{this}{using}{cluster}{where_}{order}{limit}"),
+        // T-SQL's `OUTPUT` follows the table which is deleted from: `DELETE FROM t OUTPUT ..`, but
+        // `DELETE t OUTPUT .. FROM u`
+        let after_this = self.flags.returning_end || tables.is_empty() && self.dialect.is_tsql();
+        let body = match (self.flags.returning_end, after_this) {
+            (true, _) => format!("{this}{using}{cluster}{where_}{returning}{order}{limit}"),
+            (false, true) => format!("{this}{returning}{using}{cluster}{where_}{order}{limit}"),
+            (false, false) => format!("{returning}{this}{using}{cluster}{where_}{order}{limit}"),
         };
-        self.prepend_ctes(id, format!("DELETE{hint}{tables}{body}"))
+        self.prepend_ctes(id, format!("DELETE{hint}{top}{tables}{body}"))
+    }
+
+    /// T-SQL's `TOP (n) [PERCENT]` of a `DELETE`, `UPDATE` or `INSERT`, and elsewhere the `LIMIT`.
+    /// It is written where it cannot run too: dropped, the statement would change every row.
+    fn dml_limit(&mut self, id: NodeId) -> Result<(String, String), crate::errors::SqlglotError> {
+        let Some(limit) = self.ast.child(id, "limit") else {
+            return Ok((String::new(), String::new()));
+        };
+        let name = self.dialect.data.name;
+        // An offset has no `TOP`: written as it is, which T-SQL refuses
+        if matches!(name, "tsql" | "fabric") && self.ast.child(limit, "offset").is_none() {
+            let number = self.sql_key(limit, "expression")?;
+            let options = self.sql_key(limit, "limit_options")?;
+            return Ok((format!(" TOP ({number}){options}"), String::new()));
+        }
+        if !matches!(
+            name,
+            "" | "mysql" | "doris" | "starrocks" | "singlestore" | "sqlite"
+        ) || self.ast.child(limit, "limit_options").is_some()
+            || self.ast.is(id, Kind::Insert)
+        {
+            self.unsupported("A row limit of DELETE, UPDATE or INSERT is not supported")?;
+        }
+        Ok((String::new(), self.sql(limit)?))
     }
 
     // py: generator.py::Generator.insert_sql
@@ -139,13 +167,14 @@ impl Generator {
         let returning = self.sql_key(id, "returning")?;
         let body = match self.flags.returning_end {
             true => format!("{expression}{conflict}{default}{returning}"),
-            false => format!("{returning}{expression}{conflict}"),
+            false => format!("{returning}{expression}{conflict}{default}"),
         };
+        let (top, limit) = self.dml_limit(id)?;
         let partition = self.clause_of(id, "partition", " ")?;
         let settings = self.clause_of(id, "settings", " ")?;
         let source = self.clause_of(id, "source", "TABLE ")?;
         let sql = format!(
-            "INSERT{hint}{evolution}{alternative}{ignore}{this}{stored}{by_name}{exists}{partition}{settings}{where_}{using}{replace_on}{body}{source}"
+            "INSERT{hint}{evolution}{alternative}{ignore}{top}{this}{stored}{by_name}{exists}{partition}{settings}{where_}{using}{replace_on}{body}{source}{limit}"
         );
         self.prepend_ctes(id, sql)
     }
@@ -252,7 +281,7 @@ impl Generator {
         let where_ = self.sql_key(id, "where")?;
         let returning = self.sql_key(id, "returning")?;
         let order = self.sql_key(id, "order")?;
-        let limit = self.sql_key(id, "limit")?;
+        let (top, limit) = self.dml_limit(id)?;
         let body = match self.flags.returning_end {
             true => format!("{from}{where_}{returning}"),
             false => format!("{returning}{from}{where_}"),
@@ -262,7 +291,7 @@ impl Generator {
             options = format!(" OPTION({options})");
         }
         let sql = format!(
-            "UPDATE{hint}{alternative} {this}{join} SET {set}{body}{order}{limit}{options}"
+            "UPDATE{hint}{alternative}{top} {this}{join} SET {set}{body}{order}{limit}{options}"
         );
         self.prepend_ctes(id, sql)
     }

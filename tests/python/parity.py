@@ -25,7 +25,7 @@ FIXED = {
     # test_hardening_tsql_blocks.py
     "continued": ("postgres", ("\n'b'", "\n 'b'")),
     "continued-redshift": ("redshift", ("\n'b'", "\n 'b'")),
-    "blocks": ("tsql", ("BEGIN RETURN 1 END", "BEGIN SELECT 1 END", "ALTER TABLE t DELETE x", "ANALYZE TABLE t DELETE x", "ANALYZE TABLE t DELETE SYSTEM", "BEGIN /* b */;", "ON DELETE FOO", "DROP HISTOGRAM")),
+    "blocks": ("tsql", ("BEGIN RETURN 1 END", "BEGIN SELECT 1 END", "ALTER TABLE t DELETE x", "ANALYZE TABLE t DELETE x", "ANALYZE TABLE t DELETE SYSTEM", "BEGIN /* b */;", "ON DELETE FOO", "DROP HISTOGRAM", "EXECUTE p WITH RECOMPILE")),
     "blocks-fabric": ("fabric", ("DROP HISTOGRAM", "ALTER TABLE t DELETE x", "ANALYZE TABLE t DELETE x", "ANALYZE TABLE t DELETE SYSTEM", "BEGIN /* b */;")),
     # test_silent_changes.py
     "time": ("databricks", ("CAST(b AS TIME WITHOUT TIME ZONE)",)),
@@ -189,6 +189,34 @@ CHANGED_SCRIPTS = (
     "e.ArrayFilter(this=col(",
 )
 
+# test_hardening_tsql_blocks.py: no T-SQL. A statement's word ends the statement before it, and what cannot
+# be read is kept as written at IGNORE and WARN, where sqlglot drops or invents parts (docs/fixes.md)
+READER = {
+    'WITH a AS (SELECT 1) SHOW TABLES',
+    'SELECT a:b::',
+    'SELECT {a: 1',
+    'SELECT a:b[x]',
+    'FROM t |> SET a = 1',
+    'CREATE VIEW v SHOW x',
+    'CREATE TABLE t SHOW x',
+    'DROP SCHEMA ( /* c */',
+    'CREATE SCHEMA s CALL x',
+    'INSERT INTO t SET a + 1',
+    'ALTER TABLE t ALTER DISTKEY',
+    'EXPLAIN FORMAT=JSON SELECT 1',
+    'CREATE FUNCTION f() AS SHOW x',
+    'SELECT a:b, a:b.c[0]::INT, a:[0]',
+    'CREATE PROCEDURE p AS SHOW TABLES',
+    'CREATE VIEW v AS EXPLAIN SELECT 1',
+    'CREATE TABLE t (a INT) SHOW TABLES',
+    'SELECT IF(a, b, c), IF a THEN b END',
+    'CREATE PROCEDURE p WITH x AS SELECT 1',
+    'CREATE TABLE t (a INT, UNIQUE (a) USING 1)',
+    'FROM t |> WINDOW SUM(a) OVER () AS w |> CALL f()',
+    'ALTER TABLE t DROP COLUMN IF EXISTS a, IF EXISTS b',
+    'FROM t |> AS x |> EXTEND 1 AS y |> DROP y |> RENAME a AS b',
+}
+
 
 def changed(case):
     if isinstance(case, str):
@@ -211,6 +239,7 @@ def fixed(case):
     return isinstance(case, tuple) and (
         any(part in EMULATED for part in case)
         or case[0] in WRONG_RESULTS
+        or case[0] in ("tsql", "fabric") and case[-1] in READER
         or case[:2] in WRONG_RESULTS
         or any(case[0] == read and any(part in case[-1] for part in parts) for read, parts in FIXED.values())
     )

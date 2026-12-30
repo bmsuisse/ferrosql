@@ -965,6 +965,9 @@ fn version(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/tsql.py::TSQLGenerator.returnsproperty_sql
 fn returnsproperty(g: &mut Generator, id: NodeId) -> Sql {
+    if g.flag(id, "null") {
+        return Ok("WITH RETURNS NULL ON NULL INPUT".to_owned());
+    }
     let table = match g.ast.child(id, "table") {
         Some(table) => format!("{} ", base_sql(g, table)?),
         None => String::new(),

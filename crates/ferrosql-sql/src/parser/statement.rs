@@ -66,6 +66,71 @@ impl Default for SelectArgs {
 }
 
 impl Parser {
+    fn is_kept_as_written(&self) -> bool {
+        let at = self.index as usize;
+        let word = |word| upper_is(&self.curr().text, word);
+        let next = |word| upper_is(&self.next_token().text, word);
+        // `KILL STATS JOB` and `EXECUTE AS` have no grammar
+        if word("KILL") && (next("STATS") || next("QUERY"))
+            || (word("EXEC") || word("EXECUTE")) && self.next_type() == TokenType::ALIAS
+        {
+            return true;
+        }
+        let raiserror = word("RAISERROR");
+        if self.curr_type() != TokenType::SET && !raiserror {
+            return false;
+        }
+        let end = crate::parsers::tsql::command_end(&self.tokens, at);
+        let tokens = &self.tokens[at..end];
+        if raiserror {
+            return tokens
+                .iter()
+                .any(|token| token.token_type == TokenType::WITH);
+        }
+        // XML's `@x.modify(..)` assigns without an `=`
+        tokens
+            .windows(3)
+            .position(|three| {
+                three[0].token_type == TokenType::DOT
+                    && upper_is(&three[1].text, "MODIFY")
+                    && three[2].token_type == TokenType::L_PAREN
+            })
+            .is_some_and(|at| !tokens[..at].iter().any(|t| t.token_type == TokenType::EQ))
+    }
+
+    /// `WITH` which starts no common table is an option of the statement before it. One with no
+    /// grammar here, like `WITH RESULT SETS`, keeps that statement, which starts at `start`, as
+    /// written.
+    fn keep_with_option(&mut self, start: isize, statement: Option<NodeId>) -> Res {
+        if !(self.script && self.peek(TokenType::WITH) && !self.may_follow()) {
+            return Ok(statement);
+        }
+        let token = self.tokens[start as usize].clone();
+        let end = crate::parsers::tsql::command_end(&self.tokens, self.index as usize);
+        self.retreat(end as isize);
+        let command = self.command_from(&token)?;
+        self.ast.add_comments(command, &token.comments, true);
+        Ok(Some(command))
+    }
+
+    /// A call without `EXEC` at the start of a batch, kept as written.
+    fn parse_batch_call(&mut self) -> Res {
+        let at = self.index as usize;
+        let first = self.chunk_index == 0;
+        let Some(name_end) = crate::parsers::tsql::batch_call(&self.tokens, at, first) else {
+            return Ok(None);
+        };
+        let start = self.curr().clone();
+        let end = crate::parsers::tsql::command_end(&self.tokens, at);
+        self.retreat(name_end as isize);
+        let this = self.find_sql(&start, self.prev()).to_owned();
+        let name_end = self.prev().end + 1;
+        self.retreat(end as isize);
+        let expression = self.sql_between(name_end, self.prev().end + 1).to_owned();
+        self.warn_unsupported();
+        node!(self, Kind::Command, this, expression).map(Some)
+    }
+
     // py: parser.py::Parser._parse_statement
     pub fn parse_statement_base(&mut self) -> Res {
         self.reach("_parse_statement");
@@ -78,6 +143,23 @@ impl Parser {
             return self.parse_as_command(&start).map(Some);
         }
         let token_type = self.curr_type();
+        let first = self.index;
+        // `label:`, a call without `EXEC`, and `RAISERROR (..) WITH NOWAIT`, which holds no query
+        if self.script {
+            if crate::parsers::tsql::labels(&self.tokens, self.index as usize) {
+                let this = format!("{}:", self.curr().text.as_str());
+                self.advance_by(2);
+                return node!(self, Kind::Command, this).map(Some);
+            }
+            if self.is_kept_as_written() {
+                let start = self.curr().clone();
+                self.advance();
+                return self.parse_as_command(&start).map(Some);
+            }
+            if let Some(call) = self.parse_batch_call()? {
+                return Ok(Some(call));
+            }
+        }
         if let Some((entry, fun)) = self.tables.statement_parsers.get(token_type) {
             let parse = match (entry, fun) {
                 (Entry::Null, _) => None,
@@ -97,7 +179,7 @@ impl Parser {
                 if let Some(statement) = statement {
                     self.ast.add_comments(statement, &comments, true);
                 }
-                return Ok(statement);
+                return self.keep_with_option(first, statement);
             }
         }
         if !matches!(
@@ -107,9 +189,7 @@ impl Parser {
             .dialect
             .tokenizer_config()?
             .commands
-            .contains(&token_type)
-            // As its tokenizer had it
-            || self.legacy && token_type == TokenType::END)
+            .contains(&token_type))
         {
             self.advance();
             return self.parse_command().map(Some);
@@ -129,24 +209,43 @@ impl Parser {
             self.advance();
             return self.parse_as_command(&start).map(Some);
         }
-        if self.is_tsql() && self.has_next() {
-            let text = &self.curr().text;
-            let other = matches!(
+        // No command to the T-SQL tokenizer, a block's `END` may follow it
+        if self.is_tsql() && self.curr_type() == TokenType::FETCH && self.has_next() {
+            let start = self.curr().clone();
+            self.advance();
+            return self.parse_as_command(&start).map(Some);
+        }
+        // A statement with no grammar of its own, whose next word would else be its alias
+        let grammar = [
+            "BREAK",
+            "CONTINUE",
+            "ELSE",
+            "IF",
+            "RAISERROR",
+            "RETURN",
+            "SELECT",
+            "WHILE",
+            "WITH",
+        ];
+        if self.is_tsql()
+            && (!matches!(
                 self.next_type(),
                 TokenType::DOT | TokenType::EQ | TokenType::L_PAREN
-            );
-            // Commands of their own after an `IF` condition too
-            if !other
-                && (upper_is(text, "THROW") || upper_is(text, "DENY") || upper_is(text, "DBCC"))
-            {
-                let start = self.curr().clone();
-                self.advance();
-                return self.parse_as_command(&start).map(Some);
-            }
+            )
+                // `WAITFOR (RECEIVE ..), TIMEOUT 5`
+                || self.script && upper_is(&self.curr().text, "WAITFOR"))
+            // `EXPLAIN` and the other command words of the tokenizer
+            // `THROW` where a statement stands is none but the statement
+            && (self.script && (token_type == TokenType::COMMAND || upper_is(&self.curr().text, "THROW"))
+                || crate::parsers::tsql::starter(&self.tokens, self.index as usize)
+                    .is_some_and(|word| !grammar.contains(&word)))
+        {
+            let start = self.curr().clone();
+            self.advance();
+            return self.parse_as_command(&start).map(Some);
         }
-        // T-SQL control flow, which would else read the next word as its alias
+        // T-SQL control flow, which would else be a name or read the next word as its alias
         if self.is_tsql()
-            && self.has_next()
             && !matches!(
                 self.next_type(),
                 TokenType::DOT | TokenType::EQ | TokenType::L_PAREN
@@ -158,10 +257,9 @@ impl Parser {
             let this = upper_text(&self.curr().text);
             self.advance();
             let mut value = None;
-            if this.as_str() == "RETURN" && self.curr().line == self.prev().line {
+            if this.as_str() == "RETURN" && !self.at_end() {
                 value = Some(self.source_text()?);
             }
-            self.end_at_newline();
             return node!(self, Kind::Command, this, expression = value).map(Some);
         }
         if self.match_text_seq(&["WHILE"]) {
@@ -184,7 +282,8 @@ impl Parser {
             }
             expression => expression,
         };
-        self.parse_query_modifiers(expression)
+        let statement = self.parse_query_modifiers(expression)?;
+        self.keep_with_option(first, statement)
     }
 
     /// Databricks 18 writes `|` for `|>`. It is read so only after a `FROM` or `TABLE` which
@@ -338,28 +437,13 @@ impl Parser {
             true => self.parse_tsql_condition()?,
             false => self.parse_wrapped(true, |p| p.parse_expression())?,
         };
-        let body = self.parse_block()?;
+        let body = crate::parsers::tsql::parse_body(self)?;
         node!(self, Kind::WhileBlock, this = condition, body)
     }
 
     /// A T-SQL `IF` or `WHILE` condition. It takes no alias: that would be the body's first word.
     pub(crate) fn parse_tsql_condition(&mut self) -> Res {
         let index = self.index;
-        // `UPDATE(a)` in a trigger is a function, the body's `UPDATE` follows no `NOT`, `AND`, `OR` or `(`
-        for at in index as usize..self.tokens.len().saturating_sub(1) {
-            let starts = at == index as usize
-                || matches!(
-                    self.tokens[at - 1].token_type,
-                    TokenType::NOT | TokenType::AND | TokenType::OR | TokenType::L_PAREN
-                );
-            if starts
-                && self.tokens[at].token_type == TokenType::UPDATE
-                && self.tokens[at + 1].token_type == TokenType::L_PAREN
-            {
-                self.tokens[at].token_type = TokenType::VAR;
-            }
-        }
-        self.advance_by(0);
         // `DROP COLUMN IF EXISTS a, IF EXISTS b` reads the alias
         let listed = index >= 2 && self.tokens[index as usize - 2].token_type == TokenType::COMMA;
         // Parentheses are the statement's own, or a function's, unless `(a) AND ..` or `(a) OR ..`
@@ -367,16 +451,14 @@ impl Parser {
             return self.parse_wrapped(true, |p| p.parse_expression());
         }
         let condition = self.parse_disjunction()?;
-        // As sqlglot, which keeps `EXEC('..')` through an alias and writes it `AS EXEC`
-        let exec = upper_is(&self.curr().text, "EXEC") || upper_is(&self.curr().text, "EXECUTE");
-        if self.peek(TokenType::ALIAS) || (exec && self.next_type() == TokenType::L_PAREN) {
+        if self.peek(TokenType::ALIAS) {
             self.retreat(index);
             return self.parse_wrapped(true, |p| p.parse_expression());
         }
         Ok(condition)
     }
 
-    /// Whether `AND` or `OR` follows the parentheses which open here and hold no list.
+    /// Whether an operator follows the parentheses which open here and hold no list.
     fn joined_parens(&self) -> bool {
         let mut depth = 0;
         let mut rest = self.tokens[self.index as usize..].iter();
@@ -391,8 +473,35 @@ impl Parser {
                 break;
             }
         }
-        rest.next()
-            .is_some_and(|t| matches!(t.token_type, TokenType::AND | TokenType::OR))
+        rest.next().is_some_and(|t| {
+            matches!(
+                t.token_type,
+                TokenType::PLUS
+                    | TokenType::DASH
+                    | TokenType::STAR
+                    | TokenType::SLASH
+                    | TokenType::MOD
+                    | TokenType::AMP
+                    | TokenType::PIPE
+                    | TokenType::CARET
+                    | TokenType::DPIPE
+                    | TokenType::COLLATE
+                    | TokenType::DOT
+                    | TokenType::AND
+                    | TokenType::OR
+                    | TokenType::EQ
+                    | TokenType::NEQ
+                    | TokenType::LT
+                    | TokenType::LTE
+                    | TokenType::GT
+                    | TokenType::GTE
+                    | TokenType::IS
+                    | TokenType::IN
+                    | TokenType::LIKE
+                    | TokenType::BETWEEN
+                    | TokenType::NOT
+            )
+        })
     }
 
     /// The next expression as it is written.
@@ -403,42 +512,31 @@ impl Parser {
         Ok(self.ast.string(&text))
     }
 
-    /// What follows on another line is the next statement.
-    fn end_at_newline(&mut self) {
-        if self.has_curr() && self.curr().line > self.prev().line {
-            let rest = self.tokens.split_off(self.index as usize);
-            self.chunks.insert(self.chunk_index, rest);
-            self.retreat(self.index - 1);
-            self.advance();
-        }
-    }
-
     // py: parser.py::Parser._parse_command
     pub fn parse_command(&mut self) -> Res<NodeId> {
         self.warn_unsupported();
         let comments = self.prev_comments.clone();
         let this = upper_text(&self.prev().text);
-        let mut expression = match this.as_str() == "PRINT" && self.is_tsql() && self.has_curr() {
+        let expression = match this.as_str() {
             // Its argument as written: a block's `END` may follow.
-            true => {
-                let text = self.source_text()?;
-                self.end_at_newline();
-                Some(text)
+            "PRINT" if self.is_tsql() && self.has_curr() => Some(self.source_text()?),
+            // `GO 5` repeats the batch
+            "GO" => match self.parse_string()? {
+                Some(text) => Some(text),
+                None => self.parse_number()?,
+            },
+            _ if self.script => {
+                let from = self.index.max(1) as usize - 1;
+                let end = crate::parsers::tsql::command_end(&self.tokens, from);
+                (end as isize > self.index).then(|| {
+                    let start = self.curr().clone();
+                    self.retreat(end as isize);
+                    let text = self.find_sql(&start, self.prev()).to_owned();
+                    self.ast.string(&text)
+                })
             }
-            false => self.parse_string()?,
+            _ => self.parse_string()?,
         };
-        // `GO 5` repeats the batch
-        if this.as_str() == "GO" && expression.is_none() {
-            expression = self.parse_number()?;
-        }
-        if let Some(text) =
-            expression.filter(|_| self.is_tsql() && !matches!(this.as_str(), "GO" | "PRINT"))
-        {
-            // The `_` keeps the tokenizer from taking the text as a command's argument again.
-            let text = format!("_ {}", self.ast.name(text));
-            let rest = self.dialect.tokenize(&text)?;
-            self.reject_hidden_statement(&rest)?;
-        }
         let id = make!(self.ast, Kind::Command, this, expression);
         self.finish(id, comments)
     }
@@ -931,6 +1029,9 @@ impl Parser {
         if alias.is_none() {
             alias = self.parse_string_as_identifier();
         }
+        if alias.is_none() && any_token && self.script && self.reserved() {
+            self.raise_error("Expected an alias")?;
+        }
         let index = self.index;
         let mut columns = None;
         if self.match_(TokenType::L_PAREN) {
@@ -1209,7 +1310,7 @@ impl Parser {
         let index = self.index;
         let items = self.parse_csv(|p| p.parse_set_item())?;
         let set = node!(self, Kind::Set, expressions = items, unset, tag)?;
-        if self.has_curr() {
+        if !self.at_end() {
             self.retreat(index);
             let start = self.prev().clone();
             return self.parse_as_command(&start).map(Some);
@@ -1266,14 +1367,64 @@ impl Parser {
             return self.parse_set_transaction(kind == Some("GLOBAL")).map(Some);
         }
         let left = parse_left(self)?;
+        let compound = self.script && self.compound_operator().is_some();
         let delimiter = self.match_texts(self.flags.set_assignment_delimiters);
         let Some(left) =
-            left.filter(|_| delimiter || !self.flags.set_requires_assignment_delimiter)
+            left.filter(|_| compound || delimiter || !self.flags.set_requires_assignment_delimiter)
         else {
             self.retreat(index);
             return Ok(None);
         };
-        let mut right = match self.parse_statement()? {
+        // T-SQL's `SET @a += 1` is `SET @a = @a + 1`
+        if self.script
+            && let Some(operator) = self.compound_operator()
+        {
+            self.advance_by(2);
+            let Some(mut value) = self.parse_disjunction()? else {
+                self.retreat(index);
+                return Ok(None);
+            };
+            if !self.ast.is_any(
+                value,
+                &[
+                    Kind::Literal,
+                    Kind::Column,
+                    Kind::Parameter,
+                    Kind::National,
+                    Kind::Paren,
+                    Kind::Anonymous,
+                ],
+            ) {
+                value = node!(self, Kind::Paren, this = value)?;
+            }
+            let old = self.ast.copy(left);
+            let value = node!(self, operator, this = old, expression = value)?;
+            if operator == Kind::Div {
+                let (typed, safe) = (self.dialect.typed_division, self.dialect.safe_division);
+                self.ast.set(value, "typed", typed);
+                self.ast.set(value, "safe", safe);
+            } else if operator == Kind::Mod {
+                let safe = self.dialect.safe_division;
+                self.ast.set(value, "safe", safe);
+            }
+            let this = node!(self, Kind::EQ, this = left, expression = value)?;
+            return node!(self, Kind::SetItem, this, kind).map(Some);
+        }
+        // A T-SQL `END` closes its block, it is no value
+        if self.script && self.peek(TokenType::END) {
+            self.retreat(index);
+            return Ok(None);
+        }
+        // a word which starts no statement here is a value: T-SQL's `SET @a = copy`
+        let word = self.script
+            && crate::dialects::statement_word(crate::parsers::tsql::keyword(self.curr()))
+                .is_some()
+            && !self.reserved();
+        let value = match word {
+            true => self.parse_disjunction()?,
+            false => self.parse_statement()?,
+        };
+        let mut right = match value {
             Some(right) => Some(right),
             None => self.parse_id_var_default()?,
         };
@@ -1285,6 +1436,23 @@ impl Parser {
         }
         let this = node!(self, Kind::EQ, this = left, expression = right)?;
         node!(self, Kind::SetItem, this, kind).map(Some)
+    }
+
+    /// The operator of `+=` and the like at the current token.
+    fn compound_operator(&self) -> Option<Kind> {
+        let operator = match self.curr_type() {
+            TokenType::PLUS => Kind::Add,
+            TokenType::DASH => Kind::Sub,
+            TokenType::STAR => Kind::Mul,
+            TokenType::SLASH => Kind::Div,
+            TokenType::MOD => Kind::Mod,
+            TokenType::AMP => Kind::BitwiseAnd,
+            TokenType::PIPE => Kind::BitwiseOr,
+            TokenType::CARET => Kind::BitwiseXor,
+            _ => return None,
+        };
+        let next = self.tokens.get(self.index as usize + 1)?;
+        (next.token_type == TokenType::EQ && next.start == self.curr().end + 1).then_some(operator)
     }
 
     // py: parser.py::Parser._parse_set_transaction

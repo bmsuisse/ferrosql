@@ -2673,7 +2673,7 @@ pub fn tokenizer_config(dialect: &str) -> Option<TokenizerConfig> {
             identifiers: Some(&[("[", "]"), ("\u{22}", "\u{22}")]),
             hex_strings: Some(&[("0x", ""), ("0X", "")]),
             var_single_tokens: Some(&['#', '$', '@']),
-            commands: Some(&[T::COMMAND, T::FETCH, T::RENAME, T::SHOW]),
+            commands: Some(&[T::COMMAND, T::RENAME, T::SHOW]),
             keywords: MapPatch {
                 remove: &["/*+"],
                 add: &[

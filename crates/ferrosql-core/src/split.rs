@@ -12,6 +12,7 @@ use crate::batch::{Outcome, parallel};
 use crate::dialects::{Dialect, ParserClass};
 use crate::errors::SqlglotError;
 use crate::parser::{Parser, ParserOptions};
+use crate::parsers::tsql::{NOT_BLOCKS, defines_module, is_go, keyword};
 use crate::tokenizer_core::TokenizerCore;
 use crate::tokens::{Token, TokenType};
 
@@ -95,7 +96,7 @@ pub fn statements<R: BufRead>(
             "this dialect cannot be read statement by statement".to_owned(),
         ));
     }
-    let core = TokenizerCore::_init_core(dialect.tokenizer_config()?);
+    let core = TokenizerCore::_init_core(&dialect.script_config()?);
     Ok(Statements {
         dialect,
         options,
@@ -115,6 +116,15 @@ pub fn statements<R: BufRead>(
         lead: None,
         later: false,
         rest: false,
+    })
+}
+
+/// Whether the token at `at` is one of the keywords `words`.
+fn is_word(tokens: &[Token], at: usize, words: &[&str]) -> bool {
+    tokens.get(at).is_some_and(|token| {
+        words
+            .iter()
+            .any(|word| keyword(token).eq_ignore_ascii_case(word.as_bytes()))
     })
 }
 
@@ -263,11 +273,44 @@ impl<R: BufRead> Statements<R> {
             // SQLite reads a bare `END` by the `CREATE TRIGGER` before it: one piece up to there
             let sqlite = self.dialect.data.parser == ParserClass::SQLite;
             let (mut from, mut trigger) = (0, false);
+            // T-SQL's blocks still open, and a module before its `GO`: their `;` end no statement
+            let tsql = self.dialect.is_tsql();
+            let (mut open, mut cases, mut module) = (0_usize, 0_usize, false);
             for (at, token) in tokens.iter().enumerate() {
                 let next = tokens.get(at + 1).map(|next| next.token_type);
+                if tsql {
+                    match token.token_type {
+                        TokenType::BEGIN if !is_word(&tokens, at + 1, NOT_BLOCKS) => open += 1,
+                        TokenType::CASE => cases += 1,
+                        // `GENERATED ALWAYS AS ROW END`
+                        TokenType::END if at > 2 && is_word(&tokens, at - 3, &["ALWAYS"]) => {}
+                        TokenType::END if cases > 0 => cases -= 1,
+                        TokenType::END if !is_word(&tokens, at + 1, &["CONVERSATION"]) => {
+                            open = open.saturating_sub(1);
+                        }
+                        // No `CASE` holds one: a `CASE` without its `END` keeps no `;`
+                        TokenType::SEMICOLON => cases = 0,
+                        _ => {}
+                    }
+                    if is_go(&tokens, at) {
+                        // The batch ends, so does what is open: the next one is a piece of its own
+                        if (open > 0 || module) && (at + 2 < tokens.len() || complete) {
+                            ends.push(at);
+                        }
+                        (open, cases, module) = (0, 0, false);
+                    }
+                    module |= defines_module(&tokens, at);
+                }
                 // Runs of semicolons stay together: comments between them belong to the first
                 if token.token_type == TokenType::SEMICOLON
                     && next != Some(TokenType::SEMICOLON)
+                    && open == 0
+                    && !module
+                    // T-SQL's `ELSE` goes with the `IF` before the `;`, `BEGIN CATCH` with its `TRY`
+                    && !(tsql
+                        && (next == Some(TokenType::ELSE)
+                            || is_word(&tokens, at + 2, &["CATCH"])
+                                && next == Some(TokenType::BEGIN)))
                     && (failed || at + 2 < tokens.len() || complete && next.is_some())
                 {
                     if sqlite {
@@ -385,15 +428,42 @@ fn parse(
         end: 0,
         comments: Vec::new(),
     };
-    let begins = tokens.iter().any(|t| t.token_type == TokenType::BEGIN);
     // A statement before it, as in the script: a bare `END` reads differently after one
+    let before = || {
+        [
+            made(TokenType::NUMBER, "0"),
+            made(TokenType::SEMICOLON, ";"),
+        ]
+    };
+    if dialect.is_tsql() {
+        // T-SQL reads nothing else differently, and no statement is added where none is needed
+        let after = later
+            && tokens
+                .first()
+                .is_some_and(|t| t.token_type == TokenType::END);
+        if after {
+            // on no line, so no `Command` of the whole starts with them
+            tokens.splice(0..0, before().map(|token| Token { line: 0, ..token }));
+        }
+        // `cut` keeps a block and a module whole, so a piece which fails hides no later one
+        let mut trees = dialect.parse_tokens(sql, *options, tokens);
+        // a `Command` of the whole piece holds no statement of ours
+        if after
+            && let Ok((ast, statements)) = &mut trees
+            && statements
+                .first()
+                .copied()
+                .flatten()
+                .is_some_and(|id| ast[id].kind == Kind::Literal)
+        {
+            statements.remove(0);
+        }
+        return (trees, false);
+    }
+    let begins = tokens.iter().any(|t| t.token_type == TokenType::BEGIN);
     let add = |tokens: &mut Vec<Token>| {
         if later {
-            let before = [
-                made(TokenType::NUMBER, "0"),
-                made(TokenType::SEMICOLON, ";"),
-            ];
-            tokens.splice(0..0, before);
+            tokens.splice(0..0, before());
         }
         if probe {
             if tokens
@@ -405,29 +475,11 @@ fn parse(
             tokens.push(made(TokenType::STRING, SENTINEL));
         }
     };
-    // The comments around the piece are not in `sql`
-    let around = [tokens.first(), tokens.last()].map(|t| t.map(|t| t.comments.clone()));
     add(&mut tokens);
-    // Trino's routine parser and T-SQL's blocks fail, rather than stop, where a block is cut
-    let cuts = dialect.data.parser == ParserClass::Trino || dialect.is_tsql();
-    let checked = dialect.is_tsql().then(|| tokens.clone());
-    let parser = Parser::new(dialect.clone(), *options);
+    // Trino's routine parser fails, rather than stops, where a block is cut
+    let cuts = dialect.data.parser == ParserClass::Trino;
     let mut open = false;
-    let mut result = parser.and_then(|parser| parser.parse(tokens, sql));
-    if let (Err(_), Some(checked)) = (&result, checked)
-        && !(probe && begins && cuts)
-        && let Ok(Some((parser, mut tokens))) = dialect.tsql_fallback(&checked, sql, *options)
-    {
-        let [first, last] = around;
-        if let (Some(token), Some(comments)) = (tokens.first_mut(), first) {
-            token.comments = comments;
-        }
-        if let (Some(token), Some(comments)) = (tokens.last_mut(), last) {
-            token.comments = comments;
-        }
-        add(&mut tokens);
-        result = parser.parse(tokens, sql).or(result);
-    }
+    let result = Parser::new(dialect.clone(), *options).and_then(|p| p.parse(tokens, sql));
     let trees = result.map(|(ast, mut statements)| {
         if probe {
             let last = statements.pop().flatten();

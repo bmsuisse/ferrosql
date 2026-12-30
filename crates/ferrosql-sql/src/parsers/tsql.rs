@@ -1,8 +1,9 @@
 use std::collections::HashMap;
+use std::ops::Range;
 
 use super::{ColumnOperatorFn, FunctionFn, Key, ModifierFn, ParseFn, ParserPort, RangeFn, Table};
 use crate::ast::{DType, Kind, NodeId, Value};
-use crate::dialects::{Dialect, TokenSet, helpers};
+use crate::dialects::{Dialect, TokenSet, helpers, statement_word};
 use crate::errors::SqlglotError;
 use crate::expressions::{Name, PyScalar};
 use crate::parser::query::TableArgs;
@@ -244,11 +245,19 @@ fn parse_execute(p: &mut Parser) -> Res {
             p.retreat(index);
         }
     }
-    let this = p.parse_table(TableArgs {
-        schema: true,
-        ..Default::default()
+    // `EXEC ('..')` is SQL, not the name of a procedure
+    let this = match p.is_tsql() && p.peek(TokenType::L_PAREN) {
+        true => p.parse_primary()?,
+        false => p.parse_table(TableArgs {
+            schema: true,
+            ..Default::default()
+        })?,
+    };
+    // The next statement is no argument
+    let expressions = p.parse_csv(|p| match p.reserved() {
+        true => Ok(None),
+        false => p.parse_expression(),
     })?;
-    let expressions = p.parse_csv(|p| p.parse_expression())?;
     let execute = node!(p, Kind::Execute, this, expressions, return_status)?;
     if !p.ast.name(execute).eq_ignore_ascii_case("sp_executesql") {
         return Ok(Some(execute));
@@ -455,7 +464,13 @@ pub(crate) fn destructive(tokens: &[Token], i: usize) -> Option<&'static str> {
     let kept = |object: &str, part: &str| next == part && i > 1 && word(i - 2) == object;
     let keyword = match word(i).as_str() {
         "DELETE" if !matches!(next.as_str(), "CASCADE" | "NO" | "SET" | "RESTRICT") => "DELETE",
-        "DROP" if !kept("ROLE", "MEMBER") && !kept("LOGIN", "CREDENTIAL") => "DROP",
+        "DROP"
+            if !kept("ROLE", "MEMBER")
+                && !kept("LOGIN", "CREDENTIAL")
+                && !drops_property(tokens, i) =>
+        {
+            "DROP"
+        }
         // Not the function
         "TRUNCATE" if next != "(" => "TRUNCATE",
         "ALTER" if next == "TABLE" => "ALTER",
@@ -484,95 +499,489 @@ pub(crate) fn destructive(tokens: &[Token], i: usize) -> Option<&'static str> {
         && !option
         && !matches!(
             previous.as_str(),
-            "," | "." | "@" | "GRANT" | "DENY" | "REVOKE"
+            "," | "." | "@" | "GRANT" | "DENY" | "REVOKE" | "|>"
         ))
     .then_some(keyword)
 }
 
-/// The tokens which start a new statement although no `;` is before them: a block's `END`, what
-/// follows it, `ELSE`, `GO` on its own line and what follows `SET x ON`.
-// ponytail: other statements need a `;`, and are a parse error without one.
-pub(crate) fn statement_breaks(tokens: &[Token]) -> Vec<usize> {
-    let is = |at: usize, words: &[&str]| {
+/// The words which make no `BEGIN` before them a block.
+pub const NOT_BLOCKS: &[&str] = &[
+    "TRAN",
+    "TRANSACTION",
+    "DISTRIBUTED",
+    "DIALOG",
+    "CONVERSATION",
+];
+
+/// The text of `token` as a keyword: a quoted token is none.
+pub fn keyword(token: &Token) -> &[u8] {
+    match token.token_type {
+        TokenType::STRING
+        | TokenType::IDENTIFIER
+        | TokenType::NATIONAL_STRING
+        | TokenType::RAW_STRING
+        | TokenType::HEREDOC_STRING
+        | TokenType::UNICODE_STRING
+        | TokenType::UNICODE_IDENTIFIER => b"",
+        _ => token.text.as_bytes(),
+    }
+}
+
+/// Whether the token at `at` is the keyword `word`.
+fn is(tokens: &[Token], at: usize, word: &str) -> bool {
+    tokens
+        .get(at)
+        .is_some_and(|token| keyword(token).eq_ignore_ascii_case(word.as_bytes()))
+}
+
+/// The word at `i`, if a statement can start with it there.
+pub(crate) fn starter(tokens: &[Token], i: usize) -> Option<&'static str> {
+    let token = tokens.get(i)?;
+    if i > 0 && tokens[i - 1].token_type == TokenType::DOT {
+        return None;
+    }
+    let text = keyword(token);
+    let Some(word) = statement_word(text) else {
+        // One token to the tokenizer
+        return text
+            .eq_ignore_ascii_case(b"UPDATE STATISTICS")
+            .then_some("UPDATE");
+    };
+    // Where an operand or a name stands, no statement starts: `SELECT a, copy INTO #t`
+    if let Some(last) = i.checked_sub(1)
+        && word != "GO"
+        // a reserved word on its own line is a statement after a stray comma, not a name
+        && (expects_operand(tokens, last) && (!reserved(word) || tokens[last].line == token.line)
+            || tokens[last].token_type == TokenType::ALIAS && !reserved(word))
+    {
+        return None;
+    }
+    let next = tokens.get(i + 1);
+    let starts = match word {
+        // Not reserved, or `ADD` of an `ALTER`: what follows says whether a statement starts
+        "ADD" => ["SIGNATURE", "SENSITIVITY", "COUNTER"]
+            .iter()
+            .any(|word| is(tokens, i + 1, word)),
+        "BULK" => is(tokens, i + 1, "INSERT"),
+        "COPY" => is(tokens, i + 1, "INTO"),
+        "DISABLE" | "ENABLE" => is(tokens, i + 1, "TRIGGER"),
+        // Not reserved: only on a line of its own, `SELECT 1 explain` names a column
+        "EXPLAIN" => {
+            i > 0
+                && tokens[i - 1].line < token.line
+                && tokens[i - 1].token_type != TokenType::ALIAS
+                && ["SELECT", "WITH", "WITH_RECOMMENDATIONS"]
+                    .iter()
+                    .any(|word| is(tokens, i + 1, word))
+        }
+        "GET" | "MOVE" => is(tokens, i + 1, "CONVERSATION"),
+        "RECEIVE" => next.is_some_and(|next| {
+            let text = next.text.as_bytes();
+            is(tokens, i + 1, "TOP")
+                || matches!(text.first(), Some(b'*' | b'@'))
+                || ["conversation_", "message_", "service_"]
+                    .iter()
+                    .any(|prefix| {
+                        text.get(..prefix.len())
+                            .is_some_and(|start| start.eq_ignore_ascii_case(prefix.as_bytes()))
+                    })
+        }),
+        "RENAME" => is(tokens, i + 1, "OBJECT") || is(tokens, i + 1, "DATABASE"),
+        "SEND" => is(tokens, i + 1, "ON") && is(tokens, i + 2, "CONVERSATION"),
+        "GO" => i == 0 || tokens[i - 1].line < token.line,
+        "DROP" => !drops_property(tokens, i),
+        // `DROP TABLE IF EXISTS t` is no `IF`: its `EXISTS` takes a query in parentheses
+        "IF" => !is(tokens, i + 1, "EXISTS") || is(tokens, i + 2, "("),
+        // A cursor's, not `OFFSET`'s `FETCH FIRST 1 ROWS ONLY`
+        "FETCH" => {
+            is(tokens, i + 2, "FROM") || !(is(tokens, i + 3, "ROWS") || is(tokens, i + 3, "ROW"))
+        }
+        // Not reserved: with its number, or alone where it names nothing, unlike in `SELECT throw`
+        // and `FROM t throw` on one line
+        "THROW" => {
+            use TokenType::{ALIAS, BEGIN, COMMA, END, FROM, JOIN, SELECT, SEMICOLON};
+            let names =
+                |at: usize| matches!(tokens[at].token_type, ALIAS | COMMA | FROM | JOIN | SELECT);
+            let joined = i > 0 && tokens[i - 1].line == token.line;
+            let alias = joined && !matches!(tokens[i - 1].token_type, BEGIN | END | SEMICOLON) && {
+                // The head of `FROM s.t throw`, as `TRUNCATE TABLE s.t THROW` names nothing
+                let mut head = i - 1;
+                while head >= 2 && tokens[head - 1].token_type == TokenType::DOT {
+                    head -= 2;
+                }
+                names(i - 1) || head > 0 && names(head - 1)
+            };
+            next.map_or(!alias, |next| match next.token_type {
+                SEMICOLON | END => !alias,
+                TokenType::NUMBER => true,
+                _ => next.text.as_bytes().first() == Some(&b'@'),
+            })
+        }
+        // A common table, not `WITH (NOLOCK)`
+        "WITH" => {
+            is(tokens, i + 1, "XMLNAMESPACES")
+                || is(tokens, i + 2, "AS") && is(tokens, i + 3, "(")
+                || is(tokens, i + 2, "(") && !is(tokens, i + 1, "(")
+        }
+        _ => true,
+    };
+    starts.then_some(word)
+}
+
+/// Whether an operand or a name follows `tokens[at]`.
+fn expects_operand(tokens: &[Token], at: usize) -> bool {
+    use TokenType::*;
+    match tokens[at].token_type {
+        COMMA | L_PAREN | SELECT | DISTINCT | WHERE | HAVING | ORDER_BY | GROUP_BY | FROM
+        | JOIN | INTO | SET | WHEN | THEN | CASE | AND | OR | NOT | EQ | NEQ | LT | LTE | GT
+        | GTE | PLUS | DASH | SLASH | MOD | AMP | PIPE | CARET | DPIPE | LIKE | IN | BETWEEN => {
+            true
+        }
+        // a product's, not `SELECT *`
+        STAR => at > 0 && matches!(tokens[at - 1].token_type, VAR | IDENTIFIER | STRING),
+        NUMBER => at > 0 && is(tokens, at - 1, "TOP"),
+        _ => false,
+    }
+}
+
+/// Whether T-SQL reserves this word of `statement_word`, so it names nothing unquoted.
+fn reserved(word: &str) -> bool {
+    !matches!(
+        word,
+        "COPY"
+            | "DISABLE"
+            | "ENABLE"
+            | "EXPLAIN"
+            | "GET"
+            | "MOVE"
+            | "RECEIVE"
+            | "RENAME"
+            | "SEND"
+            | "THROW"
+    )
+}
+
+/// `DROP` before these drops a property or a part, no object: `ALTER COLUMN c DROP PERSISTED`.
+fn drops_property(tokens: &[Token], i: usize) -> bool {
+    [
+        "(",
+        "PERSISTED",
+        "MASKED",
+        "NOT",
+        "ROWGUIDCOL",
+        "SPARSE",
+        "HIDDEN",
+        "STATISTICAL_SEMANTICS",
+    ]
+    .iter()
+    .any(|word| is(tokens, i + 1, word))
+}
+
+/// Whether what starts at `i` is a part of `CREATE SCHEMA`, not a statement after it.
+pub(crate) fn schema_element(tokens: &[Token], i: usize) -> bool {
+    ["GRANT", "DENY", "REVOKE"]
+        .iter()
+        .any(|word| is(tokens, i, word))
+        || is(tokens, i, "CREATE") && (is(tokens, i + 1, "TABLE") || is(tokens, i + 1, "VIEW"))
+}
+
+/// The end of the procedure's name where a batch starts with a call without `EXEC`, as
+/// `sp_who` or `db.dbo.p 'x', 1`. `first`: `tokens` starts the script.
+pub(crate) fn batch_call(tokens: &[Token], i: usize, first: bool) -> Option<usize> {
+    use TokenType::{IDENTIFIER, NATIONAL_STRING, NUMBER, PARAMETER, SEMICOLON, STRING, VAR};
+    let is_type = |at: usize, types: &[TokenType]| {
         tokens
             .get(at)
-            .is_some_and(|t| words.iter().any(|w| t.text.eq_ignore_ascii_case(w)))
+            .is_some_and(|token| types.contains(&token.token_type))
     };
-    let mut breaks = Vec::new();
-    // `true` for a `BEGIN` block, `false` for a `CASE`
-    let mut open = Vec::new();
-    // A trigger is a `Command`: no breaks before its first `;`
-    let mut trigger = false;
-    for (i, token) in tokens.iter().enumerate() {
-        if i > 0 && tokens[i - 1].token_type == TokenType::SEMICOLON {
-            trigger = false;
+    if !(first && i == 0 || after_go(tokens, i))
+        || !is_type(i, &[VAR, IDENTIFIER])
+        || starter(tokens, i).is_some()
+        || labels(tokens, i)
+    {
+        return None;
+    }
+    let mut end = i + 1;
+    while is_type(end, &[TokenType::DOT]) {
+        while is_type(end, &[TokenType::DOT]) {
+            end += 1;
         }
-        if i > 0 && is(i, &["TRIGGER"]) && is(i - 1, &["CREATE", "ALTER"]) {
-            trigger = true;
-        }
-        if trigger && !is(i, &["GO"]) {
-            continue;
-        }
-        match token.token_type {
-            TokenType::CASE => open.push(false),
-            TokenType::ELSE if open.last() != Some(&false) => breaks.push(i),
-            TokenType::BEGIN
-                if !is(
-                    i + 1,
-                    &[
-                        "TRAN",
-                        "TRANSACTION",
-                        "DISTRIBUTED",
-                        "DIALOG",
-                        "CONVERSATION",
-                    ],
-                ) =>
-            {
-                open.push(true);
-                // `SET NOCOUNT ON BEGIN TRY`
-                if i > 0 && is(i + 1, &["TRY"]) && !is(i - 1, &["AS", "BEGIN", "ELSE"]) {
-                    breaks.push(i);
+        end += 1;
+    }
+    let argument = [
+        VAR,
+        IDENTIFIER,
+        STRING,
+        NATIONAL_STRING,
+        NUMBER,
+        PARAMETER,
+        SEMICOLON,
+    ];
+    (end <= tokens.len()
+        && (end == tokens.len() || is_type(end, &argument) || follows(tokens, end)))
+    .then_some(end)
+}
+
+/// Whether `label:` is at `i`. The `:` of `JSON_OBJECT(a:b)` follows a `(` or `,`, or precedes a
+/// value.
+pub(crate) fn labels(tokens: &[Token], i: usize) -> bool {
+    let is_type = |at: usize, types: &[TokenType]| {
+        tokens
+            .get(at)
+            .is_some_and(|token| types.contains(&token.token_type))
+    };
+    is_type(i + 1, &[TokenType::COLON])
+        && !(i > 0
+            && is_type(
+                i - 1,
+                &[TokenType::L_PAREN, TokenType::COMMA, TokenType::DOT],
+            ))
+        && tokens.get(i).is_some_and(|token| {
+            keyword(token)
+                .first()
+                .is_some_and(|&first| first.is_ascii_alphabetic() || first == b'_')
+        })
+        && (tokens.get(i + 2).is_none()
+            || is_type(i + 2, &[TokenType::SEMICOLON])
+            || starter(tokens, i + 2).is_some()
+            || is_type(i + 3, &[TokenType::COLON]))
+}
+
+/// Whether the token at `i` is on a line after a `GO [count]`, where a batch starts.
+fn after_go(tokens: &[Token], i: usize) -> bool {
+    let Some(last) = i.checked_sub(1) else {
+        return false;
+    };
+    let count = tokens[last].token_type == TokenType::NUMBER;
+    tokens
+        .get(i)
+        .is_some_and(|token| token.line > tokens[last].line)
+        && last
+            .checked_sub(usize::from(count))
+            .is_some_and(|go| starter(tokens, go) == Some("GO"))
+}
+
+/// Whether a statement may follow another at `i` with no `;` between them.
+pub(crate) fn follows(tokens: &[Token], i: usize) -> bool {
+    starter(tokens, i).is_some()
+        || labels(tokens, i)
+        || after_go(tokens, i)
+        || tokens.get(i).is_some_and(|token| {
+            matches!(
+                token.token_type,
+                TokenType::COMMAND | TokenType::RENAME | TokenType::SHOW // a word of T-SQL's is `starter`'s to say
+            ) && statement_word(keyword(token)).is_none()
+                && !(i > 0 && expects_operand(tokens, i - 1))
+        })
+}
+
+/// Whether `tokens[from]` defines a procedure, function or trigger, whose body runs to a `GO`.
+pub fn defines_module(tokens: &[Token], from: usize) -> bool {
+    let at = from + 1 + 2 * usize::from(is(tokens, from + 1, "OR"));
+    // `GRANT CREATE PROCEDURE TO u` is a permission
+    let permission = from > 0
+        && (["GRANT", "DENY", "REVOKE", ","]
+            .iter()
+            .any(|word| is(tokens, from - 1, word))
+            || from > 1 && is(tokens, from - 2, "OPTION") && is(tokens, from - 1, "FOR"));
+    !permission
+        && (is(tokens, from, "CREATE") || is(tokens, from, "ALTER"))
+        && ["PROC", "PROCEDURE", "FUNCTION", "TRIGGER"]
+            .iter()
+            .any(|word| is(tokens, at, word))
+}
+
+/// Whether the batch ends at `i`.
+pub fn is_go(tokens: &[Token], i: usize) -> bool {
+    starter(tokens, i) == Some("GO")
+}
+
+/// Where the statement which starts at `from` and is kept as written ends.
+pub(crate) fn command_end(tokens: &[Token], from: usize) -> usize {
+    // To its batch's end: `modules` has cut the chunk where a body is read
+    if defines_module(tokens, from) {
+        return batch_end(tokens, from);
+    }
+    let mut permission = ["GRANT", "DENY", "REVOKE"]
+        .iter()
+        .any(|word| is(tokens, from, word));
+    let schema = is(tokens, from, "CREATE") && is(tokens, from + 1, "SCHEMA");
+    let alter = is(tokens, from, "ALTER");
+    let definition = alter || is(tokens, from, "CREATE");
+    let (mut depth, mut cases, mut listed, mut acted) = (0_usize, 0_usize, permission, false);
+    // a common table's query is still to come
+    let mut cte = false;
+    for i in from + 1..tokens.len() {
+        match tokens[i].token_type {
+            TokenType::L_PAREN => depth += 1,
+            TokenType::R_PAREN => depth = depth.saturating_sub(1),
+            TokenType::CASE => cases += 1,
+            TokenType::END if cases > 0 => cases -= 1,
+            TokenType::SEMICOLON => return i,
+            _ if depth > 0 || cases > 0 => {}
+            _ => {
+                listed &= !(is(tokens, i, "TO") || is(tokens, i, "FROM"));
+                if !follows(tokens, i) {
+                    continue;
                 }
-            }
-            TokenType::END if !is(i + 1, &["CONVERSATION"]) => {
-                // `GENERATED ALWAYS AS ROW END` closes nothing
-                if !(i > 0 && is(i - 1, &["ROW"])) && open.pop() == Some(true) {
-                    let after = i + 1 + usize::from(is(i + 1, &["TRY", "CATCH"]));
-                    breaks.push(i);
-                    if tokens
-                        .get(after)
-                        .is_some_and(|t| t.token_type != TokenType::SEMICOLON)
-                    {
-                        breaks.push(after);
-                    }
+                let word = starter(tokens, i);
+                // `GENERATED ALWAYS AS ROW END`
+                let generated = i >= 3 && is(tokens, i - 3, "ALWAYS");
+                if matches!(word, Some("END" | "ELSE")) && !generated {
+                    return i;
                 }
+                let after = |words: &[&str]| words.iter().any(|word| is(tokens, i - 1, word));
+                let next = |words: &[&str]| words.iter().any(|word| is(tokens, i + 1, word));
+                // `ALTER .. SET`, `.. DROP` and `.. ALTER COLUMN`
+                let action = alter
+                    && !acted
+                    && match word {
+                        Some("SET" | "DISABLE" | "ENABLE") => true,
+                        // No `ALTER` drops a table, a view, a module and the like
+                        Some("DROP") => !next(&[
+                            "TABLE",
+                            "VIEW",
+                            "PROC",
+                            "PROCEDURE",
+                            "FUNCTION",
+                            "TRIGGER",
+                            "DATABASE",
+                            "SCHEMA",
+                        ]),
+                        // the first clause of `ALTER TABLE t ALTER x`, or one which names its
+                        // part; `ALTER INDEX i ON t` is a statement
+                        Some("ALTER") => {
+                            let mut name = from + 2;
+                            while is(tokens, name + 1, ".") {
+                                name += 2;
+                            }
+                            is(tokens, from + 1, "TABLE") && i == name + 1
+                                || next(&["COLUMN", "INDEX", "FILTER", "BLOCK"])
+                                    && !(next(&["INDEX"]) && is(tokens, i + 3, "ON"))
+                        }
+                        _ => false,
+                    };
+                acted |= action;
+                // not the `GRANT` of `WITH GRANT OPTION`
+                let element = schema && !is(tokens, i - 1, "WITH") && schema_element(tokens, i);
+                if element {
+                    permission = !is(tokens, i, "CREATE");
+                    listed = permission;
+                }
+                let part = listed
+                    || element
+                    || generated
+                    // `SET x = ROLLBACK`: a value
+                    || tokens[i - 1].token_type == TokenType::EQ
+                    || action
+                    // `DECLARE c CURSOR FOR SELECT .. FOR UPDATE`, `.. UNION SELECT`
+                    || after(&["FOR", "UNION", "EXCEPT", "INTERSECT"])
+                    || after(&["ALL"]) && is(tokens, i - 2, "UNION")
+                    || alter && word == Some("ROLLBACK") && after(&["WITH"])
+                    // `OFFSET 0 ROWS FETCH NEXT ..`
+                    || word == Some("FETCH") && after(&["ROW", "ROWS"])
+                    // `BULK INSERT`, `EXPLAIN SELECT`, `ALTER RESOURCE GOVERNOR RECONFIGURE`, `WITH NO REVERT`
+                    || after(&["WITH_RECOMMENDATIONS", "GOVERNOR", "NO"])
+                    // not a table of these names
+                    || after(&["BULK", "EXPLAIN"]) && (i - 1 == from || starter(tokens, i - 1).is_some())
+                    // `TO u WITH GRANT OPTION`
+                    || permission && after(&["WITH"])
+                    // `ALTER PARTITION FUNCTION f() MERGE RANGE (1)`
+                    || alter && is(tokens, i + 1, "RANGE")
+                    // `CREATE VIEW v AS SELECT`, `ON DELETE CASCADE`, a policy's `BEFORE DELETE`
+                    || definition && after(&["AS", "BEFORE", "AFTER"])
+                    || definition && after(&["ON"]) && matches!(word, Some("DELETE" | "UPDATE"));
+                // `DECLARE c CURSOR FOR WITH x AS (..) SELECT ..`
+                let query = cte
+                    && tokens[i - 1].token_type == TokenType::R_PAREN
+                    && matches!(
+                        word,
+                        Some("SELECT" | "INSERT" | "UPDATE" | "DELETE" | "MERGE")
+                    );
+                if !part && !query {
+                    return i;
+                }
+                cte = word == Some("WITH") || cte && !query;
             }
-            TokenType::COMMAND if is(i, &["GO"]) && (i == 0 || tokens[i - 1].line < token.line) => {
-                trigger = false;
-                // `GO 5` repeats the batch
-                let count =
-                    usize::from(tokens.get(i + 1).is_some_and(|t| {
-                        t.line == token.line && t.token_type == TokenType::NUMBER
-                    }));
-                breaks.extend([i, i + 1 + count]);
-            }
-            _ if i > 2
-                && is(i - 3, &["SET"])
-                && is(i - 1, &["ON", "OFF"])
-                && (destructive(tokens, i).is_some() || is(i, &["SET", "BEGIN"])) =>
-            {
-                breaks.push(i)
-            }
-            _ => {}
         }
     }
-    breaks
+    tokens.len()
+}
+
+fn batch_end(tokens: &[Token], from: usize) -> usize {
+    (from + 1..tokens.len())
+        .find(|&i| starter(tokens, i) == Some("GO"))
+        .unwrap_or(tokens.len())
+}
+
+/// The chunks of a script's triggers and altered modules, which are kept as written: the ranges
+/// which no `;` splits, and where the head ends of each whose body is read, as it holds a condition
+/// or a statement which drops or deletes.
+pub(crate) fn modules(tokens: &[Token]) -> (Vec<Range<usize>>, Vec<usize>) {
+    let (mut kept, mut heads) = (Vec::new(), Vec::new());
+    let mut done = 0;
+    for from in 0..tokens.len() {
+        if from < done || !defines_module(tokens, from) {
+            continue;
+        }
+        // A procedure or function which is created is read
+        let or = 2 * usize::from(is(tokens, from + 1, "OR"));
+        let altered = is(tokens, from, "ALTER") && !(from > 0 && is(tokens, from - 1, "OR"));
+        if !altered && !is(tokens, from + 1 + or, "TRIGGER") {
+            continue;
+        }
+        done = batch_end(tokens, from);
+        let head = (from + 1..done).find(|&i| {
+            // looked at first, as what follows may be many `;`
+            if !is(tokens, i, "AS") {
+                return false;
+            }
+            let mut body = i + 1;
+            while tokens
+                .get(body)
+                .is_some_and(|token| token.token_type == TokenType::SEMICOLON)
+            {
+                body += 1;
+            }
+            // `AS THROW` is no alias here
+            let starts = follows(tokens, body) || is(tokens, body, "BEGIN");
+            starts || is(tokens, body, "THROW")
+        });
+        let read = head.filter(|&head| {
+            (head..done).any(|i| {
+                destructive(tokens, i).is_some()
+                    || matches!(starter(tokens, i), Some("IF" | "WHILE"))
+            })
+        });
+        match read {
+            Some(head) => heads.push(head + 1),
+            None => kept.push(from..done),
+        }
+    }
+    (kept, heads)
+}
+
+/// `UPDATE(a)` of a trigger's condition is a function, the statement follows no `NOT`, `AND`, `OR`,
+/// `IF` or `(` and is followed by no `(`.
+pub(crate) fn mark_update_functions(tokens: &mut [Token]) {
+    for at in 1..tokens.len().saturating_sub(1) {
+        if tokens[at].token_type == TokenType::UPDATE
+            && tokens[at + 1].token_type == TokenType::L_PAREN
+            && (is(tokens, at - 1, "IF")
+                || matches!(
+                    tokens[at - 1].token_type,
+                    TokenType::NOT | TokenType::AND | TokenType::OR | TokenType::L_PAREN
+                ))
+        {
+            tokens[at].token_type = TokenType::VAR;
+        }
+    }
 }
 
 /// `BEGIN .. END` and `BEGIN TRY .. END TRY BEGIN CATCH .. END CATCH`, after the `BEGIN`.
 fn parse_begin(p: &mut Parser) -> Res<NodeId> {
     let start = p.prev().clone();
-    if p.match_texts(&["DISTRIBUTED", "DIALOG", "CONVERSATION", "ATOMIC"])
+    if p.match_texts(&["DISTRIBUTED", "DIALOG", "CONVERSATION"])
         || (!p.has_curr() && !p.has_next_chunk())
     {
         return p.parse_as_command(&start);
@@ -603,13 +1012,19 @@ fn next_statement(p: &mut Parser) {
     }
 }
 
+impl Parser {
+    /// `END CONVERSATION` ends no block.
+    pub(crate) fn peek_end_conversation(&self) -> bool {
+        self.peek(TokenType::END) && self.next_token().text.eq_ignore_ascii_case("CONVERSATION")
+    }
+}
+
 /// The statements of a block up to and including its `END [suffix]`.
 fn parse_block_statements(p: &mut Parser, suffix: Option<&str>) -> Res<Vec<NodeId>> {
-    p.block_depth += 1;
     let mut statements = Vec::new();
     loop {
         next_statement(p);
-        if p.match_(TokenType::END) {
+        if !p.peek_end_conversation() && p.match_(TokenType::END) {
             if suffix.is_some_and(|suffix| !p.match_text_seq(&[suffix])) {
                 p.raise_error("Mismatched END")?;
             }
@@ -619,31 +1034,48 @@ fn parse_block_statements(p: &mut Parser, suffix: Option<&str>) -> Res<Vec<NodeI
             }
             break;
         }
-        let index = p.index;
+        if !statements.is_empty() && !p.may_follow() {
+            p.raise_error("Expected END")?;
+        }
+        let from = (p.chunk_index, p.index);
         let statement = match p.has_curr() {
             true => p.parse_statement()?,
             false => None,
         };
         // A comment's `;` leaves a chunk of its own.
         match statement {
-            Some(statement) if index != p.index || !p.has_curr() => statements.push(statement),
+            Some(statement) if from != (p.chunk_index, p.index) || !p.has_curr() => {
+                statements.push(statement);
+            }
             _ => {
                 p.raise_error("Expected END")?;
                 break;
             }
         }
     }
-    p.block_depth -= 1;
     Ok(statements)
 }
 
-/// The body of an `IF` or `WHILE` inside a block: one statement, or up to its own `END`.
-pub(crate) fn parse_nested_body(p: &mut Parser) -> Res<NodeId> {
-    next_statement(p);
-    let mut statements = match p.match_block_begin() {
-        true => parse_block_statements(p, None)?,
-        false => p.parse_statement()?.into_iter().collect(),
-    };
+/// The body of an `IF` or `WHILE`: in T-SQL one statement, or up to its own `END`.
+pub(crate) fn parse_body(p: &mut Parser) -> Res<NodeId> {
+    if !p.is_tsql() {
+        return p.parse_block();
+    }
+    // `IF @a = 1; DELETE FROM t` is no T-SQL: the body follows without a `;`
+    if !p.has_curr() {
+        p.raise_error("Expected a statement")?;
+    }
+    if p.match_block_begin() {
+        return parse_to_end(p);
+    }
+    let mut statements: Vec<NodeId> = p.parse_statement()?.into_iter().collect();
+    statements.push(make!(p.ast, Kind::EndStatement));
+    node!(p, Kind::Block, expressions = statements)
+}
+
+/// The statements of a block whose `BEGIN` is read.
+pub(crate) fn parse_to_end(p: &mut Parser) -> Res<NodeId> {
+    let mut statements = parse_block_statements(p, None)?;
     statements.push(make!(p.ast, Kind::EndStatement));
     node!(p, Kind::Block, expressions = statements)
 }
@@ -862,13 +1294,34 @@ fn parse_if(p: &mut Parser) -> Res {
         true => p.parse_tsql_condition()?,
         false => p.parse_wrapped(true, |p| p.parse_expression())?,
     };
-    let on_true = p.parse_block()?;
-    // In a nested block the `ELSE` of a `BEGIN .. END` body starts its own chunk.
-    if p.block_depth > 0 && !p.has_curr() && p.next_chunk_starts(TokenType::ELSE) {
-        p.advance_chunk();
+    let on_true = parse_body(p)?;
+    // An `ELSE` after a `;` starts its own chunk, after that of the `;`'s comments
+    if p.is_tsql() && !p.has_curr() {
+        let ahead = p.chunks[p.chunk_index..].iter();
+        let empty = |chunk: &&Vec<Token>| {
+            chunk
+                .iter()
+                .all(|token| token.token_type == TokenType::SEMICOLON)
+        };
+        let skipped: Vec<String> = ahead
+            .clone()
+            .take_while(empty)
+            .flatten()
+            .flat_map(|token| token.comments.clone())
+            .collect();
+        let count = ahead.clone().take_while(empty).count();
+        if ahead
+            .clone()
+            .nth(count)
+            .and_then(|chunk| chunk.first())
+            .is_some_and(|token| token.token_type == TokenType::ELSE)
+        {
+            (0..=count).for_each(|_| p.advance_chunk());
+            p.ast.add_comments(on_true, &skipped, false);
+        }
     }
     let on_false = match p.match_(TokenType::ELSE) {
-        true => Value::from(p.parse_block()?),
+        true => Value::from(parse_body(p)?),
         false => Value::Bool(false),
     };
     node!(p, Kind::IfBlock, this, true = on_true, false = on_false).map(Some)

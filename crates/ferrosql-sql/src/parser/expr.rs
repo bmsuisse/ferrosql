@@ -128,6 +128,10 @@ impl Parser {
         if explicit && self.curr_type() != TokenType::ALIAS {
             return Ok(this);
         }
+        // A T-SQL `IF` is a statement and takes no alias
+        if self.script && this.is_some_and(|this| self.ast.is(this, Kind::IfBlock)) {
+            return Ok(this);
+        }
         if self.tables.default_id_var && !self.tables.alias_start_tokens.contains(self.curr_type())
         {
             return Ok(this);
@@ -139,6 +143,13 @@ impl Parser {
         }
         // WINDOW is an id var token, so it is excluded from aliases.
         if self.can_parse_named_window() || self.can_parse_insert() {
+            return Ok(this);
+        }
+        if self.reserved() {
+            return Ok(this);
+        }
+        // `OUTPUT inserted.a DEFAULT VALUES`
+        if self.curr_type() == TokenType::DEFAULT && self.next_type() == TokenType::VALUES {
             return Ok(this);
         }
 
@@ -168,6 +179,10 @@ impl Parser {
         }
 
         let Some(alias) = alias else {
+            // `AS` names what follows: a statement's word there is no alias
+            if any_token && self.script && self.reserved() {
+                self.raise_error("Expected an alias")?;
+            }
             return Ok(this);
         };
         comments.extend(self.ast.pop_comments(alias));

@@ -1366,7 +1366,10 @@ impl Parser<'_> {
                 self.nodes[found as usize].at = token.kind as u8;
                 found
             }
-            T::Star => self.push(N::Star, 1, start, NONE, NONE),
+            // `x > * REPLACE`: the parser reads the word as the star's, not as an alias
+            T::Star if !matches!(self.kind(), T::Name | T::Quoted | T::As) => {
+                self.push(N::Star, 1, start, NONE, NONE)
+            }
             T::Minus => {
                 if !matches!(
                     self.kind(),

@@ -20,10 +20,11 @@ pub use generator_flags::{FlagValue, Flags};
 use crate::ast::{Ast, Kind, NodeId};
 use crate::athena::athena_tokenize;
 use crate::dialect_tokenizers::tokenizer_config;
-use crate::errors::{ParseError, SqlglotError as Error, merge_errors};
+use crate::errors::{ErrorLevel, ParseError, SqlglotError as Error, merge_errors};
 use crate::helper::{BoolOrStr, to_bool};
 use crate::optimizer::schema::MappingSchema;
 use crate::parser::{Parser, ParserOptions, class_repr};
+use crate::parsers::tsql::keyword;
 use crate::tokenizer_core::cached;
 use crate::tokens::{Token, TokenType, TokenizerConfig};
 
@@ -526,57 +527,111 @@ impl Dialect {
         if self.data.parser == ParserClass::Athena {
             return crate::parsers::athena::parse(kind, self.tokenize(sql)?, sql, options);
         }
-        let mut parser = Parser::new(self.clone(), options)?;
-        if self.data.parser == ParserClass::DAX {
-            parser.schema = schema.cloned();
-        }
-        let tokens = self.tokenize(sql)?;
-        let checked = self.is_tsql().then(|| tokens.clone());
-        let run = |parser: Parser, tokens| match kind {
-            Some(kind) => parser.parse_into(kind, tokens, sql),
-            None => parser.parse(tokens, sql),
-        };
-        match (run(parser, tokens), checked) {
-            (Err(Error::Parse(error)), Some(checked)) => {
-                match self.tsql_fallback(&checked, sql, options)? {
-                    Some((parser, tokens)) => run(parser, tokens).map_err(|_| Error::Parse(error)),
-                    None => Err(Error::Parse(error)),
-                }
+        let run = |mut parser: Parser, tokens| {
+            if self.data.parser == ParserClass::DAX {
+                parser.schema = schema.cloned();
             }
-            (result, _) => result,
+            match kind {
+                Some(kind) => parser.parse_into(kind, tokens, sql),
+                None => parser.parse(tokens, sql),
+            }
+        };
+        self.read_script(sql, options, self.script_tokens(sql)?, run)
+    }
+
+    /// [`Self::parse`] of `tokens`, which [`Self::script_tokens`] gave for `sql`.
+    pub fn parse_tokens(
+        &self,
+        sql: &str,
+        options: ParserOptions,
+        tokens: Vec<Token>,
+    ) -> Result<(Ast, Vec<Option<NodeId>>), Error> {
+        self.read_script(sql, options, tokens, |parser, tokens| {
+            parser.parse(tokens, sql)
+        })
+    }
+
+    /// `IGNORE` and `WARN` never raise for T-SQL: a script which cannot be read and may change
+    /// data or holds a condition is kept as written, as reading it leniently drops parts of it.
+    fn read_script(
+        &self,
+        sql: &str,
+        options: ParserOptions,
+        tokens: Vec<Token>,
+        run: impl Fn(Parser, Vec<Token>) -> Result<(Ast, Vec<Option<NodeId>>), Error>,
+    ) -> Result<(Ast, Vec<Option<NodeId>>), Error> {
+        if !self.is_tsql() || !matches!(options.error_level, ErrorLevel::Ignore | ErrorLevel::Warn)
+        {
+            return run(Parser::new(self.clone(), options)?, tokens);
         }
+        let strict = ParserOptions {
+            error_level: ErrorLevel::Raise,
+            ..options
+        };
+        // What a failed attempt logs is dropped
+        let mut logs = Vec::new();
+        let read = crate::log::quietly(|| {
+            let read = run(Parser::new(self.clone(), strict)?, tokens.clone());
+            logs = crate::log::take();
+            read
+        });
+        let error = match read {
+            Ok(read) => {
+                for (source, message) in logs {
+                    crate::log::log(source, message);
+                }
+                return Ok(read);
+            }
+            Err(error) => error,
+        };
+        let parser = Parser::new(self.clone(), options)?;
+        let guarded = |token| {
+            matches!(
+                statement_word(keyword(token)),
+                Some(
+                    "ALTER" | "DELETE" | "DROP" | "IF" | "MERGE" | "TRUNCATE" | "UPDATE" | "WHILE"
+                )
+            )
+        };
+        if is_plain_query(&tokens) || !tokens.iter().any(guarded) {
+            return run(parser, tokens);
+        }
+        if options.error_level == ErrorLevel::Warn {
+            crate::log::log(crate::log::Source::ParserError, error.to_string());
+        }
+        parser.parse_as_written(&tokens, sql).ok_or(error)
     }
 
     pub fn is_tsql(&self) -> bool {
         matches!(self.data.name, "tsql" | "fabric")
     }
 
-    /// For T-SQL whose `tokens` did not parse and hold no destructive statement to lose: how it
-    /// was read before `BEGIN .. END` and statements without `;` were (docs/fixes.md).
-    pub fn tsql_fallback(
-        &self,
-        tokens: &[Token],
-        sql: &str,
-        options: ParserOptions,
-    ) -> Result<Option<(Parser, Vec<Token>)>, Error> {
-        if !self.is_tsql() || self.custom_tokenizer.is_some() || self.destroys(tokens) {
-            return Ok(None);
+    /// The tokens which the parser reads: T-SQL's without a command's text kept as one string,
+    /// as its statements end where their grammar ends.
+    pub fn script_tokens(&self, sql: &str) -> Result<Vec<Token>, Error> {
+        if !self.is_tsql() || self.custom_tokenizer.is_some() {
+            return self.tokenize(sql);
         }
-        let mut config = self.class_tokenizer_config()?.clone();
-        config.commands.push(TokenType::END);
-        let tokens = TokenizerCore::_init_core(&config).tokenize_once(sql)?;
-        let mut parser = Parser::new(self.clone(), options)?;
-        parser.legacy = true;
-        Ok(Some((parser, tokens)))
+        let key = ["tsql script", "fabric script"][usize::from(self.data.name == "fabric")];
+        let config = self.class_tokenizer_config()?;
+        Ok(cached(
+            key,
+            || {
+                let mut config = config.clone();
+                config.commands.clear();
+                config
+            },
+            |core| core.tokenize_once(sql),
+        )?)
     }
 
-    /// Whether the T-SQL holds, or may hold, a statement which drops or deletes.
-    fn destroys(&self, tokens: &[Token]) -> bool {
-        let first = crate::parsers::tsql::destructive(tokens, 0).is_some();
-        first
-            || Parser::new(self.clone(), ParserOptions::default())
-                .and_then(|mut parser| parser.reject_hidden_statement(tokens))
-                .is_err()
+    /// The tokenizer of [`Self::script_tokens`].
+    pub fn script_config(&self) -> Result<TokenizerConfig, Error> {
+        let mut config = self.tokenizer_config()?.clone();
+        if self.is_tsql() && self.custom_tokenizer.is_none() {
+            config.commands.clear();
+        }
+        Ok(config)
     }
 
     // py: parser.py::Parser.parse_into
@@ -741,6 +796,132 @@ pub fn single_statement(
         }
     };
     Ok((ast, root))
+}
+
+/// Whether no word of `tokens` but a leading `INSERT` or `UPDATE` (and its `SET`), the `SELECT` of
+/// its one query or what belongs to a `CASE` could start a statement or a block. Such T-SQL holds
+/// one statement for each `;`, and the parser reads it as any other dialect's.
+pub(crate) fn is_plain_query(tokens: &[Token]) -> bool {
+    let update = tokens
+        .first()
+        .is_some_and(|first| first.token_type == TokenType::UPDATE);
+    let (mut cases, mut set) = (0_usize, update);
+    // Outside parentheses, `UPDATE` has no query and any other statement one
+    let (mut depth, mut queries) = (0_usize, usize::from(update));
+    tokens
+        .iter()
+        .enumerate()
+        .all(|(i, token)| match token.token_type {
+            TokenType::L_PAREN => {
+                depth += 1;
+                true
+            }
+            TokenType::R_PAREN => {
+                depth = depth.saturating_sub(1);
+                true
+            }
+            TokenType::SELECT | TokenType::VALUES => {
+                let joined = i > 0
+                    && matches!(
+                        tokens[i - 1].token_type,
+                        TokenType::SELECT
+                            | TokenType::UNION
+                            | TokenType::ALL
+                            | TokenType::EXCEPT
+                            | TokenType::INTERSECT
+                    );
+                queries += usize::from(depth == 0 && !joined);
+                queries <= 1
+            }
+            TokenType::INSERT | TokenType::UPDATE if i == 0 => true,
+            TokenType::CASE => {
+                cases += 1;
+                true
+            }
+            TokenType::ELSE => cases > 0,
+            TokenType::END => cases.checked_sub(1).map(|open| cases = open).is_some(),
+            TokenType::SET => std::mem::take(&mut set),
+            // `INSERT INTO t DEFAULT VALUES` may be followed by a query
+            TokenType::DEFAULT => false,
+            TokenType::COLON | TokenType::COMMAND | TokenType::RENAME | TokenType::SHOW => false,
+            // `WITH` is a clause of most queries
+            _ => matches!(statement_word(keyword(token)), None | Some("WITH")),
+        })
+}
+
+/// The word of T-SQL which starts a statement: every one of Microsoft's reference. Those which are
+/// not reserved start one only where `parsers::tsql::starter` says so.
+// https://learn.microsoft.com/en-us/sql/t-sql/statements/statements and its language elements
+pub(crate) fn statement_word(word: &[u8]) -> Option<&'static str> {
+    // It runs for each token of each query
+    let mut upper = [0; 11];
+    let upper = upper.get_mut(..word.len())?;
+    upper.copy_from_slice(word);
+    upper.make_ascii_uppercase();
+    Some(match &*upper {
+        b"ADD" => "ADD",
+        b"ALTER" => "ALTER",
+        b"BACKUP" => "BACKUP",
+        b"BEGIN" => "BEGIN",
+        b"BREAK" => "BREAK",
+        b"BULK" => "BULK",
+        b"CHECKPOINT" => "CHECKPOINT",
+        b"CLOSE" => "CLOSE",
+        b"COMMIT" => "COMMIT",
+        b"CONTINUE" => "CONTINUE",
+        b"COPY" => "COPY",
+        b"CREATE" => "CREATE",
+        b"DBCC" => "DBCC",
+        b"DEALLOCATE" => "DEALLOCATE",
+        b"DECLARE" => "DECLARE",
+        b"DELETE" => "DELETE",
+        b"DENY" => "DENY",
+        b"DISABLE" => "DISABLE",
+        b"DROP" => "DROP",
+        b"ELSE" => "ELSE",
+        b"ENABLE" => "ENABLE",
+        b"END" => "END",
+        b"EXEC" | b"EXECUTE" => "EXECUTE",
+        b"EXPLAIN" => "EXPLAIN",
+        b"FETCH" => "FETCH",
+        b"GET" => "GET",
+        b"GO" => "GO",
+        b"GOTO" => "GOTO",
+        b"GRANT" => "GRANT",
+        b"IF" => "IF",
+        b"INSERT" => "INSERT",
+        b"KILL" => "KILL",
+        b"MERGE" => "MERGE",
+        b"MOVE" => "MOVE",
+        b"OPEN" => "OPEN",
+        b"PRINT" => "PRINT",
+        b"RAISERROR" => "RAISERROR",
+        b"READTEXT" => "READTEXT",
+        b"RECEIVE" => "RECEIVE",
+        b"RECONFIGURE" => "RECONFIGURE",
+        b"RENAME" => "RENAME",
+        b"RESTORE" => "RESTORE",
+        b"RETURN" => "RETURN",
+        b"REVERT" => "REVERT",
+        b"REVOKE" => "REVOKE",
+        b"ROLLBACK" => "ROLLBACK",
+        b"SAVE" => "SAVE",
+        b"SELECT" => "SELECT",
+        b"SEND" => "SEND",
+        b"SET" => "SET",
+        b"SETUSER" => "SETUSER",
+        b"SHUTDOWN" => "SHUTDOWN",
+        b"THROW" => "THROW",
+        b"TRUNCATE" => "TRUNCATE",
+        b"UPDATE" => "UPDATE",
+        b"UPDATETEXT" => "UPDATETEXT",
+        b"USE" => "USE",
+        b"WAITFOR" => "WAITFOR",
+        b"WHILE" => "WHILE",
+        b"WITH" => "WITH",
+        b"WRITETEXT" => "WRITETEXT",
+        _ => return None,
+    })
 }
 
 /// The first of `kinds` which parses, else one error for all of them.

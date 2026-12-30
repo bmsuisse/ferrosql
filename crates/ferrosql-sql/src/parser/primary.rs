@@ -881,6 +881,7 @@ impl Parser {
         let mut expression = self.parse_identifier()?;
         let tokens = tokens.unwrap_or(self.flags.id_var_tokens);
         if expression.is_none()
+            && !self.reserved()
             && ((any_token && self.advance_any(false)) || self.match_set(&tokens))
         {
             let quoted = self.prev_type() == TokenType::STRING;
