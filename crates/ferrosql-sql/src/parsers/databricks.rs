@@ -1,6 +1,6 @@
 use super::hive::{formatted_time, parse_distinct_arg_function};
 use super::{ColumnOperatorFn, FunctionFn, Key, ParseFn, ParserPort, Table, duckdb};
-use crate::ast::{BLOCK_SAMPLE, Kind, MASK_CLAUSE, NodeId, Value};
+use crate::ast::{BLOCK_SAMPLE, FLOW_BY_NAME, Kind, MASK_CLAUSE, NodeId, Value};
 use crate::dialects::{TokenSet, helpers};
 use crate::errors::SqlglotError;
 use crate::expressions::Name;
@@ -89,9 +89,9 @@ fn parse_column_constraint(p: &mut Parser) -> Res {
 /// Clauses of materialized views, streaming tables and row filters, which sqlglot leaves a
 /// `Command`: each is kept as its text, so that the statement around it still parses.
 fn parse_property(p: &mut Parser) -> Res<Vec<NodeId>> {
-    // The same as `AS query`, by the Databricks reference
+    // The query follows without `AS`, and the tables of both are seen
     if p.match_text_seq(&["FLOW", "INSERT", "BY", "NAME"]) {
-        return Ok(Vec::new());
+        return Ok(vec![p.ast.var(Name::Str(FLOW_BY_NAME))?]);
     }
     let index = p.index;
     // The base parser may already be past the `DEFAULT` of `DEFAULT COLLATION`
@@ -183,7 +183,12 @@ fn parse_create(p: &mut Parser) -> Res {
         return Ok(Some(flow));
     }
     p.retreat(index);
-    p.parse_create_base()
+    let create = p.parse_create_base()?;
+    // Databricks' own temporary table stays one
+    if let Some(create) = create {
+        p.note_spark(create);
+    }
+    Ok(create)
 }
 
 fn parse_flow(p: &mut Parser) -> Res {

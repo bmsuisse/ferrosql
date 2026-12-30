@@ -75,6 +75,9 @@ impl GroupSyntax {
     }
 }
 
+/// The property of `CREATE STREAMING TABLE t FLOW INSERT BY NAME query`.
+pub const FLOW_BY_NAME: &str = "FLOW INSERT BY NAME";
+
 /// The meta key of a call that means something else in DuckDB than in Databricks.
 pub const FROM_DUCKDB: &str = "from_duckdb";
 

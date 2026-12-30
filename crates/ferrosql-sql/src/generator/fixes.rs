@@ -175,8 +175,10 @@ impl Generator {
                     return Some(Err(error));
                 }
             }
-            // PostgreSQL 19 has it for window functions
-            ("postgres", Kind::IgnoreNulls) if self.skips_nulls_in_window(id) => {
+            // PostgreSQL 19 has it for window functions, where that version is asked for
+            ("postgres", Kind::IgnoreNulls)
+                if self.given_version_from((19, 0, 0)) && self.skips_nulls_in_window(id) =>
+            {
                 return Some(
                     self.sql_key(id, "this")
                         .map(|this| format!("{this} IGNORE NULLS")),
@@ -290,9 +292,25 @@ impl Generator {
         }
     }
 
+    fn given_version_from(&self, min: (i64, i64, i64)) -> bool {
+        // without one the version is the highest there is
+        self.dialect.version.0 != i64::MAX && self.dialect.version >= min
+    }
+
+    /// Databricks has temporary tables from 18.1 on, and not on dedicated clusters. So a `CTAS`
+    /// stays one where it was written for Databricks or that version is asked for, and is a view,
+    /// which runs everywhere, otherwise.
+    pub(crate) fn keeps_temporary_table(&self, id: NodeId) -> bool {
+        self.ast.child(id, "expression").is_none()
+            || self.marked(id, FROM_SPARK)
+            || self.given_version_from((18, 1, 0))
+    }
+
     /// Databricks has no `IF NOT EXISTS` or `ON COMMIT` on a temporary table, which keeps its rows.
     fn fit_temporary_table(&mut self, id: NodeId) -> Result<(), SqlglotError> {
-        if !self.ast.text(id, "kind").eq_ignore_ascii_case("TABLE") {
+        if !self.ast.text(id, "kind").eq_ignore_ascii_case("TABLE")
+            || !self.keeps_temporary_table(id)
+        {
             return Ok(());
         }
         let Some(properties) = self.ast.child(id, "properties") else {
@@ -1238,7 +1256,10 @@ impl Generator {
             return Some(PropertiesLocation::PostSchema);
         }
         // Fabric Warehouse clusters inside `WITH (..)`
-        if matches!(self.dialect.data.name, "tsql" | "fabric") && node.kind == Kind::ClusterProperty
+        if matches!(self.dialect.data.name, "tsql" | "fabric")
+            && node.kind == Kind::ClusterProperty
+            // `AUTO` and `NONE` write nothing there, which would leave a comma
+            && !self.ast.expressions(id).is_empty()
         {
             return Some(PropertiesLocation::PostWith);
         }

@@ -3,7 +3,7 @@
 use super::properties::found;
 use super::spaced;
 use super::{Expressions, Generator, Identify, Sql, SqlFn, is_space};
-use crate::ast::{Kind, NodeId, Value};
+use crate::ast::{FLOW_BY_NAME, Kind, NodeId, Value};
 use crate::dialects::PropertiesLocation;
 use crate::tokens::TokenType;
 
@@ -436,7 +436,11 @@ impl Generator {
             expression_sql = format!("{begin}{}{expression_sql}", self.sep(" "));
             let body = self.ast.child(id, "expression");
             let is = |kind| body.is_some_and(|body| self.ast.is(body, kind));
-            if !is(Kind::MacroOverloads)
+            let flow = at(PropertiesLocation::PostSchema).iter().any(|&property| {
+                self.ast.is(property, Kind::Var) && self.ast.name(property) == FLOW_BY_NAME
+            });
+            if !flow
+                && !is(Kind::MacroOverloads)
                 && (self.flags.create_function_return_as && self.dialect.data.name != "postgres"
                     || !is(Kind::Return))
             {
