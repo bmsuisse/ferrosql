@@ -1288,11 +1288,17 @@ impl Parser {
         tokens: &[Token],
         sql: &str,
     ) -> Option<(Ast, Vec<Option<NodeId>>)> {
-        let (first, last) = (tokens.first()?, tokens.last()?);
+        // not the tokens `statements()` puts before a piece, which are on no line
+        let first = tokens.iter().find(|token| token.line > 0)?;
+        let last = tokens.last()?;
         self.sql = sql.to_owned();
         self.char_offsets = OnceCell::new();
         let text = self.sql_between(first.start, last.end + 1).to_owned();
-        let split = text.char_indices().nth(first.text.chars().count())?.0;
+        let size = first.text.chars().count();
+        let split = text
+            .char_indices()
+            .nth(size)
+            .map_or(text.len(), |(at, _)| at);
         let (this, expression) = text.split_at(split);
         let command = make!(self.ast, Kind::Command, this, expression);
         Some((self.ast, vec![Some(command)]))
@@ -1606,12 +1612,19 @@ pub(crate) fn destructive_keywords(tokens: &[Token]) -> Vec<&'static str> {
 /// The first of these keywords which is not in the trees, as its node or as the `Command` it names.
 pub(crate) fn unseen(
     ast: &Ast,
-    mut expected: Vec<&'static str>,
+    expected: Vec<&'static str>,
     roots: &[Option<NodeId>],
 ) -> Option<&'static str> {
     if expected.is_empty() {
         return None;
     }
+    let slot = |word: &str| {
+        ["DELETE", "DROP", "TRUNCATE", "ALTER", "MERGE"]
+            .iter()
+            .position(|keyword| keyword.eq_ignore_ascii_case(word))
+    };
+    // counted, as a script may hold many of each
+    let mut counts = [0_usize; 5];
     for id in roots.iter().flatten().flat_map(|&root| ast.dfs(root)) {
         let found = match ast[id].kind {
             Kind::Delete => "DELETE",
@@ -1623,9 +1636,7 @@ pub(crate) fn unseen(
             // `ALTER PROCEDURE` stands for no `ALTER TABLE`
             Kind::Command => match ast.text(id, "this") {
                 word if word.eq_ignore_ascii_case("ALTER")
-                    && !ast
-                        .text(id, "expression")
-                        .trim_start()
+                    && !after_comments(ast.text(id, "expression"))
                         .get(..5)
                         .is_some_and(|next| next.eq_ignore_ascii_case("TABLE")) =>
                 {
@@ -1635,14 +1646,33 @@ pub(crate) fn unseen(
             },
             _ => continue,
         };
-        if let Some(at) = expected
-            .iter()
-            .position(|word| word.eq_ignore_ascii_case(found))
-        {
-            expected.swap_remove(at);
+        if let Some(at) = slot(found) {
+            counts[at] += 1;
         }
     }
-    expected.first().copied()
+    expected.into_iter().find(|word| {
+        slot(word).is_some_and(|at| {
+            let missing = counts[at] == 0;
+            counts[at] = counts[at].saturating_sub(1);
+            missing
+        })
+    })
+}
+
+/// `sql` from its first word on.
+fn after_comments(mut sql: &str) -> &str {
+    loop {
+        sql = sql.trim_start();
+        let rest = match sql.get(..2) {
+            Some("/*") => sql.split_once("*/"),
+            Some("--") => sql.split_once('\n'),
+            _ => None,
+        };
+        let Some((_, rest)) = rest else {
+            return sql;
+        };
+        sql = rest;
+    }
 }
 
 /// A comment on the `(` of a CTE, `IN`, `EXISTS`, `ARRAY`, `WITH` or set operation query is lost or moves

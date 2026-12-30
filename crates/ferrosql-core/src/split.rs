@@ -282,6 +282,8 @@ impl<R: BufRead> Statements<R> {
                     match token.token_type {
                         TokenType::BEGIN if !is_word(&tokens, at + 1, NOT_BLOCKS) => open += 1,
                         TokenType::CASE => cases += 1,
+                        // `GENERATED ALWAYS AS ROW END`
+                        TokenType::END if at > 2 && is_word(&tokens, at - 3, &["ALWAYS"]) => {}
                         TokenType::END if cases > 0 => cases -= 1,
                         TokenType::END if !is_word(&tokens, at + 1, &["CONVERSATION"]) => {
                             open = open.saturating_sub(1);
@@ -440,12 +442,21 @@ fn parse(
                 .first()
                 .is_some_and(|t| t.token_type == TokenType::END);
         if after {
-            tokens.splice(0..0, before());
+            // on no line, so no `Command` of the whole starts with them
+            tokens.splice(0..0, before().map(|token| Token { line: 0, ..token }));
         }
         // `cut` keeps a block and a module whole, so a piece which fails hides no later one
         let mut trees = dialect.parse_tokens(sql, *options, tokens);
-        if after && let Ok((_, statements)) = &mut trees {
-            statements.drain(..statements.len().min(1));
+        // a `Command` of the whole piece holds no statement of ours
+        if after
+            && let Ok((ast, statements)) = &mut trees
+            && statements
+                .first()
+                .copied()
+                .flatten()
+                .is_some_and(|id| ast[id].kind == Kind::Literal)
+        {
+            statements.remove(0);
         }
         return (trees, false);
     }

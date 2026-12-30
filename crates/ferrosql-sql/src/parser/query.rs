@@ -2556,9 +2556,15 @@ impl Parser {
         }
 
         // In a T-SQL script a `FETCH` which follows no `OFFSET n ROWS` reads a cursor
-        let cursor = self.script
-            && !(self.prev_type() == TokenType::ROW || upper_is(&self.prev().text, "ROWS"))
-            && self.reserved();
+        // `OFFSET n ROWS`, not a table named `rows`
+        let offset = (self.prev_type() == TokenType::ROW || upper_is(&self.prev().text, "ROWS"))
+            && usize::try_from(self.index - 3).is_ok_and(|at| {
+                matches!(
+                    self.tokens[at + 1].token_type,
+                    TokenType::NUMBER | TokenType::R_PAREN
+                ) || self.tokens[at].token_type == TokenType::PARAMETER
+            });
+        let cursor = self.script && !offset && self.reserved();
         if !cursor && self.match_(TokenType::FETCH) {
             let direction = if self.match_any(&[TokenType::FIRST, TokenType::NEXT]) {
                 upper_text(&self.prev().text)

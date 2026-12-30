@@ -131,6 +131,11 @@ impl Parser {
         while !self.script && self.has_curr() {
             self.advance();
         }
+        self.command_from(start)
+    }
+
+    /// The `Command` of what was read from `start`.
+    pub(crate) fn command_from(&mut self, start: &Token) -> Res<NodeId> {
         let text = self.find_sql(start, self.prev());
         let size = start.text.chars().count();
         let split = text
@@ -365,6 +370,10 @@ impl Parser {
                 && self.next_type() != TokenType::ALIAS;
             if !execute {
                 let extra = self.parse_function_properties()?;
+                // `WITH CALLED ON NULL INPUT AS`: the body's `AS` follows T-SQL's options
+                if extra.is_some() && self.is_tsql() {
+                    self.match_(TokenType::ALIAS);
+                }
                 self.extend_properties(&mut properties, extra);
             }
 
@@ -516,7 +525,14 @@ impl Parser {
             }
         }
 
-        if !self.at_end() && !self.peek(TokenType::R_PAREN) && !self.peek(TokenType::COMMA) {
+        // What follows `CREATE SCHEMA` belongs to it
+        let elements = self.script
+            && create_type == TokenType::SCHEMA
+            && crate::parsers::tsql::schema_element(&self.tokens, self.index.max(0) as usize)
+            && self.has_curr();
+        if elements
+            || !self.at_end() && !self.peek(TokenType::R_PAREN) && !self.peek(TokenType::COMMA)
+        {
             return self.parse_as_command(&start).map(Some);
         }
 

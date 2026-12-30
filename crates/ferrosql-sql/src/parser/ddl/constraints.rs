@@ -17,6 +17,10 @@ impl Parser {
         let name = self.parse_id_var_default()?;
         let mut constraints = Vec::new();
         loop {
+            // `IF` of the next T-SQL statement is no function
+            if self.reserved() {
+                break;
+            }
             let constraint = match self.parse_unnamed_constraint(None)? {
                 Some(constraint) => Some(constraint),
                 None => self.parse_function(false, true, false)?,

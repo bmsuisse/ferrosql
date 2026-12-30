@@ -500,7 +500,7 @@ impl Parser {
         let comma = self.dialect.copy_params_are_csv;
 
         let mut options = Vec::new();
-        while self.has_curr() && !self.peek(TokenType::R_PAREN) {
+        while self.has_curr() && !self.peek(TokenType::R_PAREN) && !self.reserved() {
             let Some(option) = self.parse_var(true, None, false)? else {
                 break;
             };

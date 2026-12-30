@@ -1,5 +1,6 @@
 """T-SQL statements a destructive-statement check must see, and related parse gaps."""
 
+import re
 import time
 
 import pytest
@@ -697,7 +698,7 @@ def shape(node):
             "Create([RETURN, Drop])",
         ),
         ("BEGIN WHILE @a=1 BEGIN SELECT 1;\nEND\nCREATE INDEX i ON t (a);\nEND", "[WHILE(Select), Create]"),
-        ("RAISERROR('x', 16, 1) WITH NOWAIT\nSET @a += 1\nDELETE FROM t", "RAISERROR, SET, Delete"),
+        ("RAISERROR('x', 16, 1) WITH NOWAIT\nSET @a += 1\nDELETE FROM t", "RAISERROR, Set, Delete"),
         ("ALTER PARTITION FUNCTION f() MERGE RANGE (1)\nDELETE FROM t", "ALTER, Delete"),
         ("GRANT SELECT ON t TO u WITH GRANT OPTION\nDELETE FROM t", "Grant, Delete"),
     ],
@@ -930,8 +931,8 @@ def test_words_that_start_no_statement_here(sql):
         ("IF @a = 1 BEGIN SELECT 1 END REVERT", ["IF(Select)", "REVERT"]),
         ("WHILE @a = 1 FETCH FROM c INTO @x KILL 5", ["WHILE(FETCH)", "Kill"]),
         ("SELECT 1\nGO\nCHECKPOINT", ["Select", "GO", "CHECKPOINT"]),
-        ("SELECT 1\nGO\nsp_help", ["Select", "GO", "Column"]),
-        ("SELECT 1\nGO 2\nsp_help", ["Select", "GO", "Column"]),
+        ("SELECT 1\nGO\nsp_help", ["Select", "GO", "SP_HELP"]),
+        ("SELECT 1\nGO 2\nsp_help", ["Select", "GO", "SP_HELP"]),
         ("IF @a = 1 BEGIN END CONVERSATION @h SELECT 1 END DROP TABLE t", ["IF([END, Select])", "Drop"]),
         ("lbl: SELECT 1\nGOTO lbl", ["LBL:", "Select", "GOTO"]),
         ("ALTER RESOURCE GOVERNOR RECONFIGURE", ["ALTER"]),
@@ -1096,3 +1097,301 @@ def test_a_bare_throw_on_its_own_line_is_the_statement():
 def test_nothing_follows_a_bare_select(sql):
     with pytest.raises(ParseError):
         trees(sql)
+
+
+def kinds(sql):
+    return [shape(tree) for tree in trees(sql)]
+
+
+# An option after a statement, `WITH`, which starts no common table: the statement stays as written
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "EXEC p @a = DEFAULT, @b = @m3 OUT WITH RESULT SETS ((a INT NOT NULL, b VARCHAR(10)))",
+        "execute sp_execute_external_script @language = N'R', @script = N'x' WITH RESULT SETS NONE",
+        "EXEC p WITH RECOMPILE",
+        "SELECT c1 FROM t GROUP BY c1, c2 WITH (DISTRIBUTED_AGG), c3",
+        "INSERT INTO u SELECT c1 FROM t GROUP BY c1 WITH (DISTRIBUTED_AGG)",
+    ],
+)
+@pytest.mark.parametrize("head", ["", "CREATE PROCEDURE q AS ", "CREATE PROCEDURE q AS BEGIN ", "DECLARE @a INT\n"])
+def test_an_option_without_a_grammar_is_kept(head, statement):
+    end = " END" if head.endswith("BEGIN ") else ""
+    sql = f"{head}{statement}{end}"
+    if not head and statement.startswith(("SELECT", "INSERT")):
+        pytest.skip("one query is read as in any other dialect, which refuses the hint")
+    assert statement in "; ".join(written(sql))
+    assert split_written(sql) == written(sql)
+    # a procedure runs to its `GO`
+    assert kinds(f"{sql}\n{'GO' if head.startswith('CREATE') else ''}\nSELECT 2")[-1] == "Select"
+
+
+@pytest.mark.parametrize("operator", ["+", "-", "*", "/", "%", "&", "|", "^"])
+def test_a_compound_assignment_is_a_set(operator):
+    [tree] = trees(f"SET @a {operator}= 1 + 2")
+    assert isinstance(tree, exp.Set)
+    assert tree.sql("tsql") == f"SET @a = @a {operator} (1 + 2)"
+    assert kinds(f"SET @a {operator}= 1\nDELETE FROM t") == ["Set", "Delete"]
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "ALTER TABLE t ALTER COLUMN c DROP PERSISTED",
+        "ALTER TABLE t ALTER COLUMN c DROP MASKED",
+        "ALTER TABLE t ALTER COLUMN c DROP NOT FOR REPLICATION",
+        "ALTER TABLE t ALTER COLUMN c DROP ROWGUIDCOL",
+        "ALTER FULLTEXT INDEX ON t ALTER COLUMN c DROP STATISTICAL_SEMANTICS",
+        "ALTER LOGIN l DROP CREDENTIAL c",
+        "ALTER SERVER AUDIT SPECIFICATION s DROP (FAILED_LOGIN_GROUP)",
+        "ALTER DATABASE SCOPED CONFIGURATION SET x = ROLLBACK",
+        "ALTER TABLE t ADD s DATETIME2 GENERATED ALWAYS AS ROW START NOT NULL, e DATETIME2 GENERATED ALWAYS AS ROW END NOT NULL, PERIOD FOR SYSTEM_TIME (s, e)",
+        "CREATE SCHEMA AUTHORIZATION dev GRANT SELECT ON t TO u",
+        "CREATE SCHEMA AUTHORIZATION dev DENY SELECT ON t TO u REVOKE SELECT ON t FROM v",
+        "CREATE SCHEMA s GRANT SELECT, DELETE ON t TO u WITH GRANT OPTION",
+        "CREATE SCHEMA s AUTHORIZATION dev CREATE TABLE t (a INT) CREATE VIEW v AS SELECT a FROM t GRANT SELECT ON v TO u",
+    ],
+)
+def test_a_part_of_a_statement_is_no_statement(statement):
+    assert written(statement) == [statement]
+    assert written(f"SELECT 1\n{statement}\nSELECT 2") == ["SELECT 1", statement, "SELECT 2"]
+
+
+@pytest.mark.parametrize(
+    "first",
+    [
+        "ALTER LOGIN l ADD CREDENTIAL c",
+        "ALTER CREDENTIAL c WITH IDENTITY = 'x'",
+        "ALTER TABLE t ADD PERIOD FOR SYSTEM_TIME (s, e)",
+        "ALTER TABLE dbo.t SWITCH TO dbo.u",
+    ],
+)
+@pytest.mark.parametrize("second", ["ALTER CREDENTIAL d WITH IDENTITY = 'y'", "ALTER TABLE t SET (LOCK_ESCALATION = AUTO)", "ALTER SEQUENCE s RESTART", "DROP TABLE u"])
+def test_an_alter_takes_no_second_statement(first, second):
+    assert len(trees(f"{first}\n{second}")) == 2
+
+
+@pytest.mark.parametrize("after", ["IF @a = 1 SELECT 2", "BEGIN SELECT 2 END", "WHILE @a = 1 SELECT 2"])
+@pytest.mark.parametrize("action", ["SET NULL", "SET DEFAULT", "CASCADE", "NO ACTION"])
+def test_a_constraint_takes_no_statement(action, after):
+    sql = f"ALTER TABLE t ADD CONSTRAINT c FOREIGN KEY (a) REFERENCES u (a) ON DELETE {action} ON UPDATE {action}"
+    assert written(f"{sql}\n{after}") == written(sql) + written(after)
+
+
+@pytest.mark.parametrize("head", ["", "CREATE PROCEDURE p WITH NATIVE_COMPILATION, SCHEMABINDING AS "])
+def test_an_atomic_block_is_a_block(head):
+    atomic = "ATOMIC WITH (TRANSACTION ISOLATION LEVEL = SNAPSHOT, LANGUAGE = N'us_english')"
+    [tree] = trees(f"{head}BEGIN {atomic} DELETE FROM t END")
+    assert tree.sql("tsql") == f"{head}BEGIN {atomic}; DELETE FROM t; END"
+    assert kinds(f"{head}BEGIN {atomic} DELETE FROM t END\n{'GO' if head else ''}\nSELECT 1")[-1] == "Select"
+
+
+@pytest.mark.parametrize("option", ["RETURNS NULL ON NULL INPUT", "CALLED ON NULL INPUT"])
+def test_a_null_option_keeps_the_body(option):
+    [tree] = trees(f"CREATE FUNCTION f(@a INT) RETURNS INT WITH {option} AS BEGIN RETURN 1 END")
+    assert shape(tree) == "Create(RETURN)"
+    assert "NULL INPUT AS BEGIN RETURN 1; END" in tree.sql("tsql")
+
+
+@pytest.mark.parametrize("sql", ["ALTER LOGIN l DROP CREDENTIAL c SELECT 1", "SET @x.modify('r') DROP TABLE t"])
+def test_a_statement_after_one_on_its_line(sql):
+    assert len(trees(sql)) == 2
+
+
+@pytest.mark.parametrize(
+    "tail", ["(a) SELECT 1", "SELECT 1", "(a) VALUES (1)", "(a) EXEC p", "DEFAULT VALUES", "(a) OUTPUT inserted.a SELECT 1"]
+)
+@pytest.mark.parametrize("head", ["", "CREATE PROCEDURE p AS ", "BEGIN "])
+def test_a_table_hint_of_an_insert(head, tail):
+    end = " END" if head == "BEGIN " else ""
+    sql = f"{head}INSERT INTO s.t WITH (TABLOCK, HOLDLOCK) {tail}{end}"
+    [tree] = trees(sql)
+    [insert] = tree.find_all(exp.Insert)
+    assert "WITH (TABLOCK, HOLDLOCK)" in insert.sql("tsql") and not insert.args.get("with_")
+    assert kinds(f"{sql}\n{'GO' if head.startswith('CREATE') else ''}\nSELECT 2")[-1] == "Select"
+    assert "TABLOCK" not in insert.sql("postgres")
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        "sp_configure 'x', 1",
+        "sp_help 't'",
+        "sp_who",
+        "master.dbo.sp_who",
+        "[sys].[sp_executesql] N'SELECT 1'",
+        "master..xp_cmdshell @command = 'dir'",
+        "sp_addrolemember db_owner, joe",
+        "WAITFOR (RECEIVE TOP (1) @h = conversation_handle FROM q), TIMEOUT 5",
+    ],
+)
+@pytest.mark.parametrize("before", ["SELECT 1\nGO\n", "DELETE FROM t\nGO 5\n"])
+def test_a_batch_may_start_with_a_call(before, call):
+    tree = trees(f"{before}{call};")[-1]
+    assert isinstance(tree, exp.Command) and tree.sql("tsql") == call
+    assert split_written(f"{before}{call}\nSELECT 2")[-2:] == [call, "SELECT 2"]
+
+
+@pytest.mark.parametrize("sql", ["SELECT 1\nsp_help 't'", "SELECT 1; foo 'x', 1"])
+def test_a_call_inside_a_batch_needs_exec(sql):
+    assert all(not isinstance(tree, exp.Command) for tree in ferrosql.parse(sql, "tsql", error_level=ferrosql.ErrorLevel.IGNORE))
+
+
+@pytest.mark.parametrize("dialect", ["sqlite", "mysql"])
+@pytest.mark.parametrize("statement", ["DELETE FROM t", "UPDATE t SET a = 1"])
+def test_a_row_offset_of_a_change_is_never_dropped(statement, dialect):
+    sql = f"{statement} LIMIT 1, 2"
+    assert ferrosql.transpile(sql, dialect, "tsql") == [sql]
+    with pytest.raises(ferrosql.UnsupportedError):
+        ferrosql.transpile(sql, dialect, "tsql", unsupported_level=ferrosql.ErrorLevel.RAISE)
+
+
+def grows_linearly(script):
+    def seconds(count):
+        sql = script(count)
+        start = time.process_time()
+        ferrosql.parse(sql, "tsql")
+        return time.process_time() - start
+
+    seconds(100)
+    assert seconds(160000) < 24 * max(seconds(20000), 0.02)
+
+
+def test_semicolons_after_a_module_head_are_read_once():
+    grows_linearly(lambda count: "ALTER PROCEDURE p AS (SELECT 1)" + ";" * count)
+
+
+def test_the_destructive_statements_are_counted_once():
+    grows_linearly(lambda count: "PRINT 1\n" * count + "DELETE FROM t\n" * count)
+
+
+UNRESERVED = "COPY DISABLE ENABLE EXPLAIN GET GO MOVE RECEIVE RENAME SEND THROW".split()
+RESERVED = (
+    "ADD ALTER BACKUP BEGIN BREAK BULK CHECKPOINT CLOSE COMMIT CONTINUE CREATE DBCC DEALLOCATE DECLARE DELETE DENY DROP ELSE "
+    "END EXEC EXECUTE FETCH GOTO GRANT IF INSERT KILL MERGE OPEN PRINT RAISERROR READTEXT RECONFIGURE RESTORE RETURN REVERT "
+    "REVOKE ROLLBACK SAVE SELECT SET SETUSER SHUTDOWN TRUNCATE UPDATE UPDATETEXT USE WAITFOR WHILE WITH WRITETEXT"
+).split()
+# every place of a column, alias, table and function name
+NAMES = [
+    "SELECT a, {w} FROM t",
+    "SELECT a, {w} INTO #t FROM t",
+    "SELECT {w} FROM t",
+    "SELECT 1 + {w} * 2 FROM t",
+    "SELECT a AS {w} FROM t",
+    "SELECT a AS {w} INTO #t FROM t",
+    "SELECT a FROM {w}",
+    "SELECT a FROM t AS {w}",
+    "SELECT a FROM t {w}",
+    "SELECT {w}(1) FROM t",
+    "SELECT a FROM t WHERE {w} = 1",
+    "SELECT a FROM t WHERE x = {w}",
+    "SELECT a FROM t ORDER BY {w}",
+    "SELECT a FROM t GROUP BY {w}",
+    "SELECT CASE WHEN {w} = 1 THEN {w} ELSE {w} END FROM t",
+    "SET @a = {w}",
+    "UPDATE t SET {w} = 1",
+    "UPDATE t SET a = {w}",
+    "INSERT INTO t ({w}) VALUES (1)",
+    "INSERT INTO {w} (a) VALUES (1)",
+]
+
+
+@pytest.mark.parametrize("template", NAMES)
+@pytest.mark.parametrize("word", UNRESERVED)
+def test_a_word_which_is_not_reserved_is_a_name(word, template):
+    if template.startswith("SELECT {w}(") and word in ("COPY", "RENAME"):
+        pytest.skip("no function name in any dialect's parser")
+    sql = "DECLARE @x INT\n" + template.format(w=word.lower())
+    want = written("DECLARE @x INT\n" + template.format(w="zz"))
+    assert [one.upper() for one in written(sql)] == [one.upper().replace("ZZ", word) for one in want]
+
+
+# T-SQL refuses these unquoted: read as a name or refused, never a statement of its own
+@pytest.mark.parametrize("template", NAMES)
+@pytest.mark.parametrize("word", RESERVED)
+def test_a_reserved_word_in_a_name_s_place_is_no_statement(word, template):
+    if template == "SELECT a FROM t {w}" or word == "END" and "CASE" in template:
+        pytest.skip("T-SQL reads the statement or the block's end there")
+    try:
+        got = written("DECLARE @x INT\n" + template.format(w=word.lower()))
+    except ParseError:
+        return
+    assert len(got) == 2
+
+
+@pytest.mark.parametrize("word", UNRESERVED)
+@pytest.mark.parametrize("statement", STATEMENTS)
+def test_an_unreserved_word_names_a_table_of_every_statement(statement, word):
+    named = re.sub(r"\bt\b", word.lower(), statement)
+    if named == statement or word == "GO" and f"\n{word.lower()}" in named:
+        pytest.skip("no table to rename")
+    assert len(trees(f"{named}\nDELETE FROM u")) == len(trees(f"{statement}\nDELETE FROM u"))
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "DECLARE c CURSOR FOR WITH cte AS (SELECT 1 AS a) SELECT a FROM cte",
+        "DECLARE c CURSOR FOR WITH x AS (SELECT 1 AS a), y AS (SELECT a FROM x) SELECT a FROM y",
+        "EXPLAIN WITH cte AS (SELECT 1 AS a) SELECT a FROM cte",
+        "ALTER TABLE dbo.t ADD s DATETIME2 GENERATED ALWAYS AS ROW START NOT NULL DEFAULT SYSUTCDATETIME(), e DATETIME2 GENERATED ALWAYS AS ROW END NOT NULL DEFAULT '9999', PERIOD FOR SYSTEM_TIME (s, e)",
+        "ALTER /* c */ TABLE dbo.t SWITCH TO dbo.t2",
+        "ALTER -- c\nTABLE dbo.t SWITCH TO dbo.t2",
+    ],
+)
+def test_review_statements_stay_whole(sql):
+    assert len(trees(sql)) == 1
+    assert len(trees(f"SELECT 1\n{sql}\nSELECT 2")) == 3
+
+
+@pytest.mark.parametrize("operator", ["-", "+", "*", "/", "%", "&", "|", "^"])
+def test_a_condition_goes_on_after_parentheses(operator):
+    [tree] = trees(f"IF (1 + 1) {operator} 5 > 0 DELETE FROM t")
+    assert isinstance(tree, exp.IfBlock) and tree.args["this"].sql("tsql").startswith("(1 + 1)")
+
+
+def test_only_the_xml_method_is_kept_as_written():
+    assert ferrosql.transpile("SET @a = dbo.modify(GETDATE())", "tsql", "postgres")[0].endswith("CURRENT_TIMESTAMP)")
+
+
+@pytest.mark.parametrize("sql", ["DELETE", "DROP", "MERGE", "IF", "TRUNCATE", "ALTER", "WHILE"])
+def test_a_lone_word_is_a_command_at_ignore(sql):
+    [tree] = ferrosql.parse(sql, "tsql", error_level=ferrosql.ErrorLevel.IGNORE)
+    assert tree.sql("tsql") == sql
+
+
+def pieces(sql, **options):
+    return list(ferrosql.iter_statements(sql, "tsql", **options))
+
+
+def test_row_end_ends_no_block_of_statements():
+    table = "CREATE TABLE t (s DATETIME2 GENERATED ALWAYS AS ROW START NOT NULL, e DATETIME2 GENERATED ALWAYS AS ROW END NOT NULL, PERIOD FOR SYSTEM_TIME (s, e))"
+    read = pieces(f"BEGIN {table}; SELECT 1; END\nSELECT 3")
+    assert not [piece.error for piece in read if piece.error]
+    assert read[0].sql.endswith("END\nSELECT 3")
+
+
+@pytest.mark.parametrize("permission", ["GRANT CREATE PROCEDURE TO u", "DENY SELECT, ALTER FUNCTION TO u", "REVOKE GRANT OPTION FOR CREATE TRIGGER FROM u"])
+def test_a_permission_defines_no_module(permission):
+    assert [piece.sql for piece in pieces(f"{permission};\nSELECT 1;\nSELECT 2;")][1:] == ["SELECT 1;", "SELECT 2;"]
+
+
+def test_statements_keeps_what_follows_a_stray_end():
+    read = pieces("SELECT 1; END IF @a = 1", error_level=ferrosql.ErrorLevel.IGNORE)
+    assert [tree.sql("tsql") for piece in read for tree in piece.expressions if tree] == ["SELECT 1", "END IF @a = 1"]
+
+
+@pytest.mark.parametrize("head", ["CREATE PROC", "CREATE PROCEDURE"])
+def test_a_cte_of_a_procedure_is_written_once(head):
+    [tree] = trees(f"{head} dbo.p AS BEGIN WITH cte AS (SELECT 1 AS a) SELECT a FROM cte END")
+    assert tree.sql("tsql").count("WITH cte") == 1
+
+
+@pytest.mark.parametrize("table", ["rows", "row"])
+def test_a_table_named_rows_takes_no_fetch(table):
+    assert written(f"SELECT a FROM {table}\nFETCH NEXT FROM c INTO @a") == [f"SELECT a FROM {table}", "FETCH NEXT FROM c INTO @a"]
+
+
+@pytest.mark.parametrize("module", ["CREATE PROCEDURE p AS SELECT 1", "ALTER PROCEDURE p AS SELECT 1;", "CREATE TRIGGER g ON t FOR INSERT AS DELETE FROM u"])
+def test_statements_keeps_the_count_of_a_go(module):
+    assert pieces(f"{module}\nGO 2\nSELECT 2")[-1].sql == "GO 2\nSELECT 2"

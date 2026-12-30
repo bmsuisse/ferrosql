@@ -464,7 +464,13 @@ pub(crate) fn destructive(tokens: &[Token], i: usize) -> Option<&'static str> {
     let kept = |object: &str, part: &str| next == part && i > 1 && word(i - 2) == object;
     let keyword = match word(i).as_str() {
         "DELETE" if !matches!(next.as_str(), "CASCADE" | "NO" | "SET" | "RESTRICT") => "DELETE",
-        "DROP" if !kept("ROLE", "MEMBER") && !kept("LOGIN", "CREDENTIAL") => "DROP",
+        "DROP"
+            if !kept("ROLE", "MEMBER")
+                && !kept("LOGIN", "CREDENTIAL")
+                && !drops_property(tokens, i) =>
+        {
+            "DROP"
+        }
         // Not the function
         "TRUNCATE" if next != "(" => "TRUNCATE",
         "ALTER" if next == "TABLE" => "ALTER",
@@ -541,6 +547,14 @@ pub(crate) fn starter(tokens: &[Token], i: usize) -> Option<&'static str> {
             .eq_ignore_ascii_case(b"UPDATE STATISTICS")
             .then_some("UPDATE");
     };
+    // Where an operand or a name stands, no statement starts: `SELECT a, copy INTO #t`
+    if let Some(last) = i.checked_sub(1)
+        && word != "GO"
+        && (expects_operand(tokens, last)
+            || tokens[last].token_type == TokenType::ALIAS && !reserved(word))
+    {
+        return None;
+    }
     let next = tokens.get(i + 1);
     let starts = match word {
         // Not reserved, or `ADD` of an `ALTER`: what follows says whether a statement starts
@@ -574,6 +588,7 @@ pub(crate) fn starter(tokens: &[Token], i: usize) -> Option<&'static str> {
         "RENAME" => is(tokens, i + 1, "OBJECT") || is(tokens, i + 1, "DATABASE"),
         "SEND" => is(tokens, i + 1, "ON") && is(tokens, i + 2, "CONVERSATION"),
         "GO" => i == 0 || tokens[i - 1].line < token.line,
+        "DROP" => !drops_property(tokens, i),
         // `DROP TABLE IF EXISTS t` is no `IF`: its `EXISTS` takes a query in parentheses
         "IF" => !is(tokens, i + 1, "EXISTS") || is(tokens, i + 2, "("),
         // A cursor's, not `OFFSET`'s `FETCH FIRST 1 ROWS ONLY`
@@ -610,6 +625,100 @@ pub(crate) fn starter(tokens: &[Token], i: usize) -> Option<&'static str> {
         _ => true,
     };
     starts.then_some(word)
+}
+
+/// Whether an operand or a name follows `tokens[at]`.
+fn expects_operand(tokens: &[Token], at: usize) -> bool {
+    use TokenType::*;
+    match tokens[at].token_type {
+        COMMA | L_PAREN | SELECT | DISTINCT | WHERE | HAVING | ORDER_BY | GROUP_BY | FROM
+        | JOIN | INTO | SET | WHEN | THEN | CASE | AND | OR | NOT | EQ | NEQ | LT | LTE | GT
+        | GTE | PLUS | DASH | SLASH | MOD | AMP | PIPE | CARET | DPIPE | LIKE | IN | BETWEEN => {
+            true
+        }
+        // a product's, not `SELECT *`
+        STAR => at > 0 && matches!(tokens[at - 1].token_type, VAR | IDENTIFIER | STRING),
+        NUMBER => at > 0 && is(tokens, at - 1, "TOP"),
+        _ => false,
+    }
+}
+
+/// Whether T-SQL reserves this word of `statement_word`, so it names nothing unquoted.
+fn reserved(word: &str) -> bool {
+    !matches!(
+        word,
+        "COPY"
+            | "DISABLE"
+            | "ENABLE"
+            | "EXPLAIN"
+            | "GET"
+            | "MOVE"
+            | "RECEIVE"
+            | "RENAME"
+            | "SEND"
+            | "THROW"
+    )
+}
+
+/// `DROP` before these drops a property or a part, no object: `ALTER COLUMN c DROP PERSISTED`.
+fn drops_property(tokens: &[Token], i: usize) -> bool {
+    [
+        "(",
+        "PERSISTED",
+        "MASKED",
+        "NOT",
+        "ROWGUIDCOL",
+        "SPARSE",
+        "HIDDEN",
+        "STATISTICAL_SEMANTICS",
+    ]
+    .iter()
+    .any(|word| is(tokens, i + 1, word))
+}
+
+/// Whether what starts at `i` is a part of `CREATE SCHEMA`, not a statement after it.
+pub(crate) fn schema_element(tokens: &[Token], i: usize) -> bool {
+    ["GRANT", "DENY", "REVOKE"]
+        .iter()
+        .any(|word| is(tokens, i, word))
+        || is(tokens, i, "CREATE") && (is(tokens, i + 1, "TABLE") || is(tokens, i + 1, "VIEW"))
+}
+
+/// The end of the procedure's name where a batch starts with a call without `EXEC`, as
+/// `sp_who` or `db.dbo.p 'x', 1`. `first`: `tokens` starts the script.
+pub(crate) fn batch_call(tokens: &[Token], i: usize, first: bool) -> Option<usize> {
+    use TokenType::{IDENTIFIER, NATIONAL_STRING, NUMBER, PARAMETER, SEMICOLON, STRING, VAR};
+    let is_type = |at: usize, types: &[TokenType]| {
+        tokens
+            .get(at)
+            .is_some_and(|token| types.contains(&token.token_type))
+    };
+    if !(first && i == 0 || after_go(tokens, i))
+        || !is_type(i, &[VAR, IDENTIFIER])
+        || starter(tokens, i).is_some()
+        || labels(tokens, i)
+    {
+        return None;
+    }
+    let mut end = i + 1;
+    while is_type(end, &[TokenType::DOT]) {
+        while is_type(end, &[TokenType::DOT]) {
+            end += 1;
+        }
+        end += 1;
+    }
+    let argument = [
+        VAR,
+        IDENTIFIER,
+        STRING,
+        NATIONAL_STRING,
+        NUMBER,
+        PARAMETER,
+        SEMICOLON,
+    ];
+    (end <= tokens.len()
+        && (end == tokens.len() || is_type(end, &argument) || follows(tokens, end)))
+    .then_some(end)
 }
 
 /// Whether `label:` is at `i`. The `:` of `JSON_OBJECT(a:b)` follows a `(` or `,`, or precedes a
@@ -659,15 +768,23 @@ pub(crate) fn follows(tokens: &[Token], i: usize) -> bool {
         || tokens.get(i).is_some_and(|token| {
             matches!(
                 token.token_type,
-                TokenType::COMMAND | TokenType::RENAME | TokenType::SHOW
-            )
+                TokenType::COMMAND | TokenType::RENAME | TokenType::SHOW // a word of T-SQL's is `starter`'s to say
+            ) && statement_word(keyword(token)).is_none()
+                && !(i > 0 && expects_operand(tokens, i - 1))
         })
 }
 
 /// Whether `tokens[from]` defines a procedure, function or trigger, whose body runs to a `GO`.
 pub fn defines_module(tokens: &[Token], from: usize) -> bool {
     let at = from + 1 + 2 * usize::from(is(tokens, from + 1, "OR"));
-    (is(tokens, from, "CREATE") || is(tokens, from, "ALTER"))
+    // `GRANT CREATE PROCEDURE TO u` is a permission
+    let permission = from > 0
+        && (["GRANT", "DENY", "REVOKE", ","]
+            .iter()
+            .any(|word| is(tokens, from - 1, word))
+            || from > 1 && is(tokens, from - 2, "OPTION") && is(tokens, from - 1, "FOR"));
+    !permission
+        && (is(tokens, from, "CREATE") || is(tokens, from, "ALTER"))
         && ["PROC", "PROCEDURE", "FUNCTION", "TRIGGER"]
             .iter()
             .any(|word| is(tokens, at, word))
@@ -684,12 +801,15 @@ pub(crate) fn command_end(tokens: &[Token], from: usize) -> usize {
     if defines_module(tokens, from) {
         return batch_end(tokens, from);
     }
-    let permission = ["GRANT", "DENY", "REVOKE"]
+    let mut permission = ["GRANT", "DENY", "REVOKE"]
         .iter()
         .any(|word| is(tokens, from, word));
+    let schema = is(tokens, from, "CREATE") && is(tokens, from + 1, "SCHEMA");
     let alter = is(tokens, from, "ALTER");
     let definition = alter || is(tokens, from, "CREATE");
     let (mut depth, mut cases, mut listed, mut acted) = (0_usize, 0_usize, permission, false);
+    // a common table's query is still to come
+    let mut cte = false;
     for i in from + 1..tokens.len() {
         match tokens[i].token_type {
             TokenType::L_PAREN => depth += 1,
@@ -704,16 +824,54 @@ pub(crate) fn command_end(tokens: &[Token], from: usize) -> usize {
                     continue;
                 }
                 let word = starter(tokens, i);
-                if matches!(word, Some("END" | "ELSE")) {
+                // `GENERATED ALWAYS AS ROW END`
+                let generated = i >= 3 && is(tokens, i - 3, "ALWAYS");
+                if matches!(word, Some("END" | "ELSE")) && !generated {
                     return i;
                 }
                 let after = |words: &[&str]| words.iter().any(|word| is(tokens, i - 1, word));
+                let next = |words: &[&str]| words.iter().any(|word| is(tokens, i + 1, word));
                 // `ALTER .. SET`, `.. DROP` and `.. ALTER COLUMN`
                 let action = alter
                     && !acted
-                    && matches!(word, Some("SET" | "DROP" | "ALTER" | "DISABLE" | "ENABLE"));
+                    && match word {
+                        Some("SET" | "DISABLE" | "ENABLE") => true,
+                        // No `ALTER` drops a table, a view, a module and the like
+                        Some("DROP") => !next(&[
+                            "TABLE",
+                            "VIEW",
+                            "PROC",
+                            "PROCEDURE",
+                            "FUNCTION",
+                            "TRIGGER",
+                            "DATABASE",
+                            "SCHEMA",
+                        ]),
+                        // the first clause of `ALTER TABLE t ALTER x`, or one which names its
+                        // part; `ALTER INDEX i ON t` is a statement
+                        Some("ALTER") => {
+                            let mut name = from + 2;
+                            while is(tokens, name + 1, ".") {
+                                name += 2;
+                            }
+                            is(tokens, from + 1, "TABLE") && i == name + 1
+                                || next(&["COLUMN", "INDEX", "FILTER", "BLOCK"])
+                                    && !(next(&["INDEX"]) && is(tokens, i + 3, "ON"))
+                        }
+                        _ => false,
+                    };
                 acted |= action;
+                // not the `GRANT` of `WITH GRANT OPTION`
+                let element = schema && !is(tokens, i - 1, "WITH") && schema_element(tokens, i);
+                if element {
+                    permission = !is(tokens, i, "CREATE");
+                    listed = permission;
+                }
                 let part = listed
+                    || element
+                    || generated
+                    // `SET x = ROLLBACK`: a value
+                    || tokens[i - 1].token_type == TokenType::EQ
                     || action
                     // `DECLARE c CURSOR FOR SELECT .. FOR UPDATE`, `.. UNION SELECT`
                     || after(&["FOR", "UNION", "EXCEPT", "INTERSECT"])
@@ -722,7 +880,9 @@ pub(crate) fn command_end(tokens: &[Token], from: usize) -> usize {
                     // `OFFSET 0 ROWS FETCH NEXT ..`
                     || word == Some("FETCH") && after(&["ROW", "ROWS"])
                     // `BULK INSERT`, `EXPLAIN SELECT`, `ALTER RESOURCE GOVERNOR RECONFIGURE`, `WITH NO REVERT`
-                    || after(&["BULK", "EXPLAIN", "WITH_RECOMMENDATIONS", "GOVERNOR", "NO"])
+                    || after(&["WITH_RECOMMENDATIONS", "GOVERNOR", "NO"])
+                    // not a table of these names
+                    || after(&["BULK", "EXPLAIN"]) && (i - 1 == from || starter(tokens, i - 1).is_some())
                     // `TO u WITH GRANT OPTION`
                     || permission && after(&["WITH"])
                     // `ALTER PARTITION FUNCTION f() MERGE RANGE (1)`
@@ -730,9 +890,17 @@ pub(crate) fn command_end(tokens: &[Token], from: usize) -> usize {
                     // `CREATE VIEW v AS SELECT`, `ON DELETE CASCADE`, a policy's `BEFORE DELETE`
                     || definition && after(&["AS", "BEFORE", "AFTER"])
                     || definition && after(&["ON"]) && matches!(word, Some("DELETE" | "UPDATE"));
-                if !part {
+                // `DECLARE c CURSOR FOR WITH x AS (..) SELECT ..`
+                let query = cte
+                    && tokens[i - 1].token_type == TokenType::R_PAREN
+                    && matches!(
+                        word,
+                        Some("SELECT" | "INSERT" | "UPDATE" | "DELETE" | "MERGE")
+                    );
+                if !part && !query {
                     return i;
                 }
+                cte = word == Some("WITH") || cte && !query;
             }
         }
     }
@@ -763,6 +931,10 @@ pub(crate) fn modules(tokens: &[Token]) -> (Vec<Range<usize>>, Vec<usize>) {
         }
         done = batch_end(tokens, from);
         let head = (from + 1..done).find(|&i| {
+            // looked at first, as what follows may be many `;`
+            if !is(tokens, i, "AS") {
+                return false;
+            }
             let mut body = i + 1;
             while tokens
                 .get(body)
@@ -772,7 +944,7 @@ pub(crate) fn modules(tokens: &[Token]) -> (Vec<Range<usize>>, Vec<usize>) {
             }
             // `AS THROW` is no alias here
             let starts = follows(tokens, body) || is(tokens, body, "BEGIN");
-            is(tokens, i, "AS") && (starts || is(tokens, body, "THROW"))
+            starts || is(tokens, body, "THROW")
         });
         let read = head.filter(|&head| {
             (head..done).any(|i| {
@@ -808,7 +980,7 @@ pub(crate) fn mark_update_functions(tokens: &mut [Token]) {
 /// `BEGIN .. END` and `BEGIN TRY .. END TRY BEGIN CATCH .. END CATCH`, after the `BEGIN`.
 fn parse_begin(p: &mut Parser) -> Res<NodeId> {
     let start = p.prev().clone();
-    if p.match_texts(&["DISTRIBUTED", "DIALOG", "CONVERSATION", "ATOMIC"])
+    if p.match_texts(&["DISTRIBUTED", "DIALOG", "CONVERSATION"])
         || (!p.has_curr() && !p.has_next_chunk())
     {
         return p.parse_as_command(&start);

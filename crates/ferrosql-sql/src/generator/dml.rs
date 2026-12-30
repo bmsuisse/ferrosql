@@ -64,7 +64,8 @@ impl Generator {
             return Ok((String::new(), String::new()));
         };
         let name = self.dialect.data.name;
-        if matches!(name, "tsql" | "fabric") {
+        // An offset has no `TOP`: written as it is, which T-SQL refuses
+        if matches!(name, "tsql" | "fabric") && self.ast.child(limit, "offset").is_none() {
             let number = self.sql_key(limit, "expression")?;
             let options = self.sql_key(limit, "limit_options")?;
             return Ok((format!(" TOP ({number}){options}"), String::new()));

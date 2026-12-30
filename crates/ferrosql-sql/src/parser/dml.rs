@@ -285,6 +285,16 @@ impl Parser {
             consume_pipe: false,
             ..Default::default()
         })?;
+        // T-SQL's `INSERT INTO t WITH (TABLOCK) (a)` is no `WITH` of a common table
+        if self.is_tsql()
+            && let Some(table) = this
+            && self.ast.is(table, Kind::Table)
+            && self.peek_pair(TokenType::WITH, TokenType::L_PAREN)
+        {
+            let hints = self.parse_table_hints()?;
+            self.ast.set(table, "hints", hints);
+            return self.parse_schema(this);
+        }
         if let Some(table) = this
             && self.ast.is(table, Kind::Table)
             && self.match_(TokenType::ALIAS)

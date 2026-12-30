@@ -179,6 +179,10 @@ impl Parser {
         }
 
         let Some(alias) = alias else {
+            // `AS` names what follows: a statement's word there is no alias
+            if any_token && self.script && self.reserved() {
+                self.raise_error("Expected an alias")?;
+            }
             return Ok(this);
         };
         comments.extend(self.ast.pop_comments(alias));

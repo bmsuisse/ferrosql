@@ -211,7 +211,8 @@ must not lose one.
   `parse()` and `statements()` read one token stream this way. A word which starts a statement is no alias, argument
   or name; quoted (`[if]`, `"end"`) it is never a keyword. The words are all of
   <https://learn.microsoft.com/en-us/sql/t-sql/statements/statements>; those which are not reserved (`COPY`, `GET`,
-  `MOVE`, `RECEIVE`, `SEND`, `THROW`, ..) start one only before what their statement needs. After a `GO` line any
+  `MOVE`, `RECEIVE`, `SEND`, `THROW`, ..) start one only before what their statement needs. Where a column or a name
+  stands (after a `,`, an operator, `SELECT`, `WHERE`, `BY`, `THEN`, ..) none starts. After a `GO` line any
   statement may follow. One query, or `INSERT` or `UPDATE`, without any such word
   is read as before; two without a `;` are two statements.
 - What stays `Command` text (`SET` options, `DECLARE .. CURSOR`, `ALTER PROCEDURE`, `DROP USER`, ..) ends at the
@@ -234,8 +235,16 @@ must not lose one.
   the start of its own `Command` is a `ParseError`. Dynamic SQL in strings stays a string.
 - T-SQL: `label:`, `RETURN`, `BREAK`, `CONTINUE` and each statement which has no grammar here (`THROW`, `CLOSE`,
   `WAITFOR`, `KILL STATS JOB`, `EXECUTE AS`, `SET @x.modify(..)`, `CHECKPOINT`, `REVERT`, ..) are commands, not
-  names. `PRINT` takes one expression. `FETCH` belongs to
+  names. So is a statement with a `WITH` option which has no grammar here (`EXEC .. WITH RESULT SETS`,
+  `GROUP BY .. WITH (DISTRIBUTED_AGG)`), and a call without `EXEC` at the start of a batch (`sp_who`). `PRINT` takes one expression. `FETCH` belongs to
   a query only after `OFFSET n ROWS`. `CREATE TABLE t (..)` takes a query only after `AS`.
+- T-SQL: `SET @a += 1` and the other compound assignments are a `Set`, written `SET @a = @a + 1`
+  (<https://learn.microsoft.com/en-us/sql/t-sql/language-elements/compound-operators-transact-sql>). sqlglot reads
+  only `*=`, as `SET @a = * = 1`.
+- T-SQL: `INSERT INTO t WITH (TABLOCK) ..` is a table hint; sqlglot reads a CTE or fails.
+  `CREATE FUNCTION .. WITH RETURNS NULL ON NULL INPUT` keeps its `WITH` and its body.
+- A row offset of `DELETE` or `UPDATE` (`LIMIT 1, 2`) has no `TOP`: T-SQL gets the unsupported message and the
+  `LIMIT` as written, which it refuses.
 - T-SQL: `EXEC ('..')` keeps its string (sqlglot writes `[..]`) and `INSERT INTO t EXEC p` is one statement.
 - T-SQL: `DELETE`, `UPDATE` and `INSERT TOP (n) [PERCENT]` keep their `TOP`, which sqlglot writes `DELETE TOP AS _t0(..)`;
   other dialects get `LIMIT`, or the unsupported message, never nothing
@@ -244,6 +253,7 @@ must not lose one.
 - T-SQL: `DELETE FROM t OUTPUT .. WHERE ..` is read and written in that order
   (<https://learn.microsoft.com/en-us/sql/t-sql/statements/delete-transact-sql>). sqlglot cannot read the `WHERE`
   there and writes `DELETE OUTPUT .. FROM t`, which SQL Server rejects.
+- T-SQL: `IF (1 + 1) - 5 > 0 ..` is one condition: it goes on after its parentheses.
 - A script whose parse stops early, as at a stray `ELSE`, is a `ParseError` (sqlglot drops the rest). A BigQuery
   script keeps such an `ELSE` as a `Command`.
 - Still as sqlglot: `IF .. END; ELSE` is written with the `;`, and a CTE needs no `;` before its `WITH`, which SQL
