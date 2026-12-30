@@ -11,8 +11,8 @@
     `returning` and `Properties.from_dict(properties_dict=..)`.
   - Added public names of sqlglot: `optimizer.qualify_columns.Resolver`, `dialects.dialect.rename_func`,
     `transforms.preprocess`, the step classes of `planner` with their fields, `helper.first`, `ensure_list`,
-    `ensure_collection`, `subclasses` and `AutoName`, the type aliases of `expressions`, what
-    `lineage` re-exports and 31 short generator helpers of `dialects.dialect` (`if_sql`, `min_or_least`, ..).
+    `ensure_collection`, `subclasses` and `AutoName`, the type aliases of `expressions` and what
+    `lineage` re-exports.
   - A string as an operand (`EQ(this=a, expression="b")`, `AND`, `UNION`, `LIMIT` and the like) was left out of
     the SQL. It is now written, and a number there raises `ValueError`, as with sqlglot.
   - A unit given as text (`DateAdd(unit="month")`, `DateDiff`, `TimestampTrunc` and the like) was ignored and

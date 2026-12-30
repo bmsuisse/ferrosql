@@ -4,6 +4,7 @@ import enum
 import gc
 import json
 import pickle
+import re
 import subprocess
 import sys
 import weakref
@@ -11,9 +12,8 @@ from pathlib import Path
 
 import pytest
 
-import ferrosql
 from ferrosql import exp, from_, parse_one, select
-from ferrosql.dialects import DuckDB, Postgres
+from ferrosql.dialects import Dialects, DuckDB, Postgres
 from ferrosql.dialects.dialect import rename_func
 from ferrosql.errors import OptimizeError
 from ferrosql.optimizer.qualify_columns import Resolver
@@ -584,6 +584,19 @@ def test_a_unit_given_as_text_is_written(node, dialect, expected):
     assert node(**kwargs).args["unit"] == "month"
 
 
+@pytest.mark.parametrize("identify", [False, True])
+def test_a_unit_given_as_text_is_quoted_by_no_dialect(identify):
+    for node in (exp.DateAdd, exp.DateSub, exp.DateDiff, exp.TimestampAdd, exp.TimestampTrunc, exp.TimeSub):
+        rest = {} if node is exp.TimestampTrunc else {"expression": exp.Literal.number(1)}
+        for dialect in sorted({d.value for d in Dialects}):
+            try:
+                sql = node(this=exp.column("a"), unit="DAY", **rest).sql(dialect, identify=identify)
+            except NotImplementedError:
+                continue
+            # As sqlglot, which writes text as it is
+            assert not re.search(r"""['"`\[]DAY['"`\]]""", sql), (node, dialect, sql)
+
+
 def test_the_part_of_an_extract_given_as_text_is_written():
     node = exp.Extract(this="month", expression=exp.column("a"))
     assert node.sql() == "EXTRACT(month FROM a)"
@@ -623,73 +636,3 @@ assert not errors, errors[:3]
 for name in ("sqlglot", "sqlglot.expressions", "sqlglot.optimizer.scope", "sqlglot.optimizer.resolver"):
     assert importlib.util.find_spec(name)
 """)
-
-
-def test_the_one_line_helpers_of_dialects_dialect():
-    from ferrosql.dialects import dialect as d
-    from ferrosql.generator import Generator as BaseGenerator
-
-    class Mine(d.Dialect):
-        class Generator(BaseGenerator):
-            TRANSFORMS = {
-                exp.ApproxDistinct: d.approx_count_distinct_sql,
-                exp.If: d.if_sql("IIF", "NULL"),
-                exp.ILike: d.no_ilike_sql,
-                exp.CurrentDate: d.no_paren_current_date_sql,
-                exp.With: d.no_recursive_cte_sql,
-                exp.TryCast: d.no_trycast_sql,
-                exp.StructExtract: d.struct_extract_sql,
-                exp.Left: d.left_to_substring_sql,
-                exp.Right: d.right_to_substring_sql,
-                exp.DateStrToDate: d.datestrtodate_sql,
-                exp.Min: d.min_or_least,
-                exp.Max: d.max_or_greatest,
-                exp.ConcatWs: d.concat_ws_to_dpipe_sql,
-                exp.RegexpReplace: d.regexp_replace_sql,
-                exp.AnyValue: d.any_value_to_max_sql,
-                exp.SHA2: d.sha256_sql,
-                exp.TimestampDiff: d.timestampdiff_sql,
-                exp.Length: d.length_or_char_length_sql,
-                exp.ToNumber: d.to_number_with_nls_param,
-                exp.ArgMax: d.arg_max_or_min_no_count("MAXBY"),
-                exp.TableSample: d.no_tablesample_sql,
-                exp.Pivot: d.no_pivot_sql,
-                exp.CommentColumnConstraint: d.no_comment_column_constraint_sql,
-                exp.MapFromEntries: d.no_map_from_entries_sql,
-            }
-
-    pairs = [
-        (
-            "SELECT APPROX_DISTINCT(a), IF(a, 1), a ILIKE 'x%', CURRENT_DATE, TRY_CAST(a AS INT)",
-            "SELECT APPROX_COUNT_DISTINCT(a), IIF(a, 1, NULL), LOWER(a) LIKE LOWER('x%'), CURRENT_DATE, CAST(a AS INT)",
-        ),
-        (
-            "WITH RECURSIVE t AS (SELECT 1) SELECT STRUCT_EXTRACT(s, 'f'), LEFT(a, 2), RIGHT(a, 2) FROM t",
-            'WITH t AS (SELECT 1) SELECT s.f, SUBSTRING(a, 1, 2), SUBSTRING(a, CHAR_LENGTH(a) - (2 - 1)) FROM t',
-        ),
-        (
-            "SELECT DATE_STR_TO_DATE(a), MIN(a), MIN(a, b), MAX(a), MAX(a, b), CONCAT_WS('-', a, b), REGEXP_REPLACE(a, 'x')",
-            "SELECT CAST(a AS DATE), MIN(a), LEAST(a, b), MAX(a), GREATEST(a, b), a || '-' || b, REGEXP_REPLACE(a, 'x', '')",
-        ),
-        (
-            "SELECT ANY_VALUE(a), SHA2(a), TIMESTAMPDIFF(a, b, DAY), LENGTH(a), TO_NUMBER(a, '9'), ARG_MAX(a, b), MAP_FROM_ENTRIES(a)",
-            "SELECT MAX(a), SHA256(a), TIMESTAMPDIFF(DAY, b, a), CHAR_LENGTH(a), TO_NUMBER(a, '9'), MAXBY(a, b),",
-        ),
-        (
-            "CREATE TABLE t (a INT COMMENT 'x')",
-            'CREATE TABLE t (a INT)',
-        ),
-        (
-            'SELECT * FROM t TABLESAMPLE (1 PERCENT)',
-            'SELECT * FROM t',
-        ),
-    ]
-    for sql, expected in pairs:
-        assert ferrosql.transpile(sql, write=Mine) == [expected]
-    a_b = [exp.column("a"), exp.column("b")]
-    assert d.binary_from_function(exp.Mod)(a_b).sql() == "a % b"
-    assert d.build_timestamp_trunc([exp.var("DAY"), exp.column("a")]).sql() == "TIMESTAMP_TRUNC(a, DAY)"
-    assert d.build_dayofweek_zero_based([exp.column("a")]).sql() == "(DAY_OF_WEEK(a) - 1)"
-    assert d.week_offset_to_dow(-1) == 7
-    assert d.is_parse_json(ferrosql.parse_one("CAST(a AS JSON)"))
-    assert d.build_replace_with_optional_replacement(a_b).sql() == "REPLACE(a, b, '')"

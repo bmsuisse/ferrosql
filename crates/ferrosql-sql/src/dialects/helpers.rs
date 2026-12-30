@@ -1318,15 +1318,21 @@ pub fn date_delta_to_binary_interval_op(g: &mut Generator, id: NodeId, to_cast: 
     date_delta_to_binary_sql(g, id, binary)
 }
 
-/// The `unit` arg. Text given for it becomes an identifier, which is written as sqlglot writes text.
-pub(crate) fn unit_node(ast: &mut Ast, id: NodeId) -> Option<NodeId> {
-    if let Value::Str(text) = ast.get(id, "unit")
+/// Makes a node of text given where sqlglot takes a node. sqlglot writes such text as it is: a
+/// `PseudoType` does, where an `Identifier` would be quoted and a `Var` read as a unit of its own.
+pub(crate) fn text_to_node(ast: &mut Ast, id: NodeId, key: &'static str) {
+    if let Value::Str(text) = ast.get(id, key)
         && !text.is_empty()
     {
         let text = Value::Str(text.clone());
-        let unit = ast.create(Kind::Identifier, [("this", text)]);
-        ast.set(id, "unit", unit);
+        let node = ast.create(Kind::PseudoType, [("this", text)]);
+        ast.set(id, key, node);
     }
+}
+
+/// The `unit` arg, which may be given as text.
+pub(crate) fn unit_node(ast: &mut Ast, id: NodeId) -> Option<NodeId> {
+    text_to_node(ast, id, "unit");
     ast.child(id, "unit")
 }
 

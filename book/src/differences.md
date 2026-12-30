@@ -48,7 +48,7 @@ The public names each module defines, as far as they are there:
 | `errors` | 9 of 11 |
 | `diff`, `lineage` | 6 of 7, 3 of 4 |
 | `helper` | 21 of 35 |
-| `dialects.dialect` | 35 of 110: the dialect classes and the generator helpers which are a line or two |
+| `dialects.dialect` | 4 of 110: `Dialect`, `Dialects`, `NormalizationStrategy`, `rename_func` |
 | `schema` | 4 of 9 |
 | `optimizer.annotate_types`, `optimizer.simplify` | 2 of 4, 4 of 29 |
 | `generator`, `jsonpath`, `executor`, `parser` | 1 of 2, 1 of 2, 1 of 4, 1 of 33 |

@@ -590,17 +590,11 @@ impl Generator {
         keys: &[&'static str],
     ) -> Result<(), SqlglotError> {
         for &key in keys {
-            match self.ast.get(id, key) {
-                Value::Str(text) if !text.is_empty() => {
-                    let text = text.clone();
-                    let var = self.ast.create(Kind::Var, [("this", Value::Str(text))]);
-                    self.ast.set(id, key, var);
-                }
-                Value::Node(_) => {}
-                other => {
-                    let other = other.clone();
-                    self.sql_value(&other)?;
-                }
+            crate::dialects::helpers::text_to_node(&mut self.ast, id, key);
+            // Anything else which is no node
+            if !matches!(self.ast.get(id, key), Value::Node(_)) {
+                let other = self.ast.get(id, key).clone();
+                self.sql_value(&other)?;
             }
         }
         Ok(())
