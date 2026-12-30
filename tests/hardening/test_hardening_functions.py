@@ -147,8 +147,8 @@ def test_lambda_index_of_the_same_dialect_stays(dialect):
 @pytest.mark.parametrize(
     "sql,expected,value",
     [
-        ("SELECT left('abc', -1)", "SELECT LEFT('abc', LENGTH('abc') - 1)", "ab"),
-        ("SELECT right('abc', -2)", "SELECT RIGHT('abc', LENGTH('abc') - 2)", "c"),
+        ("SELECT left('abc', -1)", "SELECT REVERSE(SUBSTRING(REVERSE('abc'), 2))", "ab"),
+        ("SELECT right('abc', -2)", "SELECT SUBSTRING('abc', 3)", "c"),
         ("SELECT substring('hello', 0, 3)", "SELECT SUBSTRING('hello', 1, 2)", "he"),
         ("SELECT substr('hello', 0, 0)", "SELECT SUBSTRING('hello', 1, 0)", ""),
         ("SELECT substring('hello' FROM 0 FOR 3)", "SELECT SUBSTRING('hello', 1, 2)", "he"),
@@ -188,8 +188,9 @@ def test_postgres_day_names_to_duckdb(fmt, value):
 
 @pytest.mark.parametrize("read", ["duckdb", "postgres"])
 def test_extract_epoch_to_databricks(read):
-    out = ferrosql.transpile("SELECT EXTRACT(EPOCH FROM ts)", read=read, write="databricks")[0]
-    assert out == "SELECT UNIX_MICROS(ts + INTERVAL '0' SECOND) / 1000000"
+    sql = "SELECT EXTRACT(EPOCH FROM CAST(ts AS DATE))"
+    out = ferrosql.transpile(sql, read=read, write="databricks")[0]
+    assert out == "SELECT UNIX_MICROS(CAST(CAST(ts AS DATE) AS TIMESTAMP_NTZ)) / 1000000"
 
 
 def test_ordinality_to_bigquery_is_reported(caplog):
@@ -329,7 +330,6 @@ def test_seconds_used_as_they_are_keep_the_fraction(sql, value):
     "sql",
     [
         "INSERT INTO u SELECT extract(second from ts) FROM t",
-        "SELECT CAST(extract(second from ts) AS INT), count(*) FROM t GROUP BY extract(second from ts)",
         "SELECT repeat('a', extract(second from ts)) FROM t",
     ],
 )
@@ -340,8 +340,6 @@ def test_seconds_of_an_unknown_use_are_whole(sql):
 def test_seconds_come_back_from_a_round_trip():
     # DuckDB's are whole
     there = spark("SELECT extract(second from ts) FROM t")
-    assert duck(there) == "SELECT CAST(EXTRACT(SECOND FROM ts) AS INT) FROM t"
-    # an integer cast around them takes no second one
     assert spark(duck(there)) == there
     # Spark's have the fraction, and it knows no MICROSECOND
     there = duck("SELECT extract(second from ts) FROM t")
@@ -385,19 +383,33 @@ def test_raw_like_pattern_round_trips(like):
 
 @pytest.mark.parametrize(
     "operand",
-    ["TIME '10:11:12'", "CAST('10:11:12' AS TIME)", "t"],
+    ["TIME '10:11:12'", "CAST('10:11:12' AS TIME)", "t", "current_timestamp", "strptime(s, '%Y')"],
 )
-def test_epoch_of_what_may_be_a_time_fails_loudly(operand):
-    # `UNIX_MICROS` takes no TIME, also after adding to it; a cast to TIMESTAMP would take it
-    written = spark(f"SELECT extract(epoch FROM {operand}) FROM x")
-    assert "+ INTERVAL '0' SECOND) / 1000000" in written
-    assert "AS TIMESTAMP) + INTERVAL" not in written
+def test_epoch_of_what_may_be_a_time_or_is_of_unknown_type_fails_loudly(operand, caplog):
+    with caplog.at_level(logging.WARNING, "sqlglot"):
+        assert "EXTRACT(EPOCH FROM" in spark(f"SELECT extract(epoch FROM {operand}) FROM x")
+    assert "EPOCH" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "operand,written",
+    [
+        # a session time zone must not move the midnight of a date
+        ("DATE '1970-01-01'", "CAST(CAST('1970-01-01' AS DATE) AS TIMESTAMP_NTZ)"),
+        ("CAST(s AS DATE)", "CAST(CAST(s AS DATE) AS TIMESTAMP_NTZ)"),
+        ("TIMESTAMP '1970-01-01 00:00:00'", "CAST('1970-01-01 00:00:00' AS TIMESTAMP_NTZ)"),
+        ("CAST(s AS TIMESTAMPTZ)", "CAST(s AS TIMESTAMP)"),
+    ],
+)
+def test_epoch_of_a_date_or_a_timestamp(operand, written):
+    out = spark(f"SELECT extract(epoch FROM {operand}) FROM x")
+    assert out == f"SELECT UNIX_MICROS({written}) / 1000000 FROM x"
 
 
 def test_epoch_cast_to_an_integer_is_rounded():
-    written = spark("SELECT extract(epoch FROM ts)::BIGINT FROM t")
+    written = spark("SELECT extract(epoch FROM CAST(s AS TIMESTAMP))::BIGINT FROM t")
     assert written == (
-        "SELECT CAST(RINT(UNIX_MICROS(ts + INTERVAL '0' SECOND) / 1000000) AS BIGINT) FROM t"
+        "SELECT CAST(RINT(UNIX_MICROS(CAST(s AS TIMESTAMP_NTZ)) / 1000000) AS BIGINT) FROM t"
     )
 
 
@@ -415,7 +427,8 @@ def test_epoch_of_an_unknown_use_stays_loud(sql, caplog):
 
 
 def test_date_part_and_datepart_are_one():
-    assert spark("SELECT date_part('epoch', ts) FROM t") == spark("SELECT extract(epoch FROM ts) FROM t")
+    typed = "CAST(ts AS DATE)"
+    assert spark(f"SELECT date_part('epoch', {typed})") == spark(f"SELECT extract(epoch FROM {typed})")
     assert spark("SELECT datepart('dow', d) FROM t") == spark("SELECT date_part('dow', d) FROM t")
     assert "DAYOFWEEK" in duck("SELECT datepart('dow', d) FROM t")
 
@@ -475,12 +488,6 @@ def test_lateral_inline_outer_keeps_the_row_without_elements():
     con = duckdb.connect()
     con.execute("CREATE TABLE t AS SELECT 1 AS id, [{'a': 2}] AS st UNION ALL SELECT 2, []")
     assert sorted(con.execute(written).fetchall()) == [(1, 2), (2, None)]
-
-
-def test_volatile_negative_length_is_reported_once(caplog):
-    with caplog.at_level(logging.WARNING, "sqlglot"):
-        spark("SELECT left(CAST(uuid() AS TEXT), -1)")
-    assert len(caplog.records) == 1
 
 
 def test_like_pattern_ending_in_a_lone_backslash_gets_no_escape():
@@ -550,10 +557,38 @@ def test_integer_cast_in_one_dialect_is_kept(dialect):
     assert ferrosql.transpile(sql, read=dialect, write=dialect)[0] == sql
 
 
-def test_integer_cast_of_an_unknown_fraction_type_rounds_as_a_decimal():
-    written = spark("SELECT CAST(a * 2.5 AS INT) FROM t")
-    assert written == "SELECT CAST(ROUND(a * 2.5) AS INT) FROM t"
-    assert spark(duck(written)) == written
+@pytest.mark.parametrize(
+    "value",
+    [
+        "a * 2.5",
+        "a + 2.5",
+        "round(a) + 2.5",
+        "floor(a) * 0.5",
+        "coalesce(a, 2.5)",
+        "CASE WHEN a > 0 THEN a ELSE 2.5 END",
+        "round_even(a, 0) + 2.5",
+        "greatest(a, 1.5)",
+    ],
+)
+def test_integer_cast_of_an_unknown_fraction_type_is_kept(value):
+    # a DOUBLE column rounds a half to even, which Spark's ROUND does not
+    written = spark(f"SELECT CAST({value} AS INT) FROM t")
+    assert written.count("RINT(") == 0 and written.count("ROUND(") == value.startswith("round(")
+
+
+@pytest.mark.parametrize(
+    "value,call",
+    [
+        ("CAST(a AS DOUBLE) + 2.5", "RINT"),
+        ("CAST(a AS DOUBLE) * b", "RINT"),
+        ("epoch(strptime(s, '%f')) + 2.5", "RINT"),
+        ("CAST(a AS DECIMAL(9, 2)) + 2.5", "ROUND"),
+        ("length(a) * 0.5", "ROUND"),
+        ("a // 2.5", "RINT"),
+    ],
+)
+def test_integer_cast_of_a_known_fraction_type_rounds(value, call):
+    assert spark(f"SELECT CAST({value} AS INT) FROM t").startswith(f"SELECT CAST({call}(")
 
 
 def test_spark_truncates_an_unknown_fraction_type():
@@ -710,3 +745,189 @@ def test_integer_cast_of_a_function_which_gives_a_fraction(value):
 @pytest.mark.parametrize("value", ["corr(a, b)", "covar_pop(a, b)", "regr_slope(a, b)"])
 def test_integer_cast_of_duckdb_statistics_rounds(value):
     assert spark(f"SELECT CAST({value} AS INT) FROM t").startswith("SELECT CAST(RINT(")
+
+
+def nested(call, depth, inner="s"):
+    for _ in range(depth):
+        inner = call.format(inner)
+    return inner
+
+
+@pytest.mark.parametrize("call", ["left({}, -1)", "right({}, -1)"])
+def test_nested_negative_lengths_name_the_operand_once(call):
+    written = spark(f"SELECT {nested(call, 16)} FROM t")
+    assert len(written) < 1000
+
+
+@pytest.mark.parametrize(
+    "sql,value",
+    [
+        ("left('abcd', -1)", "abc"),
+        ("left('ab', -3)", ""),
+        ("left(left('abcd', -1), -1)", "ab"),
+        ("right('abcd', -1)", "bcd"),
+        ("right('ab', -3)", ""),
+        ("left(NULL, -1)", None),
+    ],
+)
+def test_negative_length_drops_characters(sql, value):
+    # what is written for Spark says the same to DuckDB
+    assert duckdb.sql(spark(f"SELECT {sql}")).fetchall() == [(value,)]
+
+
+@pytest.mark.parametrize(
+    "sql,read,write",
+    [
+        (f"SELECT {nested('last({}, true)', 16)} FROM t", "databricks", "duckdb"),
+        (
+            "SELECT * FROM " + nested(
+                "explode_outer((SELECT collect_list(c) FROM {} AS u(c)))", 10, "explode(a)"
+            ) + " AS t(c)",
+            "databricks",
+            "duckdb",
+        ),
+        (
+            nested(
+                "SELECT c FROM t, LATERAL inline_outer(array(named_struct('a', ({})))) AS u(c)",
+                10,
+                "1",
+            ),
+            "databricks",
+            "duckdb",
+        ),
+    ],
+)
+def test_nested_rewrites_do_not_double(sql, read, write):
+    written = ferrosql.transpile(sql, read=read, write=write)[0]
+    assert len(written) < 4 * len(sql)
+
+
+@pytest.mark.parametrize("read", ["duckdb", "databricks"])
+def test_long_chains_of_bitwise_operators(read):
+    other = {"duckdb": "databricks", "databricks": "duckdb"}[read]
+    sql = "SELECT 1" + " | 2 & 3" * 800 + " FROM t"
+    written = ferrosql.transpile(sql, read=read, write=other)[0]
+    assert len(written) < 2 * len(sql)
+
+
+def test_short_chains_of_bitwise_operators_keep_their_grouping():
+    sql = "SELECT 1" + " | 2 & 3" * 20
+    assert duckdb.sql(duck(spark(sql))).fetchall() == duckdb.sql(sql).fetchall()
+
+
+@pytest.mark.parametrize("joined", [", ", " + "])
+def test_many_seconds_in_a_grouped_select(joined):
+    seconds = "extract(second from ts)"
+    sql = f"SELECT {joined.join([seconds] * 800)} FROM t GROUP BY {seconds}"
+    assert duck(sql).count("MICROSECOND") == 801
+
+
+@pytest.mark.parametrize(
+    "select",
+    ["CAST(extract(second from ts) AS INT)", "INT(extract(second from ts))"],
+)
+def test_grouped_seconds_keep_their_groups(select):
+    source = (
+        "(VALUES (TIMESTAMP '2024-01-01 00:00:01.1'), (TIMESTAMP '2024-01-01 00:00:01.9')) AS t(ts)"
+    )
+    sql = f"SELECT {select}, count(*) FROM {source} GROUP BY extract(second from ts)"
+    assert duckdb.sql(duck(sql)).fetchall() == [(1, 1), (1, 1)]
+
+
+@pytest.mark.parametrize(
+    "sql,read,expected",
+    [
+        ("SELECT FORMAT_DATE('%uy', d)", "bigquery", "%uy"),
+        ("SELECT TO_CHAR(d, 'Dy')", "postgres", "'%a'"),
+        ("SELECT TO_CHAR(d, 'FMDy')", "postgres", "'%a'"),
+        ("SELECT TO_CHAR(d, 'fmDy')", "postgres", "'%a'"),
+        ("SELECT TO_CHAR(d, 'FMDay, DD')", "postgres", "'%A, %d'"),
+    ],
+)
+def test_day_names(sql, read, expected):
+    assert expected in duck(sql, read)
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "transform(array(10, 20), (x, i) -> array(100, 200, 300)[2 - i])",
+        "transform(array(10, 20), (x, i) -> array(100, 200)[CASE WHEN i = 0 THEN 0 ELSE 1 END])",
+        "transform(array(10, 20), (x, i) -> array(100, 200, 300)[i])",
+        "transform(array(10, 20), (x, i) -> array(100, 200, 300)[(i)])",
+        "transform(array(10, 20), (x, i) -> array(100, 200, 300)[i + 1])",
+        "transform(array(10, 20), (x, i) -> map(0, 7, 1, 8)[i])",
+        "transform(array(10, 20), (x, i) -> map(0, 7, 1, 8, 2, 9)[i + 1])",
+    ],
+)
+def test_lambda_index_in_a_subscript(sql):
+    values = {
+        "[2 - i]": [300, 200],
+        "CASE": [100, 200],
+        "300)[i]": [100, 200],
+        "300)[(i)]": [100, 200],
+        "300)[i + 1]": [200, 300],
+        "9)[i + 1]": [8, 9],
+        "8)[i]": [7, 8],
+    }
+    expected = next(value for part, value in values.items() if part in sql)
+    result = duckdb.sql(duck(f"SELECT {sql}")).fetchall()[0][0]
+    assert [v[0] if isinstance(v, list) else v for v in result] == expected
+
+
+def test_lambda_index_of_a_map_behind_a_name():
+    sql = "SELECT transform(array(1), (x, i) -> m[i]) FROM (SELECT map(0, 7, 1, 8) AS m) AS t"
+    assert duckdb.sql(duck(sql)).fetchall()[0][0] in ([7], [[7]])
+
+
+@pytest.mark.parametrize(
+    "sql,read,write",
+    [
+        ("transform(a, (x, i) -> CAST(x AS STRUCT<i: INT>))", "databricks", "duckdb"),
+        ("list_transform(a, (x, i) -> CAST(x AS STRUCT(i INT)))", "duckdb", "databricks"),
+    ],
+)
+def test_lambda_index_is_no_field_name(sql, read, write):
+    written = ferrosql.transpile(f"SELECT {sql} FROM t", read=read, write=write)[0]
+    assert "i - 1" not in written and "i + 1" not in written
+
+
+def test_date_trunc_of_a_unit_column():
+    sql = "SELECT date_trunc(days, d) FROM (SELECT 'month' AS days, DATE '2024-05-15' AS d) AS t"
+    assert spark(sql, "postgres") == spark(sql, "postgres").replace("'DAY", "")
+    assert "DATE_TRUNC(days, d)" in spark(sql, "postgres")
+
+
+@pytest.mark.parametrize("call", ["inline", "inline_outer"])
+def test_inline_with_one_column_name(call):
+    sql = f"SELECT x FROM {call}(array(named_struct('a', 1))) AS t(x)"
+    assert duckdb.sql(duck(sql)).fetchall() == [(1,)]
+
+
+def test_try_cast_to_postgres(caplog):
+    with caplog.at_level(logging.WARNING, "sqlglot"):
+        written = ferrosql.transpile("SELECT TRY_CAST(1.5 AS INT)", read="databricks", write="postgres")
+    assert written == ["SELECT CAST(TRUNC(1.5) AS INT)"]
+    assert "TRY_CAST" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "read,write", [("databricks", "duckdb"), ("duckdb", "databricks")]
+)
+@pytest.mark.parametrize("subscript", ["l[i]", "l[2 - i]", "l[i + 1]", "l[i * 2]"])
+def test_lambda_index_under_a_subscript_of_an_unknown_container_stays(subscript, read, write):
+    call = {"databricks": "transform", "duckdb": "list_transform"}[read]
+    sql = f"SELECT {call}(a, (x, i) -> {subscript}) FROM t"
+    written = ferrosql.transpile(sql, read=read, write=write)[0]
+    assert subscript in written
+
+
+@pytest.mark.parametrize(
+    "source",
+    ["(SELECT array(7, 8, 9) AS l) AS t", "(SELECT map(0, 7, 1, 8, 2, 9) AS l) AS t"],
+)
+@pytest.mark.parametrize("subscript,values", [("l[i]", [7, 8]), ("l[2 - i]", [9, 8])])
+def test_lambda_index_under_a_subscript_behind_a_name(subscript, values, source):
+    sql = f"SELECT transform(array(1, 1), (x, i) -> {subscript}) FROM {source}"
+    result = duckdb.sql(duck(sql)).fetchall()[0][0]
+    assert [v[0] if isinstance(v, list) else v for v in result] == values
