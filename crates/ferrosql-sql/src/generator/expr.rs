@@ -1,7 +1,9 @@
 use super::{Expressions, Generator, Sql, csv, is_space, prefixed, push_prefixed};
 use std::borrow::Cow;
 
-use crate::ast::{Ast, DType, FROM_SPARK, Kind, NodeId, Value, str_repr};
+use crate::ast::{
+    Ast, DType, FROM_SPARK, JSON_ARROW, Kind, NodeId, Value, WITHOUT_LAMBDAS, str_repr,
+};
 use crate::dialects::helpers::{generator_format_time, unit_to_str};
 use crate::dialects::{Dialect, GeneratorClass};
 use crate::errors::SqlglotError;
@@ -2223,6 +2225,13 @@ impl Generator {
     // py: generator.py::Generator.lambda_sql
     pub fn lambda_sql(&mut self, id: NodeId) -> Sql {
         self.reach("lambda_sql");
+        let message = "Lambda expressions are not supported";
+        if WITHOUT_LAMBDAS.contains(&self.dialect.data.name)
+            && !self.marked(id, JSON_ARROW)
+            && !self.unsupported_messages.iter().any(|seen| seen == message)
+        {
+            self.unsupported(message)?;
+        }
         let mut args = self.expressions(id, Expressions::flat("expressions"))?;
         if args.contains(',') {
             args = format!("({args})");

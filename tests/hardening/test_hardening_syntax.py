@@ -764,3 +764,36 @@ def test_distinct_on_a_column_beside_a_quoted_alias() -> None:
     db.execute("CREATE TABLE t AS SELECT * FROM (VALUES (1), (2)) AS v(r)")
     out = one('SELECT DISTINCT ON (r) COUNT(*) OVER () AS "R" FROM t', "postgres", "databricks")
     assert db.execute(out).fetchall() == [(2,), (2,)]
+
+
+@pytest.mark.parametrize("write", ["bigquery", "fabric", "mysql", "oracle", "postgres", "redshift", "sqlite", "tsql"])
+def test_a_lambda_is_reported_where_there_are_none(write: str, caplog: pytest.LogCaptureFixture) -> None:
+    sql = "SELECT TRANSFORM(xs, x -> x + 1), ARRAY_SORT(xs, (left, right) -> left - right) AS x FROM t"
+    with pytest.raises(SqlglotError, match="Lambda"):
+        ferrosql.transpile(sql, read="databricks", write=write, unsupported_level=ErrorLevel.RAISE)
+    ferrosql.transpile(sql, read="databricks", write=write)
+    assert sum("Lambda" in record.message for record in caplog.records) == 1
+
+
+@pytest.mark.parametrize(
+    ("read", "sql"),
+    [
+        ("postgres", "SELECT COALESCE(j -> 'a', '{}'), f(j -> 0, 1) FROM t"),
+        ("mysql", "SELECT COALESCE(j -> '$.a', 1) FROM t"),
+        ("duckdb", "SELECT COALESCE(j -> '$.a' ->> 'b', 'x') FROM t"),
+        (None, "SELECT f(j -> 'a')"),
+        ("postgres", "SELECT f(a => 1)"),
+        ("duckdb", "SELECT [x + 1 FOR x IN xs] FROM t"),
+    ],
+)
+def test_a_json_arrow_and_a_named_argument_are_no_lambda(read: str | None, sql: str) -> None:
+    for write in ("postgres", "tsql", "bigquery"):
+        try:
+            ferrosql.transpile(sql, read=read, write=write, unsupported_level=ErrorLevel.RAISE)
+        except SqlglotError as error:
+            assert "Lambda" not in str(error)
+
+
+@pytest.mark.parametrize("write", ["databricks", "duckdb", "snowflake", "trino", "spark", "hive", "risingwave", ""])
+def test_a_lambda_is_not_reported_elsewhere(write: str) -> None:
+    ferrosql.transpile("SELECT TRANSFORM(xs, x -> x + 1)", read="databricks", write=write, unsupported_level=ErrorLevel.RAISE)

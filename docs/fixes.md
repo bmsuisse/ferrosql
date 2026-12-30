@@ -100,6 +100,10 @@ Newer Databricks and DuckDB syntax (`tests/hardening/test_hardening_syntax.py`).
   (<https://docs.databricks.com/aws/en/sql/language-manual/functions/try_variant_get>). Any other `v` may be a
   `VARIANT`, whose number is one, so it keeps `->`, as in sqlglot.
 - `window` and `session_window` of Spark and Databricks are reported as unsupported elsewhere.
+- A lambda written to BigQuery, Fabric, MySQL, Oracle, PostgreSQL, Redshift, SQLite or T-SQL is reported as
+  unsupported: these have none ([BigQuery's functions](https://cloud.google.com/bigquery/docs/reference/standard-sql/functions-reference);
+  [Snowflake has them](https://docs.snowflake.com/en/sql-reference/functions/transform)). The text is as in sqlglot. The
+  JSON operator `->` which the parser reads as one is not reported.
 - Spark and Databricks read `TABLE t`, alone, as a set-operation operand, or in parentheses, as a query. sqlglot reads a column `TABLE` with the alias `t`.
 - `IDENTIFIER(..)` names a table in DDL. sqlglot drops the argument of `DROP TABLE IDENTIFIER(:t)`.
 - A raw string is one more adjacent string literal: `'a' r'b'`.
