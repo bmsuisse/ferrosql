@@ -7,10 +7,13 @@ import time
 
 import duckdb
 import pytest
+from ferrosql.errors import UnsupportedError
 
 import ferrosql
 from ferrosql.errors import OptimizeError
+from ferrosql.lineage import lineage
 from ferrosql.optimizer import optimize
+from ferrosql.optimizer.simplify import simplify
 
 SCHEMA = {"t": {"id": "INT", "a": "INT", "b": "INT", "d": "DOUBLE"}}
 
@@ -393,7 +396,6 @@ SORTED_OUTSIDE = [
     "SELECT id FROM t QUALIFY row_number() OVER (PARTITION BY j ORDER BY id) = 1 ORDER BY row_number() OVER (ORDER BY i) LIMIT 2",
     "SELECT id, -i AS i FROM t QUALIFY row_number() OVER (PARTITION BY j ORDER BY id) = 1 ORDER BY i + 0",
     "SELECT id, -i AS i FROM t QUALIFY row_number() OVER (PARTITION BY j ORDER BY id) = 1 ORDER BY i + 0 LIMIT 2",
-    "SELECT id, j AS i FROM t QUALIFY row_number() OVER (PARTITION BY j ORDER BY id) = 1 ORDER BY i + 0, id LIMIT 2",
     "SELECT id AS k FROM t QUALIFY row_number() OVER (PARTITION BY j ORDER BY id) = 1 ORDER BY k + 0 DESC LIMIT 2",
     "SELECT * FROM t JOIN u ON t.j = u.j QUALIFY row_number() OVER (PARTITION BY t.j ORDER BY t.id) = 1 ORDER BY u.id LIMIT 9",
     "SELECT t.id FROM t JOIN u ON t.j = u.j QUALIFY row_number() OVER (PARTITION BY t.j ORDER BY t.id) = 1 ORDER BY u.id LIMIT 9",
@@ -592,3 +594,200 @@ def test_window_as_a_group(sql):
 def test_group_by_all_before_a_window_clause_without_parentheses():
     sql = "SELECT SUM(b) OVER v FROM t GROUP BY ALL WINDOW v AS {}, w AS (PARTITION BY a)"
     assert ferrosql.transpile(sql.format("w"), read="bigquery", write="bigquery") == [sql.format("(w)")]
+
+
+@pytest.mark.parametrize(
+    "sql, read, write, parts",
+    [
+        # `"K"` is not `k` in PostgreSQL, nor `"a"` the name `"A"`
+        ('SELECT DISTINCT ON (k) v AS "K" FROM t ORDER BY k LIMIT 1', "postgres", "redshift", ["PARTITION BY k "]),
+        (
+            'SELECT DISTINCT ON ("a") x AS "A", "a" AS "a" FROM t ORDER BY "a"',
+            "postgres",
+            "snowflake",
+            ['PARTITION BY "a" ORDER BY "a"', 'WHERE _row_number = 1 ORDER BY "a"'],
+        ),
+        (
+            'SELECT "A", "a" FROM t QUALIFY ROW_NUMBER() OVER (ORDER BY "a") = 1 ORDER BY "a"',
+            "snowflake",
+            "postgres",
+            ['WHERE _w = 1 ORDER BY "a"'],
+        ),
+        ('SELECT * FROM (SELECT "A", "a" FROM t ORDER BY "a") AS s(x, y)', "postgres", "sqlite", ["ORDER BY y"]),
+    ],
+)
+def test_quoted_names_stay_apart(sql: str, read: str, write: str, parts: list[str]) -> None:
+    [out] = ferrosql.transpile(sql, read=read, write=write)
+
+    assert all(part in out for part in parts), out
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT a AS x FROM t QUALIFY ROW_NUMBER() OVER (ORDER BY b) = 1 ORDER BY x + 1 LIMIT 5",
+        "SELECT DISTINCT ON (a) a, b AS x FROM t ORDER BY a, x + 1 LIMIT 5",
+        "SELECT DISTINCT a FROM t QUALIFY ROW_NUMBER() OVER (ORDER BY b) = 1 ORDER BY b LIMIT 2",
+        # a column `i` of the table, or the alias
+        "SELECT id, j AS i FROM t QUALIFY row_number() OVER (PARTITION BY j ORDER BY id) = 1 ORDER BY i + 0 LIMIT 2",
+    ],
+)
+def test_a_limit_stays_with_an_order_which_cannot_move(sql: str) -> None:
+    [out] = ferrosql.transpile(sql, read="duckdb", write="tsql", unsupported_level=ferrosql.ErrorLevel.IGNORE)
+    inside, outside = out.split("FROM (", 1)[1].rsplit(") AS _t ", 1)
+
+    assert " TOP " in inside and " TOP " not in out.split("FROM (", 1)[0], out
+    assert "ORDER BY" not in outside, out
+    with pytest.raises(UnsupportedError):
+        ferrosql.transpile(sql, read="duckdb", write="tsql", unsupported_level=ferrosql.ErrorLevel.RAISE)
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT DISTINCT ON (a) * FROM t QUALIFY ROW_NUMBER() OVER (PARTITION BY a ORDER BY b) = 1 ORDER BY a, b",
+        "SELECT DISTINCT a FROM t QUALIFY ROW_NUMBER() OVER (PARTITION BY a ORDER BY b) <= 2 ORDER BY -a",
+        "SELECT DISTINCT a FROM t QUALIFY ROW_NUMBER() OVER (PARTITION BY a ORDER BY b) <= 2 ORDER BY b",
+        'SELECT a FROM t QUALIFY ROW_NUMBER() OVER (PARTITION BY a ORDER BY b) = 1 ORDER BY "all" LIMIT 2',
+        "SELECT DISTINCT ON (a) b FROM t ORDER BY a DESC, b",
+        "SELECT DISTINCT ON (a) b FROM t ORDER BY a DESC",
+    ],
+)
+@pytest.mark.parametrize("write", ["postgres", "sqlite"])
+def test_emulation_reads_each_sort_key(sql: str, write: str) -> None:
+    rows = (
+        'CREATE TABLE t (a INT, b INT, "all" INT)',
+        "INSERT INTO t VALUES (1, 5, 3), (1, 6, 1), (2, 7, 2), (3, 4, 0)",
+    )
+    duck, lite = duckdb.connect(), sqlite3.connect(":memory:")
+    for statement in rows:
+        duck.execute(statement)
+        lite.execute(statement)
+    want = duck.execute(sql).fetchall()
+    [out] = ferrosql.transpile(sql, read="duckdb", write=write)
+    got = (lite if write == "sqlite" else duck).execute(out).fetchall()
+    if "ORDER BY b" in sql and "DISTINCT a" in sql:  # `b` is not selected: any order
+        got, want = sorted(got), sorted(want)
+
+    assert [tuple(row[: len(want[0])]) for row in got] == want, out
+
+
+def test_an_order_left_before_a_moved_distinct_is_reported() -> None:
+    sql = "SELECT DISTINCT t.j FROM t QUALIFY row_number() OVER (PARTITION BY j ORDER BY id) <= 2 ORDER BY j, t.id"
+
+    with pytest.raises(UnsupportedError):
+        ferrosql.transpile(sql, read="duckdb", write="sqlite", unsupported_level=ferrosql.ErrorLevel.RAISE)
+
+
+def seconds(run) -> float:
+    start = time.process_time()  # a busy machine must not count
+    run()
+    return time.process_time() - start
+
+
+def test_typing_the_keys_of_many_joins_is_linear() -> None:
+    joins = " ".join(f"LEFT JOIN (SELECT DISTINCT k FROM t{i}) AS s{i} ON a.k = s{i}.k" for i in range(200))
+    schema = {"a": {"k": "INT"}, **{f"t{i}": {"k": "INT"} for i in range(200)}}
+
+    def run() -> None:
+        assert "JOIN" not in optimized(f"SELECT a.k FROM a {joins}", schema)
+
+    # 30 ms; typed once for each join it took 6 s
+    assert seconds(run) < 3
+
+
+@pytest.mark.parametrize("join", ["JOIN", "LEFT JOIN"])
+def test_a_comma_is_not_merged_before_an_outer_join(join: str) -> None:
+    con = duckdb.connect()
+    for table, values in [("a", "(1), (2)"), ("b", "(2)"), ("c", "(1), (2)"), ("d", "(2), (3)")]:
+        con.execute(f"CREATE TABLE {table} (id INT); INSERT INTO {table} VALUES {values}")
+    sql = (
+        "SELECT s.aid, c.id FROM (SELECT a.id AS aid, d.id AS did FROM a, b RIGHT JOIN d ON b.id = d.id) AS s "
+        f"{join} c ON s.aid = c.id"
+    )
+    out = optimized(sql, {table: {"id": "INT"} for table in "abcd"})
+
+    # DuckDB also reads the merged form, PostgreSQL does not see `a` there
+    assert 'AS "s"' in out, out
+    assert sorted(con.execute(out).fetchall(), key=repr) == sorted(con.execute(sql).fetchall(), key=repr), out
+
+
+@pytest.mark.parametrize("name", ["__tmp1", "__TMP2"])
+def test_a_generated_pipe_cte_takes_no_name_the_statement_reads(name: str) -> None:
+    db = sqlite3.connect(":memory:")
+    db.execute("CREATE TABLE t (i INT)")
+    db.execute(f"CREATE TABLE {name} (i INT)")
+    db.execute("INSERT INTO t VALUES (1)")
+    sql = f"FROM t |> LIMIT 1 |> WHERE EXISTS (SELECT 1 FROM {name}) |> LIMIT 1 |> WHERE i > 0"
+    [out] = ferrosql.transpile(sql, read="databricks", write="sqlite")
+
+    assert db.execute(out).fetchall() == [], out
+
+
+def test_lineage_over_union_by_name_is_linear_in_the_columns() -> None:
+    left, right = (", ".join(f"{name}{i}" for i in range(8000)) for name in "ac")
+    sql = f"SELECT {left} FROM t UNION ALL BY NAME SELECT {right} FROM u"
+
+    # 60 ms; quadratic it took 7 s
+    assert seconds(lambda: lineage("a1", sql, {}, dialect="duckdb")) < 2
+
+
+@pytest.mark.parametrize(
+    "sql, want",
+    [
+        (
+            "CAST('2024-01-01' AS DATE) + 1 - CURRENT_DATE",
+            "DATEDIFF(DAY, CAST(GETDATE() AS DATE), DATEADD(DAY, 1, CAST('2024-01-01' AS DATE)))",
+        ),
+        (
+            "CURRENT_DATE - (CAST('2024-01-01' AS DATE) - 1)",
+            "DATEDIFF(DAY, (DATEADD(DAY, -1, CAST('2024-01-01' AS DATE))), CAST(GETDATE() AS DATE))",
+        ),
+    ],
+)
+def test_days_on_either_side_of_a_date_difference_are_added_by_tsql(sql: str, want: str) -> None:
+    for write in ("tsql", "fabric"):
+        assert ferrosql.transpile(f"SELECT {sql}", read="postgres", write=write) == [f"SELECT {want}"]
+
+
+@pytest.mark.parametrize(
+    "expression", ["(1e0 / 0.5) / 3", "7 / (1e0 / 0.5)", "(6e0 / 2e0) / 2", "(1e0 / 4) / 3", "(3e0 / 2) / 2"]
+)
+def test_a_folded_float_division_stays_a_float(expression: str) -> None:
+    db = sqlite3.connect(":memory:")
+    sql = f"SELECT {expression} AS r"
+    out = optimize(sql, dialect="sqlite").sql("sqlite")
+
+    assert db.execute(out).fetchall() == db.execute(sql).fetchall(), out
+
+
+@pytest.mark.parametrize("expression", ["a * (b * c * d)", "a + (b + c + d)", "a * (b * d * c * d)"])
+def test_a_wider_type_further_right_keeps_the_parentheses(expression: str) -> None:
+    con = duckdb.connect()
+    con.execute("CREATE TABLE t (a SMALLINT, b SMALLINT, c BIGINT, d SMALLINT)")
+    con.execute("INSERT INTO t VALUES (30000, 30000, -29999, 1), (1000, 1000, 1, 1)")
+    sql = f"SELECT {expression} AS r FROM t"
+    out = optimized(sql, {"t": {"a": "SMALLINT", "b": "SMALLINT", "c": "BIGINT", "d": "SMALLINT"}})
+
+    assert con.execute(out).fetchall() == con.execute(sql).fetchall(), out
+
+
+def test_simplifying_many_unrelated_conditions_is_linear() -> None:
+    where = " AND ".join(f"a{i} > b{i}" for i in range(4000))
+    query = ferrosql.parse_one(f"SELECT * FROM t WHERE {where}")
+
+    # 25 ms; comparing every pair it took 2.5 s
+    assert seconds(lambda: simplify(query)) < 1
+
+
+@pytest.mark.parametrize(
+    "sql, order",
+    [
+        ('SELECT DISTINCT ON (t.a) t.a AS "a", t.b AS "b" FROM t ORDER BY t.a, t.b + 1', '"a", _order'),
+        ('SELECT DISTINCT ON ("a") "a", "b" FROM t ORDER BY "a", "b" + 1', '"a", "b" + 1'),
+        ("SELECT DISTINCT ON (t.a) t.a, t.b FROM t ORDER BY t.a, t.b + 1", "a, b + 1"),
+    ],
+)
+def test_a_moved_sort_key_is_quoted_like_the_output_it_reads(sql: str, order: str) -> None:
+    # Snowflake reads `b` as `"B"`
+    assert ferrosql.transpile(sql, read="postgres", write="snowflake")[0].endswith(f" ORDER BY {order}")

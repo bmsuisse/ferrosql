@@ -10,8 +10,8 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PySet, PyString, PyTuple};
 
 use super::{
-    Built, Ident, Object, Options, build, convert_value, expr_error, handle, link, parse, resolve,
-    to_column, to_table,
+    Built, Ident, Object, Options, build, convert_value, expr_error, handle, is_placed, link,
+    parse, resolve, to_column, to_table,
 };
 use super::{Node, wrap};
 
@@ -43,6 +43,17 @@ fn optional<'py>(
     let value = value.filter(|value| value.is_truthy().unwrap_or(true));
     value
         .map(|value| options.parse(value, into, prefix))
+        .transpose()
+}
+
+/// The `returning=` of `insert` and `merge`, which sqlglot does not copy.
+fn returned<'py>(
+    value: Option<&Object<'py>>,
+    options: &Options<'py>,
+) -> PyResult<Option<Bound<'py, Node>>> {
+    let value = value.filter(|value| value.is_truthy().unwrap_or(true));
+    value
+        .map(|value| options.take_in(value, Some(Kind::Returning), "RETURNING"))
         .transpose()
 }
 
@@ -146,7 +157,7 @@ fn delete<'py>(
 ) -> Built<'py> {
     let py = table.py();
     let options = Options::new(py, kwargs, false)?;
-    let table = options.parse(table, Some(Kind::Table), "")?;
+    let table = options.take_in(table, Some(Kind::Table), "")?;
     let where_ = optional(r#where, Some(Kind::Condition), "", &options)?;
     let returning = optional(returning, Some(Kind::Returning), "RETURNING", &options)?;
     let has = (where_.is_some(), returning.is_some());
@@ -196,7 +207,7 @@ fn insert<'py>(
     let columns = columns.unwrap_or_default();
     let columns: PyResult<Vec<_>> = columns.iter().map(|c| Ident::new(Some(c))).collect();
     let columns = columns?;
-    let returning = optional(returning, Some(Kind::Returning), "RETURNING", &options)?;
+    let returning = returned(returning, &options)?;
     let has_returning = returning.is_some();
     let mut nodes = vec![expression, into];
     nodes.extend(returning);
@@ -256,7 +267,7 @@ fn merge<'py>(
     for value in [into, using, on] {
         nodes.push(options.parse(value, None, "")?);
     }
-    let returning = optional(returning, Some(Kind::Returning), "RETURNING", &options)?;
+    let returning = returned(returning, &options)?;
     nodes.extend(returning);
     build(py, &nodes.iter().collect::<Vec<_>>(), |ast, ids| {
         let (whens, rest) = ids.split_at(count);
@@ -815,10 +826,13 @@ pub(super) fn method<'py>(
         Err(_) => options.take(key),
     };
     // Every positional argument, parsed; `None` and empty strings are dropped
-    let parsed = |into: Option<Kind>, prefix: &str| {
+    let parsed = |into: Option<Kind>, prefix: &str, keeps: bool| {
         args.iter()
             .filter(|arg| !arg.is_none() && !arg.extract::<&str>().is_ok_and(str::is_empty))
-            .map(|arg| parse(&arg, into, prefix, options.dialect.as_ref(), copy))
+            .map(|arg| {
+                let copy = copy && (!keeps || is_placed(&arg)?);
+                parse(&arg, into, prefix, options.dialect.as_ref(), copy)
+            })
             .collect::<PyResult<Vec<_>>>()
     };
     let with = |found: Vec<Bound<'py, Node>>, fun: &Rewrite| {
@@ -832,36 +846,36 @@ pub(super) fn method<'py>(
         "delete" | "table" => {
             let table = argument(0, "table", &mut options)?;
             let table = argument_of(table.or(options.take("expression")?), name)?;
-            let table = options.parse(&table, Some(Kind::Table), "")?;
+            let table = options.take_in(&table, Some(Kind::Table), "")?;
             with(vec![table], &|ast, id, rest| {
                 Ok(ast.update_table(id, rest[0], copy))
             })
         }
         "returning" => {
-            let value = argument(0, "returning", &mut options)?;
+            let value = argument(0, "expression", &mut options)?;
             let value = argument_of(value, name)?;
-            let value = options.parse(&value, Some(Kind::Returning), "RETURNING")?;
+            let value = options.take_in(&value, Some(Kind::Returning), "RETURNING")?;
             with(vec![value], &|ast, id, rest| {
                 Ok(ast.returning(id, rest[0], copy))
             })
         }
         "on" => {
-            let found = parsed(Some(Kind::Condition), "")?;
+            let found = parsed(Some(Kind::Condition), "", false)?;
             with(found, &|ast, id, rest| ast.on(id, rest, append, copy))
         }
         "using" => {
-            let found = parsed(Some(Kind::Identifier), "")?;
+            let found = parsed(Some(Kind::Identifier), "", true)?;
             with(
                 found,
                 &|ast, id, rest| Ok(ast.using(id, rest, append, copy)),
             )
         }
         "set_" => {
-            let found = parsed(None, "")?;
+            let found = parsed(None, "", true)?;
             with(found, &|ast, id, rest| Ok(ast.set_(id, rest, append, copy)))
         }
         "hint" => {
-            let found = parsed(None, "")?;
+            let found = parsed(None, "", false)?;
             with(found, &|ast, id, rest| Ok(ast.hint(id, rest, copy)))
         }
         "lock" => {
@@ -872,7 +886,7 @@ pub(super) fn method<'py>(
         "ctas" => {
             let table = argument(0, "table", &mut options)?;
             let table = argument_of(table, name)?;
-            let table = options.parse(&table, Some(Kind::Table), "")?;
+            let table = options.take_in(&table, Some(Kind::Table), "")?;
             let properties = argument(1, "properties", &mut options)?;
             let properties = properties
                 .filter(|p| p.is_truthy().unwrap_or(true))

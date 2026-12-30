@@ -154,7 +154,7 @@ fn a_star_that_is_not_plain_is_unresolved_downstream() {
         "SELECT a.* EXCEPT (zz), b.* FROM raw.t a, raw.u b",
         "SELECT * REPLACE (1 AS zz) FROM raw.t",
         "SELECT * RENAME (a AS zz) FROM raw.t",
-        "SELECT * FROM raw.t PIVOT (sum(v) FOR k IN ('zz'))",
+        "SELECT * FROM raw.t PIVOT (sum(v) FOR k IN ('yy'))",
         "SELECT * FROM raw.t UNION ALL SELECT aa, bb FROM raw.u",
         "WITH c(p, q) AS (SELECT * FROM raw.t) SELECT * FROM c",
         "not sql at all (",
@@ -1721,5 +1721,568 @@ fn what_runs_sql_from_a_string_makes_the_answer_incomplete() {
         ),
     ] {
         assert!(!covered(&dir, dialect, &query), "{dialect}: {query}");
+    }
+}
+
+/// Each column of the query `sql` with what it comes from, and `?` if that is not all of it. The
+/// query reads `s (id, year, amount)` and `u (id, a, b, c, d)`.
+fn columns_of(dir: &TempDir, dialect: &str, sql: &str) -> Vec<String> {
+    dir.write("s.sql", "select id, year, amount from raw.s");
+    dir.write("u.sql", "select id, a, b, c, d from raw.u");
+    dir.write("p.sql", sql);
+    let (graph, _) = ferrosql_lineage::analyze::analyze_with_dialect(&dir.0, dialect).unwrap();
+    let found = graph.neighborhood("p", 0, 0).unwrap();
+    let columns = found.tables[0].columns.iter().map(|column| {
+        let sources = column.sources.iter();
+        let mut sources: Vec<String> = sources
+            .map(|s| format!("{}.{}", s.table, s.column))
+            .collect();
+        sources.sort();
+        let unknown = if column.unresolved.is_empty() {
+            ""
+        } else {
+            "?"
+        };
+        format!("{}:{}{unknown}", column.name, sources.join(","))
+    });
+    columns.collect()
+}
+
+#[test]
+fn columns_go_through_pivot_and_unpivot() {
+    let dir = TempDir::new("ferrosql-lineage-pivot-columns");
+    let cases: &[(&str, &str, &[&str])] = &[
+        (
+            "databricks",
+            "select * from s pivot (sum(amount) for year in (2025 as y25, 2026))",
+            &["id:s.id", "y25:s.amount,s.year", "2026:s.amount,s.year"],
+        ),
+        (
+            "databricks",
+            "select * from s pivot (sum(amount) as t, count(id) as n for year in (2025 as y25))",
+            &["y25_t:s.amount,s.year", "y25_n:s.id,s.year"],
+        ),
+        (
+            "databricks",
+            "with c as (select id, year, amount as v from s) \
+             select y25 as total, id from c pivot (max(v) for year in (2025 as y25))",
+            &["total:s.amount,s.year", "id:s.id"],
+        ),
+        (
+            "databricks",
+            "select y25, id from (select id, year, amount from s) \
+             pivot (sum(amount) for year in (2025 as y25))",
+            &["y25:s.amount,s.year", "id:s.id"],
+        ),
+        (
+            "databricks",
+            "select * from s pivot (sum(amount) for (year, id) in ((2025, 1) as one))",
+            &["one:s.amount,s.id,s.year"],
+        ),
+        (
+            "databricks",
+            "select * from s unpivot include nulls (v for k in (year, amount))",
+            &["id:s.id", "k:", "v:s.amount,s.year"],
+        ),
+        (
+            "databricks",
+            "select * from u unpivot ((v1, v2) for k in ((a, b) as x, (c, d) as y))",
+            &["id:u.id", "k:", "v1:u.a,u.c", "v2:u.b,u.d"],
+        ),
+        (
+            "databricks",
+            "select * from s pivot (sum(amount) for year in (2025 as y25)) \
+             unpivot (v for k in (y25))",
+            &["id:s.id", "k:", "v:s.amount,s.year"],
+        ),
+        (
+            "duckdb",
+            "PIVOT s ON year IN (2025) USING sum(amount) AS t GROUP BY id",
+            &["id:s.id", "2025_t:s.amount,s.year"],
+        ),
+        // the values depend on the data
+        (
+            "duckdb",
+            "PIVOT s ON year USING sum(amount)",
+            &["id:s.id", "*:?"],
+        ),
+        (
+            "duckdb",
+            "create table p as pivot s on year in (2025) using sum(amount)",
+            &["id:s.id", "2025:s.amount,s.year"],
+        ),
+        (
+            "duckdb",
+            "with x as (pivot s on year in (2025) using first(amount)) select id, \"2025\" from x",
+            &["id:s.id", "2025:s.amount,s.year"],
+        ),
+        (
+            "duckdb",
+            "UNPIVOT u ON COLUMNS(* EXCLUDE (id)) INTO NAME k VALUE v",
+            &["id:u.id", "k:", "v:u.a,u.b,u.c,u.d"],
+        ),
+        (
+            "duckdb",
+            "UNPIVOT u ON a, b INTO NAME k VALUE v",
+            &["id:u.id", "c:u.c", "d:u.d", "k:", "v:u.a,u.b"],
+        ),
+        // a computed name which is also a column of the input: DuckDB's `a` is the input's
+        (
+            "duckdb",
+            "select a, id from u pivot (sum(c) as s, max(d) for b in ('a', 'z'))",
+            &["a:u.a", "id:u.id"],
+        ),
+        (
+            "duckdb",
+            "select a, id from u pivot (max(d) for b in ('a', 'z'))",
+            &["a:?", "id:u.id"],
+        ),
+        // the new names are not excluded columns, and `c` is unpivoted
+        (
+            "duckdb",
+            "select value, name, id from (select id, a as name, c as q from u) \
+             unpivot (value for name in (columns(* exclude (id))))",
+            &["value:u.a,u.c", "name:", "id:u.id"],
+        ),
+        // what `GROUP BY` names stays, also where it is aggregated
+        (
+            "duckdb",
+            "PIVOT s ON year IN (2025) USING sum(amount) GROUP BY id, amount",
+            &["id:s.id", "amount:s.amount", "2025:s.amount,s.year"],
+        ),
+        (
+            "duckdb",
+            "UNPIVOT u ON COLUMNS(* EXCLUDE (id, a, b))",
+            &["id:u.id", "a:u.a", "b:u.b", "name:", "value:u.c,u.d"],
+        ),
+        // which columns an expression chooses is not known
+        (
+            "duckdb",
+            "UNPIVOT u ON COLUMNS('^a$') INTO NAME k VALUE v",
+            &["*:?"],
+        ),
+        (
+            "duckdb",
+            "select id, v from u unpivot (v for k in (columns('^a$')))",
+            &["id:?", "v:?"],
+        ),
+        (
+            "snowflake",
+            "select * from s pivot (sum(amount) for year in (2025, 2026)) as p (id, a, b)",
+            &["ID:s.ID", "A:s.AMOUNT,s.YEAR", "B:s.AMOUNT,s.YEAR"],
+        ),
+        (
+            "bigquery",
+            "select * from s pivot (sum(amount) as total for year in (2025, 2026 as b))",
+            &[
+                "id:s.id",
+                "total_2025:s.amount,s.year",
+                "total_b:s.amount,s.year",
+            ],
+        ),
+        (
+            "tsql",
+            "select id, [2025] from s pivot (sum(amount) for year in ([2025], [2026])) as p",
+            &["id:s.id", "2025:s.amount,s.year"],
+        ),
+    ];
+    for (dialect, sql, expected) in cases {
+        assert_eq!(
+            columns_of(&dir, dialect, sql),
+            *expected,
+            "{dialect}: {sql}"
+        );
+    }
+    // a source whose columns are not known gives nothing away which may be a value
+    let sql = "select id, x from raw.nope pivot (sum(amount) for year in (select 1))";
+    let found = columns_of(&dir, "duckdb", sql);
+    assert!(found.iter().all(|c| c.ends_with('?')), "{found:?}");
+}
+
+/// A notebook with a code cell for each of `cells`.
+fn notebook(cells: &[&str]) -> String {
+    let cells: Vec<_> = cells
+        .iter()
+        .map(|source| {
+            serde_json::json!({
+                "cell_type": "code",
+                "metadata": {},
+                // what a cell printed is not read
+                "outputs": [{"text": "spark.table(\"core.output_only\")"}],
+                "source": source.split_inclusive('\n').collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    serde_json::json!({"cells": cells, "metadata": {}, "nbformat": 4}).to_string()
+}
+
+/// The notebooks `impact` of `table` lists, as `file#cell`, and why others may read it.
+fn notebooks_of(
+    graph: &ferrosql_lineage::analyze::LineageGraph,
+    table: &str,
+) -> (Vec<String>, Vec<String>) {
+    let impact = graph.impact(table, None, 16).expect(table);
+    let at = |file: &str, cell: Option<usize>| format!("{file}#{}", cell.unwrap_or(0));
+    let mut used: Vec<String> = impact.used_by.iter().map(|u| at(&u.file, u.cell)).collect();
+    used.sort();
+    let mut unknown: Vec<String> = impact
+        .used_by_unknown
+        .iter()
+        .map(|u| format!("{} {}", at(&u.file, u.cell), u.reason))
+        .collect();
+    unknown.sort();
+    assert_eq!(impact.coverage.complete, unknown.is_empty(), "{table}");
+    (used, unknown)
+}
+
+#[test]
+fn a_notebook_is_a_consumer() {
+    let cell = "spark.sql(\"select id from core.fact_a\")";
+    let (_dir, graph) = scan(
+        "notebook",
+        &[
+            ("gold/core/fact/a.sql", "select 1 as id"),
+            ("gold/core/fact/n.ipynb", &notebook(&[cell])),
+        ],
+    );
+    let (used, unknown) = notebooks_of(&graph, "core.fact_a");
+    assert_eq!(used, ["gold/core/fact/n.ipynb#1"]);
+    assert_eq!(unknown, [""; 0]);
+    // which columns it reads is not followed
+    let impact = graph.impact("core.fact_a", Some("id"), 16).unwrap();
+    assert!(impact.used_by.is_empty() && !impact.coverage.complete);
+    let found = &impact.used_by_unknown[0];
+    assert_eq!(
+        (found.file.as_str(), found.cell),
+        ("gold/core/fact/n.ipynb", Some(1))
+    );
+}
+
+#[test]
+fn the_tables_a_notebook_reads_are_found() {
+    let reads = [
+        "spark.sql(\"select id from core.a\")",
+        "spark.sql('''\nselect id\nfrom core.a\n''')",
+        "df = spark.sql(\n    \"select id \"  # the columns\n    r\"from core.a\"\n)",
+        "query = \"\"\"select id from core.a\"\"\"\nspark.sql(query)",
+        "spark.table(\"core.a\").show()",
+        "spark.read.table('core.a')",
+        "spark.read.format(\"delta\").option(\"x\", f(1)).table('core.a')",
+        "DeltaTable.forName(spark, \"core.a\")",
+        "%sql\nselect id from core.a",
+        "%%sql\nwith x as (select id from core.a) select * from x",
+        "%sql select id from core.a",
+        "%sql select id\nfrom core.a",
+        "x = 1\n%sql select id from core.a",
+        "rows = %sql select id from core.a",
+        "%%sparksql\nselect id from core.a",
+        "%%time\nspark.table(\"core.a\")",
+        "spark.sql(sqlQuery=\"select id from `core`.`a`\")",
+        "spark.sql(f\"select '{{}}' from core.a\")",
+    ];
+    for source in reads {
+        let dir = TempDir::new("ferrosql-lineage-notebook-reads");
+        dir.write("core.a.sql", "select 1 as id");
+        dir.write("n.ipynb", &notebook(&[source]));
+        let (graph, _) = analyze(&dir.0).unwrap();
+        let found = notebooks_of(&graph, "core.a");
+        assert_eq!(found, (vec!["n.ipynb#1".to_owned()], vec![]), "{source}");
+    }
+    let nothing = [
+        "# spark.sql(query)",
+        "text = \"spark.sql(query)\"\n'''\nspark.table(name)\n'''",
+        "%md\nspark.table(name)",
+        "%pip install sql",
+        "spark.sql(\"select 1\")",
+        "spark.createDataFrame(rows).write.format(\"delta\").save()",
+    ];
+    for source in nothing {
+        let dir = TempDir::new("ferrosql-lineage-notebook-nothing");
+        dir.write("core.a.sql", "select 1 as id");
+        dir.write("n.ipynb", &notebook(&[source]));
+        let (graph, _) = analyze(&dir.0).unwrap();
+        let found = notebooks_of(&graph, "core.a");
+        assert_eq!(found, (vec![], vec![]), "{source}");
+    }
+}
+
+#[test]
+fn what_a_notebook_builds_at_run_time_is_unknown() {
+    let built = [
+        "spark.sql(f\"select id from {table}\")",
+        "spark.sql(\"select id from \" + table)",
+        "spark.sql(\"select id from {}\".format(table))",
+        "spark.sql(\"select id from {t}\", t=df)",
+        "spark.sql(query)",
+        "query = \"select 1\"\nif full:\n    query = \"select id from core.a\"\nspark.sql(query)",
+        "def run(query):\n    spark.sql(query)\nquery = \"select 1\"",
+        "spark.table(name)",
+        "spark.read.table(f\"core.{name}\")",
+        "run = spark.sql",
+        "spark.sql(\"select id from ${table}\")",
+        "%sql\nselect id from identifier(:name)",
+        "%sql\nthis is not sql (",
+        "%scala\nspark.table(name)",
+        "%%configure\n{\"spark\": 1}",
+        "spark.sql(\"select id from",
+    ];
+    for source in built {
+        let dir = TempDir::new("ferrosql-lineage-notebook-built");
+        dir.write("core.a.sql", "select 1 as id");
+        dir.write("n.ipynb", &notebook(&["x = 1", source]));
+        let (graph, _) = analyze(&dir.0).unwrap();
+        let (used, unknown) = notebooks_of(&graph, "core.a");
+        assert_eq!(used, [""; 0], "{source}");
+        assert!(!unknown.is_empty(), "{source}");
+        assert!(
+            unknown.iter().all(|u| u.starts_with("n.ipynb#2 ")),
+            "{source}: {unknown:?}"
+        );
+        assert!(!graph.coverage().complete, "{source}");
+    }
+}
+
+#[test]
+fn a_notebook_which_cannot_be_read_is_named() {
+    let dir = TempDir::new("ferrosql-lineage-notebook-broken");
+    dir.write("core.a.sql", "select 1 as id");
+    dir.write("broken.ipynb", "{\"cells\": [");
+    dir.write("deep.ipynb", &"[".repeat(100_000));
+    dir.write("old.ipynb", "{\"worksheets\": []}");
+    // the code is over the limit, not only the file
+    dir.write("big.ipynb", &notebook(&[&"#".repeat(2 << 20)]));
+    let (graph, _) = analyze(&dir.0).unwrap();
+    let coverage = graph.coverage();
+    assert_eq!(
+        (coverage.notebooks_not_read, coverage.notebooks_unresolved),
+        (4, 0)
+    );
+    let summary = graph.codebase_summary();
+    let named: Vec<&str> = summary
+        .notebook_gaps
+        .iter()
+        .map(|g| g.file.as_str())
+        .collect();
+    assert_eq!(
+        named,
+        ["big.ipynb", "broken.ipynb", "deep.ipynb", "old.ipynb"]
+    );
+    assert!(
+        summary
+            .notebook_gaps
+            .iter()
+            .all(|g| g.reason.starts_with("the notebook is not read"))
+    );
+    assert_eq!(notebooks_of(&graph, "core.a").1.len(), 4);
+}
+
+#[test]
+fn a_notebook_reads_downstream_and_unlinked_tables() {
+    let (_dir, graph) = scan(
+        "notebook-down",
+        &[
+            ("core.a.sql", "select 1 as id"),
+            ("core.b.sql", "select id from core.a"),
+            (
+                "n.ipynb",
+                &notebook(&["spark.table('core.b')", "%sql\nuse core;\nselect * from a"]),
+            ),
+            ("m.ipynb", &notebook(&["spark.table('raw.only_here')"])),
+        ],
+    );
+    let (used, unknown) = notebooks_of(&graph, "core.a");
+    assert_eq!(used, ["n.ipynb#1"]);
+    assert_eq!(
+        unknown,
+        ["n.ipynb#2 a notebook reads a, which may be this table"]
+    );
+    assert_eq!(notebooks_of(&graph, "raw.only_here").0, ["m.ipynb#1"]);
+}
+
+/// The tables the one notebook with `source` reads, and whether it has a gap.
+fn read_of(source: &str) -> (Vec<String>, bool) {
+    // each test has its own folder
+    let test = std::thread::current().name().unwrap_or_default().to_owned();
+    let dir = TempDir::new(&format!("ferrosql-lineage-{test}"));
+    dir.write("core.a.sql", "select 1 as id");
+    dir.write("core.b.sql", "select 1 as id");
+    dir.write("n.ipynb", &notebook(&[source]));
+    let (graph, _) = analyze(&dir.0).unwrap();
+    let tables = ["core.a", "core.b"]
+        .into_iter()
+        .filter(|table| !notebooks_of(&graph, table).0.is_empty())
+        .map(str::to_owned);
+    (tables.collect(), graph.coverage().notebook_gaps > 0)
+}
+
+#[test]
+fn every_mention_of_spark_is_resolved_or_a_gap() {
+    // read, and nothing left
+    let resolved: &[(&str, &[&str])] = &[
+        // Databricks reads the whole cell as SQL
+        ("%sql SELECT 1\nFROM core.a -- spark.", &["core.a"]),
+        ("spark \\\n    .table(\"core.a\")", &["core.a"]),
+        ("%time spark.table(\"core.a\")", &["core.a"]),
+        (
+            "%timeit -n 1 spark.sql('select id from core.a')",
+            &["core.a"],
+        ),
+        ("x = 1\n%time df = spark.table(\"core.a\")", &["core.a"]),
+        ("t = \"core.a\"\nprint(t)\nspark.table(t)", &["core.a"]),
+        (
+            "spark = SparkSession.builder.getOrCreate()\nspark.conf.set('a', 1)",
+            &[],
+        ),
+        (
+            "from delta.tables import DeltaTable\nfrom databricks.sdk.runtime import spark",
+            &[],
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (source, tables) in resolved {
+        let expected: Vec<String> = tables.iter().map(|t| (*t).to_owned()).collect();
+        let found = read_of(source);
+        if found != (expected, false) {
+            wrong.push(format!("{source:?}: {found:?}"));
+        }
+    }
+    let unresolved = [
+        "t = \"core.a\"\n(t) = \"core.b\"\nspark.table(t)",
+        "t = \"core.a\"\n[t] = ['core.b']\nspark.table(t)",
+        "t = \"core.a\"\n(t, u) = pair\nspark.table(t)",
+        "t = \"core.a\"\nif (t := other()):\n    pass\nspark.table(t)",
+        "t = \"core.a\"\nwith open(p) as (t):\n    spark.table(t)",
+        "t = \"core.a\"\n%run ./config\nspark.table(t)",
+        "t = \"core.a\"\nmatch x:\n    case Point(t):\n        spark.table(t)",
+        "x = f\"{spark.table('core.a').count()}\"",
+        "s = spark\ns.table('core.a')",
+        "sql('select id from core.a')",
+        "run(spark)",
+        "other.sql(query)",
+        "db.table('core.a')",
+        "dlt.read('a')",
+        "DeltaTable.forPath(spark, path)",
+        "df.write.saveAsTable(\"core.b\")",
+        "spark.read.parquet(path)",
+        "spark.read.load(path)",
+        "exec(code)",
+        "from pyspark.sql import SparkSession as spark",
+        "from dlt import read\nread('a')",
+        "import dlt as d\nd.read('a')",
+        "from databricks.sdk.runtime import sql as q\nq('select * from core.a')",
+        "getattr(spark, 'sql')(q)",
+    ];
+    for source in unresolved {
+        if !read_of(source).1 {
+            wrong.push(format!("{source:?}: no gap"));
+        }
+    }
+    assert_eq!(wrong, [""; 0]);
+}
+
+#[test]
+fn a_notebook_with_large_outputs_is_read() {
+    let dir = TempDir::new("ferrosql-lineage-notebook-outputs");
+    dir.write("core.a.sql", "select 1 as id");
+    let chart = "A".repeat(3 << 20);
+    let cell = serde_json::json!({"cell_type": "code", "source": "spark.table('core.a')",
+        "outputs": [{"data": {"image/png": chart}}]});
+    dir.write(
+        "n.ipynb",
+        &serde_json::json!({"cells": [cell], "metadata": {}}).to_string(),
+    );
+    let (graph, _) = analyze(&dir.0).unwrap();
+    assert_eq!(
+        notebooks_of(&graph, "core.a"),
+        (vec!["n.ipynb#1".to_owned()], vec![])
+    );
+}
+
+#[test]
+fn what_a_notebook_may_read_is_unknown_for_a_column_too() {
+    let cell = "spark.sql(f\"select id from {table}\")";
+    let (_dir, graph) = scan(
+        "notebook-column",
+        &[
+            ("core.a.sql", "select 1 as id"),
+            ("core.b.sql", "select id from core.a"),
+            ("core.c.sql", "select id from core.b"),
+            ("n.ipynb", &notebook(&[cell])),
+        ],
+    );
+    for column in [None, Some("id")] {
+        let impact = graph.impact("core.a", column, 16).unwrap();
+        let named = impact
+            .used_by_unknown
+            .iter()
+            .filter(|u| u.file == "n.ipynb");
+        assert_eq!(named.count(), 1, "{column:?}");
+    }
+}
+
+#[test]
+fn what_follows_a_string_or_a_magic_is_not_lost() {
+    for source in [
+        "prefix = f\"{s.split('{')[0]}\"\ndf = spark.table(\"core.a\")",
+        "df = spark.read \\\n    .format(\"delta\") \\\n    .table(\"core.a\")",
+        "%sql SELECT *\nFROM core.a",
+    ] {
+        assert_eq!(
+            read_of(source),
+            (vec!["core.a".to_owned()], false),
+            "{source}"
+        );
+    }
+    // SQL as a whole, so what does not parse is a gap
+    let (_, gap) = read_of("%sql SELECT 1;\nSELECT * FROM core.a\n((");
+    assert!(gap);
+}
+
+#[test]
+fn a_hostile_notebook_takes_linear_time() {
+    // repeated commands, and calls which are never closed
+    for (head, part) in [("%sql\n", "FOO;"), ("", "spark.read.x(")] {
+        let time = |n: usize| {
+            let cell = format!("{head}{}", part.repeat(n));
+            let started = std::time::Instant::now();
+            scan("notebook-linear", &[("n.ipynb", &notebook(&[&cell]))]);
+            started.elapsed()
+        };
+        let (small, big) = (time(10_000), time(60_000));
+        assert!(
+            big < small * 18 + std::time::Duration::from_secs(2),
+            "{part}: {small:?} {big:?}"
+        );
+    }
+}
+
+#[test]
+fn a_long_markdown_cell_does_not_hide_the_code() {
+    let cells = serde_json::json!({"cells": [
+        {"cell_type": "markdown", "source": ["x".repeat(2 << 20)]},
+        {"cell_type": "code", "source": "spark.table('core.a')"},
+    ]});
+    let (_dir, graph) = scan(
+        "notebook-markdown",
+        &[
+            ("core.a.sql", "select 1 as id"),
+            ("n.ipynb", &cells.to_string()),
+        ],
+    );
+    assert_eq!(graph.coverage().notebook_gaps, 0);
+    assert_eq!(notebooks_of(&graph, "core.a").0, ["n.ipynb#2"]);
+}
+
+#[test]
+fn a_pivot_of_many_lists_of_values_is_not_expanded() {
+    // 2^30 names
+    let dir = TempDir::new("ferrosql-lineage-pivot-product");
+    let fields: Vec<String> = (0..30).map(|i| format!("c{i} IN (0, 1)")).collect();
+    for sql in [
+        format!("select * from s pivot (sum(v) for {})", fields.join(" ")),
+        format!("PIVOT s ON {} USING sum(v)", fields.join(", ")),
+    ] {
+        let found = columns_of(&dir, "duckdb", &sql);
+        assert_eq!(found.last().map(String::as_str), Some("*:?"), "{found:?}");
     }
 }

@@ -2,6 +2,7 @@
 mod data;
 mod attributes;
 mod class_flags;
+mod generator_flags;
 pub mod helpers;
 
 use crate::generator::{Generator, GeneratorOptions};
@@ -13,6 +14,8 @@ use std::sync::OnceLock;
 
 pub use attributes::{Attribute, class_attribute};
 pub use data::{DIALECTS, DialectFlags, GeneratorClass, GeneratorFlags, ParserClass, ParserFlags};
+use generator_flags::{ClassFlag, CustomGenerator};
+pub use generator_flags::{FlagValue, Flags};
 
 use crate::ast::{Ast, Kind, NodeId};
 use crate::athena::athena_tokenize;
@@ -187,6 +190,8 @@ pub struct Dialect {
     custom_tokenizer: Option<Arc<TokenizerConfig>>,
     /// The class's flags, once [`Dialect::set_class_flag`] has changed one.
     custom_flags: Option<Arc<DialectFlags>>,
+    /// The generator class's flags, once [`Dialect::set_generator_flags`] has changed one.
+    custom_generator: Option<Arc<CustomGenerator>>,
     pub version: (i64, i64, i64),
     pub normalization_strategy: NormalizationStrategy,
     /// Settings other than the two above, in the order given.
@@ -305,6 +310,7 @@ impl Dialect {
             user: None,
             custom_tokenizer: None,
             custom_flags: None,
+            custom_generator: None,
             version: (i64::MAX, 0, 0),
             normalization_strategy: data.flags.normalization_strategy,
             settings: Vec::new(),
@@ -597,6 +603,7 @@ impl Dialect {
         self.user.is_none()
             && self.custom_tokenizer.is_none()
             && self.custom_flags.is_none()
+            && self.custom_generator.is_none()
             && self.version == (i64::MAX, 0, 0)
             && self.normalization_strategy == flags.normalization_strategy
             && self.settings.is_empty()

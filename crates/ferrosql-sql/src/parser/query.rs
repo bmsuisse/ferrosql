@@ -86,6 +86,9 @@ struct PipeSources {
     listed: FastSet<(String, String)>,
 }
 
+/// The most names a `PIVOT` of several lists of values is expanded to.
+const MAX_PIVOT_COLUMNS: usize = 4096;
+
 impl Parser {
     // py: parser.py::Parser._parse_query_modifiers
     pub fn parse_query_modifiers_base(&mut self, this: Option<NodeId>) -> Res {
@@ -2033,6 +2036,15 @@ impl Parser {
             if !names.is_empty() {
                 all_fields.push(names);
             }
+            // A product of values grows past any memory: past this the names are not expanded, as
+            // for `IN (ANY)`. One list of values alone is as long as the text.
+            let widest = all_fields.iter().map(Vec::len).max().unwrap_or_default();
+            let size = (all_fields.iter()).try_fold(1_usize, |n, f| n.checked_mul(f.len()));
+            if all_fields.len() > 64 || size.is_none_or(|n| n > MAX_PIVOT_COLUMNS.max(widest)) {
+                all_fields.clear();
+            }
+        }
+        if !all_fields.is_empty() {
             let mut product: Vec<Vec<String>> = vec![Vec::new()];
             for field in &all_fields {
                 product = product
@@ -2714,8 +2726,16 @@ impl Parser {
         let (alias, source) = match alias_cte {
             Some(alias) => (alias, self.ast.copy(alias)),
             None => {
-                self.pipe_cte_counter += 1;
-                let name = format!("__tmp{}", self.pipe_cte_counter);
+                // A CTE of ours would shadow a table of that name which the statement reads
+                let name = loop {
+                    self.pipe_cte_counter += 1;
+                    let name = format!("__tmp{}", self.pipe_cte_counter);
+                    let taken =
+                        |token: &crate::tokens::Token| token.text.eq_ignore_ascii_case(&name);
+                    if !self.tokens.iter().any(taken) {
+                        break name;
+                    }
+                };
                 let this = self.ast.identifier(&name, None);
                 let alias = make!(self.ast, Kind::TableAlias, this);
                 let this = self.ast.identifier(&name, None);

@@ -1,6 +1,6 @@
 # ferrosql-lineage
 
-**Scope & Coverage.** Static SQL analysis over the scanned folder only. Check `unresolved`, `used_by_unknown`, `coverage` (on `summary` and `impact`), and external non-SQL consumers (BI reports, notebooks, application code, other repositories) before dropping or renaming columns.
+**Scope & Coverage.** Static analysis of the SQL files and notebooks (table level) in the scanned folder only. Check `unresolved`, `used_by_unknown`, `coverage` (on `summary` and `impact`), and other consumers (BI reports, application code, other repositories) before dropping or renaming columns.
 
 Interactive table and column lineage explorer for a folder of SQL files (default dialect: Databricks; configurable with `--dialect`), with an HTTP API, web UI, and MCP server.
 

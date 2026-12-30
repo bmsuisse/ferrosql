@@ -290,6 +290,11 @@ class Expr(Node):
     def set(self, arg_key, value, index=None, overwrite=True):
         if index is None:
             _detach(self, arg_key, value)
+        elif type(found := self._get(arg_key)) is tuple:
+            # As sqlglot: an index without an entry changes nothing
+            if -len(found) <= index < len(found) and found[index] is not None:
+                raise TypeError("'tuple' object does not support item assignment")
+            return
         self._set(arg_key, value, index, overwrite)
 
     # py: expressions/core.py::Expression._set_parent
@@ -516,6 +521,10 @@ def _finish():
             else:
                 value = _unported(f"{name}.{member}")
             setattr(classes[name], member, value)
+    # The list of the query itself, so that assigning into it changes the tree
+    SetOperation.selects = property(lambda self: side.selects if isinstance(side := self._leftmost(), Selectable) else [])
+    DerivedTable.selects = property(lambda self: self.this.selects if isinstance(self.this, Query) else [])
+    DDL.selects = property(lambda self: self.expression.selects if isinstance(self.expression, Query) else [])
     # `table` of an update is a method, unlike the accessor of a column
     Update.table = _query("table")
     for cls in (Delete, Insert, Update):
@@ -524,7 +533,7 @@ def _finish():
     Update.set_, Insert.with_, Delete.where = _query("set_"), _query("with_"), _query("where")
     Pivot.output_columns = lambda self, pre_pivot_columns: _output_columns(self, pre_pivot_columns)
     Tuple.isin = lambda self, *expressions, **kwargs: _isin(self, expressions, kwargs)
-    Properties.from_dict = classmethod(lambda cls, properties: properties_from_dict(properties))
+    Properties.from_dict = classmethod(lambda cls, properties_dict: properties_from_dict(properties_dict))
     Subquery.unwrap = lambda self: _unwrap(self)
     for cls in (Column, Table, Dot):
         cls.parts = property(_parts)

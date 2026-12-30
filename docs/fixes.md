@@ -95,6 +95,11 @@ Newer Databricks and DuckDB syntax (`tests/hardening/test_hardening_syntax.py`).
 - A DuckDB `MAP {k: v}` is `MAP(k, v)` for Spark and Databricks. sqlglot writes `MAP STRUCT(..)`, or raises `ValueError` for a key that is not a name.
 - Databricks and Spark `UPDATE` and `MERGE` towards DuckDB drop the target table in front of `SET` and insert columns, which DuckDB rejects.
 - Databricks `v:a::STRING` is `v ->> '$.a'` in DuckDB: `->` keeps the JSON quotes.
+- A cast of `v:a` to `BOOLEAN` is `v ->> '$.a'` too where `v` is certainly a string, a literal or a value of a string
+  type: `:` on a string gives a string, so the number `123` is no `BOOLEAN`
+  (<https://docs.databricks.com/aws/en/sql/language-manual/functions/try_variant_get>). Any other `v` may be a
+  `VARIANT`, whose number is one, so it keeps `->`, as in sqlglot.
+- `window` and `session_window` of Spark and Databricks are reported as unsupported elsewhere.
 - Spark and Databricks read `TABLE t`, alone, as a set-operation operand, or in parentheses, as a query. sqlglot reads a column `TABLE` with the alias `t`.
 - `IDENTIFIER(..)` names a table in DDL. sqlglot drops the argument of `DROP TABLE IDENTIFIER(:t)`.
 - A raw string is one more adjacent string literal: `'a' r'b'`.
@@ -142,7 +147,7 @@ them unless said otherwise. No `FIXES` entry:
 - Constants of a chain are not regrouped over a float (`d + 0.1 + 0.2`), or over an unknown type when one is not
   an integer. sqlglot types `DOUBLE * DECIMAL` as `DECIMAL`, engines as `DOUBLE`: a decimal in a statement with a
   float counts as one.
-- A literal with an exponent is not folded (`1e0 * 2`): sqlglot folds it in decimal arithmetic into the integer `2`.
+- A literal with an exponent is not folded (`1e0 * 2`, `1e0 / 0.5`): sqlglot folds it in decimal arithmetic into the integer `2`, and `2 / 3` is then `0` in PostgreSQL.
 - `a * (b * c)` and `a + (b + c)` keep their parentheses where an operand is a float, which rounds by grouping,
   or `c` has a wider type than `a` and `b`, so that `a * b` can overflow. sqlglot drops them for every product and
   every numeric sum. Where no type is known they are dropped as there.
@@ -161,7 +166,7 @@ them unless said otherwise. No `FIXES` entry:
 - [#9712](https://github.com/tobymao/sqlglot/issues/9712): `pushdown_predicates` leaves a predicate where it is if a
   subquery in it would capture a name in the source it moves into.
 - [#9006](https://github.com/tobymao/sqlglot/issues/9006): a comma before a `RIGHT` or `FULL` join stays a comma,
-  which binds looser than the join, and `merge_subqueries` does not move one under an outer `RIGHT` or `FULL` join, or merge a filtered source joined by one.
+  which binds looser than the join, and `merge_subqueries` does not merge one into a query with a further join which is no comma, or merge a filtered source joined by one.
   A `USING` after a comma reads the tables after that comma, sqlglot reads the first one which has the column.
 - `optimize_joins` does not move a condition onto a comma join where the tables would then need each other
   (`x, y JOIN w ON y.a = w.a JOIN z ON w.a = z.a AND y.b = z.b`); sqlglot raises `Cycle error`.
@@ -171,12 +176,16 @@ them unless said otherwise. No `FIXES` entry:
 - [#9129](https://github.com/tobymao/sqlglot/issues/9129): where `DISTINCT ON` or `QUALIFY` is emulated with a
   subquery, `ORDER BY`, `LIMIT`, `OFFSET` and the `DISTINCT` of a `QUALIFY` query apply outside it, and a
   `DISTINCT ON` key naming an output column or a position reads that column inside the window. A sort key which is
-  not an output column (an aggregate, a window, a column an alias hides) is computed inside as a helper column and
-  sorted by outside, and `DISTINCT ON` with `QUALIFY` filters before it picks the first rows. Without a limit the
-  order is only repeated outside if every key is an output column; sqlglot's tests pin the other outputs.
-  With a limit the order goes outside also under `SELECT *`: a key which cannot be written there (a column of one
-  side of a join, an aggregate, a window) is a helper column. T-SQL rejects an `ORDER BY` left inside.
+  not an output column (an aggregate, a window) is computed inside as a helper column and sorted by outside, and
+  `DISTINCT ON` with `QUALIFY` filters before it picks the first rows. Without a limit the order is only repeated
+  outside if every key is an output column, or one is a key of `DISTINCT ON`; sqlglot's tests pin the other
+  outputs. Where one key cannot be read outside (a name which may be an alias or a column, a hidden column under
+  `*` or `DISTINCT`), `ORDER BY`, `LIMIT` and `OFFSET` all stay inside, as in sqlglot, and a limit or a moved
+  `DISTINCT` is reported. A name is an output's if both are quoted alike, or the quoted one is in lower case:
+  `"K"` is not `k`.
   Where alias column names move into a query (SQLite), a sort or `DISTINCT ON` key naming an old column follows.
+  A window cannot hold another, so where a `DISTINCT ON` or sort key is or names one, a query below computes it
+  first. Under `SELECT *` it cannot, which is reported as unsupported.
 - [#9605](https://github.com/tobymao/sqlglot/issues/9605): `lineage` follows a column of `UNION BY NAME` by its
   name, and knows the columns only the right operand has, also below other set operations. It still raises, as
   sqlglot's tests pin, where the query asked about has a narrower right operand which lacks a column of the left one.
@@ -368,6 +377,8 @@ Other dialects:
 - PostgreSQL 17 `random(min, max)` keeps both bounds; DuckDB rejects it instead of reading a seed.
   <https://www.postgresql.org/docs/current/functions-math.html>
 
+- A generated pipe CTE skips the `__tmpN` names the statement reads; sqlglot's shadows such a table.
+
 Pipe syntax operators apply in turn, checked against DuckDB with random chains
 (`tests/hardening/test_hardening_pipe.py`). sqlglot adds each clause to the same `SELECT` where SQL runs
 it at another place, so ferrosql starts a CTE there: after `LIMIT`, after a computed `SELECT`, before an
@@ -393,24 +404,28 @@ Statements which sqlglot changes without a word, kept by ferrosql:
   compound statement), `t@v1` and `t@<timestamp>` as `VERSION` / `TIMESTAMP AS OF`, a quoted argument name
   such as `` `databricks.connection` ``.
 - DuckDB `COPY .. (ORDER_BY (a DESC))` keeps the direction.
-- PostgreSQL 19 keeps `LAG` / `LEAD .. IGNORE NULLS OVER`.
+- `postgres, version=19` keeps `LAG` / `LEAD .. IGNORE NULLS OVER`
+  (<https://www.postgresql.org/docs/19/functions-window.html>). Without a version it is left out and reported, as
+  earlier versions reject it.
 - T-SQL `CURRENT_DATE` is `CAST(GETDATE() AS DATE)` where a `date` is certainly accepted: a column of the result,
   a comparison, a cast to text, `DATEADD` / `DATETRUNC` of days or more. There, days added to it or to a
-  cast to `DATE` are `DATEADD`, as a `date` has no `+` / `-`, and a difference of two such dates is `DATEDIFF`
+  cast to `DATE` are `DATEADD`, also inside a difference, as a `date` has no `+` / `-`, and a difference of two such dates is `DATEDIFF`
   anywhere. Elsewhere it stays `GETDATE()`, a `datetime`, also where a query groups by it, after `DISTINCT`, and
   from Oracle, whose `CURRENT_DATE` has a time.
 - Fabric `CLUSTER BY` of a table stays inside `WITH (..)`.
-- Databricks keeps `CREATE TEMPORARY TABLE`, also `AS SELECT`, and adds no `USING`, which it rejects there
-  (<https://docs.databricks.com/aws/en/tables/temporary-tables>). `ON COMMIT PRESERVE ROWS` is what it does anyway and
-  is left out; `IF NOT EXISTS` is left out and `ON COMMIT DELETE ROWS` kept, both reported as unsupported. Spark gets
-  a temporary view as before.
+- Databricks adds no `USING` to a temporary table, which it rejects there. Temporary tables need Databricks Runtime
+  18.1 or Databricks SQL, and dedicated clusters have none
+  (<https://docs.databricks.com/aws/en/tables/temporary-tables>). So `CREATE TEMPORARY TABLE .. AS` stays a table where
+  `databricks, version=18.1` or later is asked for, or no version and it is Databricks SQL, and is a temporary view
+  otherwise, as in sqlglot. `ON COMMIT PRESERVE ROWS` is what either does anyway and is left out of a table;
+  `IF NOT EXISTS` and `ON COMMIT DELETE ROWS` are reported as unsupported. Spark gets a temporary view as before.
 - Databricks `INSERT .. REPLACE ON <condition>` (also `(query) [AS] alias`) and `INSERT WITH SCHEMA EVOLUTION`
   (<https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-syntax-dml-insert-into>). To DuckDB and
   PostgreSQL, `REPLACE ON | USING | WHERE` and `INSERT OVERWRITE` are reported as unsupported.
 - Databricks materialized views, streaming tables and tables with `SCHEDULE`, `TRIGGER ON UPDATE`,
   `REFRESH POLICY`, `DEFAULT COLLATION`, `WITH ROW FILTER` or `EXPECT .. ON VIOLATION`, and
   `CREATE FLOW .. AS INSERT INTO`, parse, so their tables are seen; these clauses are kept as their text and are
-  reported as unsupported elsewhere. `FLOW INSERT BY NAME query` is written as `AS query`, which it equals.
+  reported as unsupported elsewhere. So is `FLOW INSERT BY NAME query`, which is kept as written.
   `REFRESH .. FULL | SYNC | ASYNC` keeps the word. Other flows (`AUTO CDC`, `ONCE`) stay a `Command`
   (<https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-syntax-ddl-create-materialized-view>).
 - Databricks column `MASK f [USING COLUMNS (..)]`, view `COPY *` / `NOCOPY *`, `UNSET TAG` and `DESCRIBE FLOW`
@@ -425,6 +440,10 @@ Statements which sqlglot changes without a word, kept by ferrosql:
   `TABLE t`. Databricks and Spark assign `SET` one column after the other, BigQuery all
   from the input. `* REPLACE` / `* RENAME` are reported as unsupported where the dialect lacks them.
   <https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-syntax-qry-select-pipeop>
+- DuckDB `CREATE TABLE t AS PIVOT ..` and `.. AS UNPIVOT ..` parse (sqlglot keeps them as a `Command`; DuckDB runs
+  them). <https://duckdb.org/docs/current/sql/statements/pivot>
+- A `PIVOT` whose lists of values make more than 4096 column names is parsed without them, as one with `IN (ANY)`:
+  the names are a product of the lists, so 30 short lists took all memory (sqlglot expands them).
 
 ## Functions and indexes
 

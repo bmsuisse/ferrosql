@@ -306,7 +306,11 @@ impl Parser {
                 Kind::ArgMin,
                 Kind::ToChar,
             ];
-            if self.ast.is_any(node, &KEPT) {
+            let time_window = self.ast.is(node, Kind::Anonymous)
+                && ["WINDOW", "SESSION_WINDOW"]
+                    .iter()
+                    .any(|name| self.ast.name(node).eq_ignore_ascii_case(name));
+            if time_window || self.ast.is_any(node, &KEPT) {
                 self.note_spark(node);
             }
         }

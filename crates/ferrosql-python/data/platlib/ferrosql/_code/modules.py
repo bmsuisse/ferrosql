@@ -1,8 +1,11 @@
 """`ferrosql.serde`, `jsonpath`, `diff` and `helper`, over the functions of `ferrosql.expressions`."""
 
 import enum
+import inspect
 import logging
 import sys
+import threading
+import typing as t
 import types
 from dataclasses import dataclass
 from importlib.machinery import ModuleSpec
@@ -79,7 +82,85 @@ _REEXPORTS = {
     "dialects.dialect": "Generator ParseError Parser Token TokenError TokenType Tokenizer exp find_all_in_scope "
     "find_new_name flatten format_time is_int new_trie seq_get subsecond_precision",
     "parsers.base": "TokenType exp parser",
+    "lineage": "SqlglotError exp maybe_parse",
 }
+
+
+# py: dialects/dialect.py::UNESCAPED_SEQUENCES
+_UNESCAPED_SEQUENCES = {
+    "\\a": "\a",
+    "\\b": "\b",
+    "\\f": "\f",
+    "\\n": "\n",
+    "\\r": "\r",
+    "\\t": "\t",
+    "\\v": "\v",
+    "\\\\": "\\",
+}
+
+
+# py: dialects/dialect.py::rename_func
+def rename_func(name):
+    """A generator method which writes a node as the function `name` of its args."""
+    return lambda self, expression: self.func(name, *exp.flatten(expression.args.values()))
+
+
+# The sqlglot release that is ported, `release` of upstream.json
+_SQLGLOT_VERSION = "30.41.0"
+_INSTALLING = threading.Lock()
+
+
+class _Sqlglot(types.ModuleType):
+    """The module `sqlglot` after `install_as_sqlglot`: `ferrosql` under that name."""
+
+    __path__ = []  # only what is in `sys.modules` can be imported below it
+    __version__ = _SQLGLOT_VERSION
+    __version_tuple__ = tuple(map(int, _SQLGLOT_VERSION.split(".")))
+
+    # The package, not the extension module that `ferrosql` is here
+    def __getattr__(self, name):
+        return getattr(sys.modules["ferrosql"], name)
+
+    # Settings such as `sqlglot.pretty` are read by the core from the package
+    def __setattr__(self, name, value):
+        setattr(sys.modules["ferrosql"], name, value)
+
+    def __delattr__(self, name):
+        delattr(sys.modules["ferrosql"], name)
+
+    def __dir__(self):
+        return dir(sys.modules["ferrosql"])
+
+
+def install_as_sqlglot():
+    """Makes `import sqlglot` and `sqlglot.*` give ferrosql's modules.
+
+    Call it before anything imports sqlglot, as at the start of a program. Packages which use
+    private names of sqlglot or subclass its parser do not work: see the book.
+
+    Raises:
+        ImportError: sqlglot is imported already, whose classes would not mix with ferrosql's.
+    """
+    with _INSTALLING:
+        found = sys.modules.get("sqlglot")
+        if isinstance(found, _Sqlglot):
+            return
+        if found is not None:
+            raise ImportError("sqlglot is imported already: call ferrosql.install_as_sqlglot() before that")
+        root = _Sqlglot("sqlglot")
+        root.__dict__["__spec__"] = ModuleSpec("sqlglot", None, is_package=True)
+        for name, module in list(sys.modules.items()):
+            package, _, path = name.partition(".")
+            if package == "ferrosql" and path and not path.startswith(("_", "ferrosql")):
+                # `find_spec` refuses a module without one
+                if module.__spec__ is None:
+                    module.__spec__ = ModuleSpec(name, None)
+                sys.modules[f"sqlglot.{path}"] = module
+        # sqlglot's home of `Resolver`; not a `ferrosql` module, each of which has a type stub
+        resolver = sys.modules["ferrosql.optimizer.qualify_columns"]
+        sys.modules["sqlglot.optimizer.resolver"] = sys.modules["ferrosql.optimizer"].resolver = resolver
+        # Last: another thread which finds `sqlglot` imports from it at once
+        sys.modules["sqlglot"] = root
 
 
 # Import paths of sqlglot. Called once the whole package exists.
@@ -94,10 +175,18 @@ def _aliases():
             _module(f"dialects.{name}", **{class_name: getattr(dialects, class_name)})
     _module(
         "dialects.dialect",
+        rename_func,
         Dialect=dialects.Dialect,
         Dialects=dialects.Dialects,
         NormalizationStrategy=dialects.NormalizationStrategy,
+        DialectType=t.Union[str, dialects.Dialect, t.Type[dialects.Dialect], None],
+        UNESCAPED_SEQUENCES=types.MappingProxyType(_UNESCAPED_SEQUENCES),
     )
+    # Type aliases of sqlglot's annotations
+    exp.ExpOrStr = t.Union[str, exp.Expr]
+    exp.IntoType = t.Union[str, t.Type[exp.Expr], t.Collection[t.Union[str, t.Type[exp.Expr]]]]
+    exp.DATA_TYPE = t.Union[str, exp.Identifier, exp.Dot, exp.DataType, exp.DType]
+    exp.UNWRAPPED_QUERIES = (exp.Select, exp.SetOperation)
     # `dialects.py` made these, without their parent attributes
     for name in sorted(n for n in sys.modules if n.startswith("ferrosql.parsers")):
         _module(name.removeprefix("ferrosql."))
@@ -113,6 +202,7 @@ def _aliases():
     builders = {name.removesuffix("_") if name in ("alias_", "table_") else name: getattr(exp, name)
                 for name in _BUILDERS.split()}
     _export(
+        install_as_sqlglot=install_as_sqlglot,
         exp=exp,
         Expr=exp.Expr,
         Parser=dialects.Dialect.Parser,
@@ -223,14 +313,53 @@ class _CallableModule(types.ModuleType):
 _module("diff", diff, **_EDITS).__class__ = _CallableModule
 
 
+# py: helper.py::AutoName
+class AutoName(enum.Enum):
+    """An Enum whose values are the names of its members."""
+
+    def _generate_next_value_(name, _start, _count, _last_values):
+        return name
+
+
+def ensure_list(value):
+    if value is None:
+        return []
+    return list(value) if isinstance(value, (list, tuple)) else [value]
+
+
+def ensure_collection(value):
+    if value is None:
+        return []
+    return value if exp.is_iterable(value) else [value]
+
+
+def first(it):
+    """The first element of an iterable, a set included."""
+    return next(i for i in it)
+
+
+def subclasses(module_name, classes, exclude=set()):
+    """The subclasses of `classes` in the module, but those in `exclude`."""
+    found = inspect.getmembers(
+        sys.modules[module_name],
+        lambda obj: inspect.isclass(obj) and issubclass(obj, classes) and obj not in exclude,
+    )
+    return [obj for _, obj in found]
+
+
 # helper
 _module(
     "helper",
+    ensure_list,
+    ensure_collection,
+    first,
+    subclasses,
     *(getattr(exp, name) for name in (
         "tsort", "name_sequence", "merge_ranges", "to_int", "find_new_name",
         "is_int", "is_float", "is_iso_date", "is_iso_datetime", "dict_depth", "is_iterable",
         "flatten", "split_num_words", "seq_get", "csv", "camel_to_snake_case",
     )),
+    AutoName=AutoName,
     logger=logging.getLogger("sqlglot"),
 )
 

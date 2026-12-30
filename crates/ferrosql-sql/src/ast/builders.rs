@@ -60,7 +60,10 @@ impl Ast {
                         self.append(copy, key.clone(), value);
                     }
                 }
-                value => self.node_mut(copy).args.insert(key.clone(), value.clone()),
+                value => {
+                    let value = self.value_from(source, value);
+                    self.node_mut(copy).args.insert(key.clone(), value);
+                }
             }
         }
         copy
@@ -76,6 +79,13 @@ impl Ast {
                     .map(|value| self.value_from(source, value))
                     .collect(),
             ),
+            Value::Tuple(values) => {
+                let values = values.iter();
+                let copies = values.map(|value| self.value_from(source, value));
+                let copied = Value::Tuple(copies.collect());
+                self.mark_tupled(&copied);
+                copied
+            }
             value => value.clone(),
         }
     }

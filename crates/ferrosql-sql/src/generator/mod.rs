@@ -43,7 +43,7 @@ use std::borrow::Cow;
 use std::sync::{Arc, OnceLock};
 
 use crate::ast::{Ast, KIND_INFO, Kind, NodeId, Value};
-use crate::dialects::{Dialect, Entry, GeneratorClass, GeneratorFlags, Identify};
+use crate::dialects::{Dialect, Entry, Flags, GeneratorClass, Identify};
 use crate::errors::{ErrorLevel, SqlglotError, concat_messages};
 use crate::not_ported;
 use crate::overrides::Overrides;
@@ -208,7 +208,7 @@ fn class_table(class: GeneratorClass) -> &'static ClassTable {
 pub struct Generator {
     pub dialect: Dialect,
     pub class: GeneratorClass,
-    pub flags: &'static GeneratorFlags,
+    pub flags: Flags,
     table: &'static ClassTable,
     pub options: GeneratorOptions,
     pub ast: Ast,
@@ -280,9 +280,13 @@ impl Generator {
                 end => Cow::Owned(end.repeat(2)),
             },
         };
+        let flags = match dialect.data.generator == class {
+            true => dialect.generator_flags(),
+            false => Flags::Class(class.flags()),
+        };
         Ok(Self {
             hooks: table.hooks,
-            flags: class.flags(),
+            flags,
             table,
             user: dialect.user.clone(),
             dialect,
@@ -583,6 +587,24 @@ impl Generator {
                 self.sql_value(&value)
             }
         }
+    }
+
+    /// Makes a node of a string given for an operand, which sqlglot writes as it is. Anything else
+    /// which is no node is refused, as writing the operands alone would drop it.
+    pub(crate) fn text_operands(
+        &mut self,
+        id: NodeId,
+        keys: &[&'static str],
+    ) -> Result<(), SqlglotError> {
+        for &key in keys {
+            crate::dialects::helpers::text_to_node(&mut self.ast, id, key);
+            // Anything else which is no node
+            if !matches!(self.ast.get(id, key), Value::Node(_)) {
+                let other = self.ast.get(id, key).clone();
+                self.sql_value(&other)?;
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn prefixed_key(&mut self, id: NodeId, prefix: &str, key: &str) -> Sql {
@@ -1132,7 +1154,9 @@ impl Generator {
     pub(crate) fn rename_func_sql(&mut self, name: &str, id: NodeId) -> Sql {
         fn flatten(value: &Value, out: &mut Vec<Value>) {
             match value {
-                Value::List(values) => values.iter().for_each(|value| flatten(value, out)),
+                Value::List(values) | Value::Tuple(values) => {
+                    values.iter().for_each(|value| flatten(value, out));
+                }
                 value => out.push(value.clone()),
             }
         }

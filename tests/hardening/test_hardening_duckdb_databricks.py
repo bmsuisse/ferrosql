@@ -918,3 +918,17 @@ def test_complex_databricks_duckdb_corpus(name: str, dialect: str, sql: str) -> 
         ferrosql.query_blocks(sql, dialect=dialect)
     except SqlglotError as err:
         assert "must be a query" in str(err) or "not a query" in str(err).lower() or "query" in str(err).lower()
+
+
+@pytest.mark.parametrize("operator", ["PIVOT s ON y IN (1) USING sum(a)", "UNPIVOT s ON a INTO NAME k VALUE v"])
+def test_duckdb_create_table_as_a_pivot_statement(operator: str) -> None:
+    sql = f"CREATE TABLE t AS {operator}"
+    written = ferrosql.parse_one(sql, dialect="duckdb")
+    assert written.key == "create"
+    rows = []
+    for text in (sql, written.sql("duckdb")):
+        con = duckdb.connect()
+        con.execute("CREATE TABLE s AS SELECT 1 AS y, 2 AS a, 3 AS id")
+        con.execute(text)
+        rows.append(con.execute("SELECT * FROM t ORDER BY ALL").fetchall())
+    assert rows[0] == rows[1]

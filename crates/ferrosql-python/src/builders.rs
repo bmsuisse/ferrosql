@@ -7,7 +7,7 @@ use pyo3::exceptions::{PyNotImplementedError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyBytes, PyDict, PyFloat, PyList, PyString, PyTuple, PyType};
 
-use super::{Nesting, Node, Space, expr_error, handle, input, link, related, wrap};
+use super::{Nesting, Node, Space, expr_error, handle, input, link, read, related, wrap};
 use crate::api::{emit_logs, parse_one, resolve};
 use crate::errors::{ParseError, TokenError, to_py};
 use ferrosql_core::optimizer::schema::data_type_from_str;
@@ -51,6 +51,8 @@ struct Options<'py> {
     dialect: Option<Object<'py>>,
     copy: bool,
     append: bool,
+    /// The arguments are taken as [`Self::take_in`] takes them.
+    keeps: bool,
     rest: Bound<'py, PyDict>,
 }
 
@@ -64,6 +66,7 @@ impl<'py> Options<'py> {
             dialect: None,
             copy,
             append: true,
+            keeps: false,
             rest,
         };
         options.dialect = options.take("dialect")?;
@@ -90,7 +93,17 @@ impl<'py> Options<'py> {
     }
 
     fn parse(&self, value: &Object<'py>, into: Option<Kind>, prefix: &str) -> Built<'py> {
-        parse(value, into, prefix, self.dialect.as_ref(), self.copy)
+        match self.keeps {
+            true => self.take_in(value, into, prefix),
+            false => parse(value, into, prefix, self.dialect.as_ref(), self.copy),
+        }
+    }
+
+    /// As [`Self::parse`], but a node stays the caller's: sqlglot's builders copy the node they
+    /// are called on, and of their arguments only those that they combine or check.
+    fn take_in(&self, value: &Object<'py>, into: Option<Kind>, prefix: &str) -> Built<'py> {
+        let copy = self.copy && is_placed(value)?;
+        parse(value, into, prefix, self.dialect.as_ref(), copy)
     }
 
     /// The positional arguments, parsed; `None` is left out.
@@ -105,6 +118,14 @@ impl<'py> Options<'py> {
             .map(|value| self.parse(&value, into, prefix))
             .collect()
     }
+}
+
+/// Whether the value is a node in a tree already. Such a one is copied where sqlglot moves it:
+/// one which is used again and again would keep every tree it was given to alive.
+fn is_placed(value: &Object<'_>) -> PyResult<bool> {
+    let node = value.cast::<Node>().ok();
+    let placed = node.map(|node| read(node, |ast, id| ast[id].parent.is_some()));
+    Ok(placed.transpose()?.unwrap_or(false))
 }
 
 // py: expressions/core.py::maybe_parse
@@ -1164,6 +1185,16 @@ fn _query_method<'py>(
         _ => return Err(PyNotImplementedError::new_err(format!("{name}()"))),
     };
     let is_condition = into == Some(Kind::Condition);
+    // The one argument of these, by sqlglot's name for it
+    let single = matches!(name, "from_" | "limit" | "offset");
+    let named = match single && args.is_empty() {
+        true => options.take("expression")?,
+        false => None,
+    };
+    let args = match named {
+        Some(found) => PyTuple::new(py, [found])?,
+        None => args.clone(),
+    };
     // Conditions drop empty strings too
     let args = match is_condition {
         true => {
@@ -1172,12 +1203,13 @@ fn _query_method<'py>(
                 .filter(|arg| !arg.is_none() && !arg.extract::<&str>().is_ok_and(str::is_empty));
             PyTuple::new(py, kept.collect::<Vec<_>>())?
         }
-        false => args.clone(),
+        false => args,
     };
     if args.is_empty() && is_condition {
         return Ok(node.clone());
     }
     // The parsed arguments are copies already, where `copy` asks for them
+    options.keeps = !(is_condition || name == "distinct");
     let distinct = options.flag("distinct")?.unwrap_or(true);
     let found = options.parse_all(&args, into, prefix)?;
     let mut nodes = vec![node];
@@ -1236,12 +1268,12 @@ fn join<'py>(
     let using = listed(options.take("using")?)?;
     let join_type = options.take("join_type")?;
     let join_alias = options.take("join_alias")?;
-    let expression = match options.parse(&expression, Some(Kind::Join), "JOIN") {
+    let expression = match options.take_in(&expression, Some(Kind::Join), "JOIN") {
         Err(error) if error.is_instance_of::<ParseError>(py) => {
             // Retry without the JOIN prefix, then as a plain expression
-            match options.parse(&expression, Some(Kind::Join), "") {
+            match options.take_in(&expression, Some(Kind::Join), "") {
                 Err(error) if error.is_instance_of::<ParseError>(py) => {
-                    options.parse(&expression, Some(Kind::Expr), "")?
+                    options.take_in(&expression, Some(Kind::Expr), "")?
                 }
                 found => found?,
             }
@@ -1260,7 +1292,7 @@ fn join<'py>(
         .transpose()?;
     let using: PyResult<Vec<_>> = using
         .iter()
-        .map(|using| options.parse(using, Some(Kind::Identifier), ""))
+        .map(|using| options.take_in(using, Some(Kind::Identifier), ""))
         .collect();
     let using = using?;
     let join_alias = Ident::new(join_alias.as_ref())?;
@@ -1309,7 +1341,7 @@ fn with_<'py>(
         options.flag("materialized")?,
         options.flag("scalar")?,
     ];
-    let alias = options.parse(&alias, Some(Kind::TableAlias), "")?;
+    let alias = options.take_in(&alias, Some(Kind::TableAlias), "")?;
     let as_ = options.parse(&as_, None, "")?;
     build(py, &[node, &alias, &as_], |ast, ids| {
         ast.with_(ids[0], ids[1], ids[2], flags, append, copy)

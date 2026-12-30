@@ -3,7 +3,7 @@
   "generate_spark": { "allocs": 32, "bytes": 989 },
   "lineage_duckdb": { "allocs": 579, "bytes": 111963 },
   "lineage_spark": { "allocs": 317, "bytes": 57268 },
-  "optimize_base": { "allocs": 1742, "bytes": 177059 },
+  "optimize_base": { "allocs": 1743, "bytes": 177111 },
   "optimize_postgres": { "allocs": 1509, "bytes": 158688 },
   "parse_bigquery": { "allocs": 156, "bytes": 42001 },
   "parse_duckdb": { "allocs": 92, "bytes": 33294 },

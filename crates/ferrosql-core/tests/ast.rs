@@ -108,7 +108,7 @@ impl Replay {
                 Some(number) => format!("n{number}"),
                 None => "n?".to_owned(),
             },
-            Value::List(values) => {
+            Value::List(values) | Value::Tuple(values) => {
                 let items = values.iter().map(|value| self.tokens(value) + "\t");
                 format!("[\t{}]", items.collect::<String>())
             }

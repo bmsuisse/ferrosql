@@ -63,9 +63,12 @@ pub fn class_attribute(data: &DialectData, name: &str) -> Option<Attribute> {
         "INITCAP_DEFAULT_DELIMITER_CHARS" => {
             Attribute::Str(dialect.initcap_default_delimiter_chars)
         }
+        "CAST_MAPPING" => Attribute::DTypes(generator.cast_mapping?),
         "CHAR_CAST_MAPPING" => Attribute::DTypes(generator.char_cast_mapping?),
         "SIGNED_CAST_MAPPING" => Attribute::DTypes(generator.signed_cast_mapping?),
         "STRING_TYPE_MAPPING" => Attribute::DTypes(generator.string_type_mapping?),
+        "TIMESTAMP_TYPE_MAPPING" => Attribute::DTypes(generator.timestamp_type_mapping?),
+        "UNSIGNED_TYPE_MAPPING" => Attribute::DTypes(generator.unsigned_type_mapping?),
         "IGNORE_RESPECT_NULLS_WINDOW_FUNCTIONS" => {
             Attribute::Kinds(generator.ignore_respect_nulls_window_functions?)
         }

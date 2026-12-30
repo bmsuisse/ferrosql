@@ -42,6 +42,11 @@ pub fn preprocess(
             Err(error) => return Err(error),
         }
     }
+    if g.ast[expression].meta.contains_key(UNMOVED_ORDER) {
+        g.unsupported(
+            "ORDER BY and LIMIT stay before the filter of the emulated QUALIFY or DISTINCT ON",
+        )?;
+    }
     if let Some(generator) = generator {
         return generator(g, expression);
     }
@@ -332,7 +337,20 @@ pub fn eliminate_distinct_on(ast: &mut Ast, expression: NodeId) -> Res {
         return Ok(expression);
     }
     // `QUALIFY` filters the rows of which `DISTINCT ON` picks one: a query around it picks
-    if ast.get(expression, "qualify").truthy() {
+    // a window cannot hold another: where a key is or names one, a query below computes it
+    let outputs = nodes(ast, expression, "expressions");
+    let mut keys = nodes(ast, on, "expressions");
+    if let Some(order) = ast.child(expression, "order") {
+        let ordered = nodes(ast, order, "expressions").into_iter();
+        keys.extend(ordered.filter_map(|ordered| ast.child(ordered, "this")));
+    }
+    // under a star the hidden sort columns of that query would come out, so not there
+    let windowed = !outputs.iter().any(|&output| ast.is_star(output))
+        && keys.into_iter().any(|key| {
+            let read = output_read(ast, key, &outputs);
+            ast.find(read, &[Kind::Window], true).is_some()
+        });
+    if windowed || ast.get(expression, "qualify").truthy() {
         let selects = nodes(ast, expression, "expressions");
         let selects = named_outputs(ast, &selects, String::new())?;
         let outer = select(ast, &selects)?;
@@ -351,9 +369,17 @@ pub fn eliminate_distinct_on(ast: &mut Ast, expression: NodeId) -> Res {
     let window_alias = find_new_name(&ast.named_selects(expression)?, "_row_number");
     ast.pop(distinct);
     let outputs = nodes(ast, expression, "expressions");
-    let distinct_cols: Vec<_> = nodes(ast, on, "expressions")
-        .into_iter()
-        .map(|key| output_read(ast, key, &outputs))
+    let on_keys = nodes(ast, on, "expressions");
+    // A sort by a key of `DISTINCT ON` is a sort of the result, which no test of sqlglot's leaves out
+    let grouped = ast.child(expression, "order").is_some_and(|order| {
+        nodes(ast, order, "expressions").into_iter().any(|ordered| {
+            ast.child(ordered, "this")
+                .is_some_and(|key| on_keys.iter().any(|&on| ast.eq(on, key)))
+        })
+    });
+    let distinct_cols: Vec<_> = on_keys
+        .iter()
+        .map(|&key| output_read(ast, key, &outputs))
         .collect();
     let row_number = make!(ast, Kind::RowNumber);
     let window = make!(
@@ -378,27 +404,20 @@ pub fn eliminate_distinct_on(ast: &mut Ast, expression: NodeId) -> Res {
     let outer = select(ast, &new_selects)?;
     let outputs = nodes(ast, expression, "expressions");
     let outputs = &outputs[..outputs.len().saturating_sub(1)];
-    let cut = ["limit", "offset"]
-        .iter()
-        .any(|key| ast.child(expression, key).is_some());
     // The window alone orders nothing. sqlglot leaves it at that over a table and for columns
     // (its tests); anything else is sorted outside even without a limit
-    let computed = !reads_table(ast, expression)
+    let computed = grouped
+        || !reads_table(ast, expression)
         || ast.child(expression, "order").is_some_and(|order| {
             nodes(ast, order, "expressions").into_iter().any(|ordered| {
                 ast.child(ordered, "this")
                     .is_some_and(|key| !ast.is(key, Kind::Column))
             })
         });
-    let moved = order_outside(ast, expression, outer, outputs, computed)?;
+    order_outside(ast, expression, outer, outputs, computed)?;
     // The order also picks the row of each group
     if let Some(order) = ast.child(expression, "order") {
         ast.pop(order);
-        // A limit left outside needs the rows in order
-        if cut && !moved {
-            let copy = ast.copy(order);
-            ast.set(expression, "order", copy);
-        }
         for ordered in nodes(ast, order, "expressions") {
             if let Some(key) = ast.child(ordered, "this") {
                 let read = output_read(ast, key, outputs);
@@ -433,13 +452,15 @@ fn named_outputs(ast: &mut Ast, items: &[NodeId], taken: String) -> Res<Vec<Node
                 name => name,
             };
             let name = find_new_name(&taken, base);
-            let quoted = ast
-                .child(item, "this")
-                .filter(|_| ast.is(item, Kind::Column))
-                .and_then(|this| match ast.get(this, "quoted") {
-                    Value::Bool(quoted) => Some(*quoted),
-                    _ => None,
-                });
+            // The names a query around another selects are bare identifiers
+            let identifier = match ast.is(item, Kind::Column) {
+                true => ast.child(item, "this"),
+                false => ast.is(item, Kind::Identifier).then_some(item),
+            };
+            let quoted = identifier.and_then(|this| match ast.get(this, "quoted") {
+                Value::Bool(quoted) => Some(*quoted),
+                _ => None,
+            });
             let aliased = ast.alias_(item, Some(Name::Str(&name)), None, quoted, true)?;
             ast.replace(item, aliased);
             item = aliased;
@@ -602,10 +623,39 @@ fn output_named(ast: &Ast, key: NodeId, outputs: &[NodeId]) -> Option<usize> {
     if !ast.is(key, Kind::Column) || !ast.text(key, "table").is_empty() {
         return None;
     }
-    let name = ast.name(key);
-    outputs
-        .iter()
-        .position(|&item| ast.alias_or_name(item).eq_ignore_ascii_case(name))
+    let position = |exact| {
+        outputs
+            .iter()
+            .position(|&item| named(ast, item, key, exact))
+    };
+    // An exact name wins over one which differs in case
+    position(true).or_else(|| position(false))
+}
+
+/// Whether the name of a projection or a column is quoted.
+fn is_quoted(ast: &Ast, item: NodeId) -> bool {
+    // What a query around another selects is a bare identifier
+    let identifier = match ast.is(item, Kind::Identifier) {
+        true => Some(item),
+        false => ast.child(item, "alias").or_else(|| ast.child(item, "this")),
+    };
+    identifier.is_some_and(|name| ast.get(name, "quoted").truthy())
+}
+
+/// Whether the projection `item` and the column `key` go by one name: quoted ones exactly, unquoted
+/// ones in any case. The generator does not know the source dialect, so a quoted and an unquoted
+/// name are one only where the quoted one is in lower case (PostgreSQL, DuckDB, Spark).
+fn named(ast: &Ast, item: NodeId, key: NodeId, exact: bool) -> bool {
+    let (name, key_quoted) = (is_quoted(ast, item), is_quoted(ast, key));
+    let (item, key) = (ast.alias_or_name(item), ast.name(key));
+    let folds = name == key_quoted
+        || !(if name { item } else { key })
+            .bytes()
+            .any(|byte| byte.is_ascii_uppercase());
+    match exact {
+        true => item == key && folds,
+        false => !(name && key_quoted) && folds && item.eq_ignore_ascii_case(key),
+    }
 }
 
 /// What a sort or `DISTINCT ON` key reads inside the query: its own projection where it names
@@ -615,111 +665,131 @@ fn output_read(ast: &mut Ast, key: NodeId, outputs: &[NodeId]) -> NodeId {
         return key;
     };
     let projection = ast.unalias(outputs[at]);
-    let same = ast.is(projection, Kind::Column)
-        && ast.name(projection).eq_ignore_ascii_case(ast.name(key));
+    let same = ast.is(projection, Kind::Column) && named(ast, projection, key, false);
     if same { key } else { ast.copy(projection) }
 }
 
+/// The meta key of an emulation whose `ORDER BY` stays inside, where it no longer holds: with a
+/// limit, or under a `DISTINCT` which moved out.
+const UNMOVED_ORDER: &str = "unmoved_order";
+
 /// Puts `ORDER BY`, `LIMIT` and `OFFSET` of the query `inner` on `outer`, which wraps it: they
 /// apply after the filter of `QUALIFY` and `DISTINCT ON` (sqlglot #9129). `outputs` are the
-/// projections `outer` selects. A sort key which is not one of them is computed in `inner`, where
-/// its names mean what they did. Returns whether the order moved; the one of `inner` is left to
-/// the caller.
+/// projections `outer` selects. Every sort key is placed before anything changes: if one cannot be
+/// read outside, `ORDER BY`, `LIMIT` and `OFFSET` stay in `inner`, as in sqlglot. Returns whether
+/// the order moved; the one of `inner` is left to the caller.
 fn order_outside(
     ast: &mut Ast,
     inner: NodeId,
     outer: NodeId,
     outputs: &[NodeId],
-    mut must: bool,
+    must: bool,
 ) -> Result<bool, SqlglotError> {
-    let mut cut = false;
+    let cut = ["limit", "offset"]
+        .iter()
+        .any(|key| ast.child(inner, key).is_some());
+    let distinct = ast.child(outer, "distinct");
+    let on = distinct.and_then(|distinct| ast.child(distinct, "on"));
+    let on = on.map_or_else(Vec::new, |on| nodes(ast, on, "expressions"));
+    let order = ast.child(inner, "order");
+    let sorted = order.map_or_else(Vec::new, |order| nodes(ast, order, "expressions"));
+    let must = must || cut || distinct.is_some();
+    let star = outputs.iter().any(|&item| ast.is_star(ast.unalias(item)));
+    let all = returns_all(ast, inner, outputs, must);
+
+    // Each key as `outer` reads it, or `None` for a helper column computed in `inner`
+    let mut keys = Vec::new();
+    let sort_keys = sorted
+        .iter()
+        .filter_map(|&ordered| ast.child(ordered, "this"));
+    for key in on.iter().copied().chain(sort_keys.collect::<Vec<_>>()) {
+        let found = match output_column(ast, key, outputs) {
+            Some(found) => Some(found),
+            None => unqualified(ast, inner, key, outputs, all),
+        };
+        // `DISTINCT ON` compares its keys alone, so a helper does no harm there. Else it would
+        // change what `DISTINCT` compares, or show under `*`, which only a limit is worth. It
+        // cannot read a name which may be an alias alone
+        let helper = !on.is_empty()
+            || distinct.is_none() && (!star || cut) && !may_read_alias(ast, key, outputs);
+        if found.is_none() && !(must && helper) {
+            if cut || distinct.is_some() && on.is_empty() {
+                ast[outer].meta.insert(UNMOVED_ORDER.into(), true);
+            }
+            return Ok(false);
+        }
+        keys.push((key, found));
+    }
+    let mut ordered_outside = Vec::new();
+    for (i, (key, found)) in keys.into_iter().enumerate() {
+        let found = match found {
+            Some(found) => found,
+            None => hidden_column(ast, inner, key)?,
+        };
+        match i.checked_sub(on.len()) {
+            None => {
+                ast.replace(key, found);
+            }
+            Some(at) => {
+                let outside = ast.copy(sorted[at]);
+                if let Some(this) = ast.child(outside, "this") {
+                    ast.replace(this, found);
+                }
+                ordered_outside.push(outside);
+            }
+        }
+    }
     for key in ["limit", "offset"] {
         if let Some(node) = ast.child(inner, key) {
             ast.pop(node);
             ast.set(outer, key, node);
-            cut = true;
         }
     }
-    must |= cut;
-    let distinct = ast.child(outer, "distinct");
-    let on = distinct.and_then(|distinct| ast.child(distinct, "on"));
-    for key in on.map_or_else(Vec::new, |on| nodes(ast, on, "expressions")) {
-        let found = match output_column(ast, key, outputs) {
-            Some(found) => found,
-            None => hidden_column(ast, inner, key)?,
-        };
-        ast.replace(key, found);
-    }
-    let Some(order) = ast.child(inner, "order") else {
+    if ordered_outside.is_empty() {
         return Ok(false);
-    };
-    must |= distinct.is_some();
-    let star = outputs.iter().any(|&item| ast.is_star(ast.unalias(item)));
-    let mut keys = Vec::new();
-    for ordered in nodes(ast, order, "expressions") {
-        let Some(key) = ast.child(ordered, "this") else {
-            return Ok(false);
-        };
-        let mut found = output_column(ast, key, outputs);
-        if found.is_none() && returns_all(ast, inner, outputs, must) {
-            let bare = ast.is(key, Kind::Column) && ast.text(key, "table").is_empty();
-            found = match bare {
-                true => Some(ast.copy(key)),
-                false if must => unqualified(ast, inner, key),
-                false => None,
-            };
-        }
-        // A helper would show under `*`: only where a limit needs the order outside, as
-        // T-SQL rejects an `ORDER BY` left behind. It cannot read a name which may be an alias alone
-        let helper = (!star || cut && distinct.is_none()) && !may_read_alias(ast, key, outputs);
-        if found.is_none() && (!must || (!helper && distinct.is_none())) {
-            return Ok(false);
-        }
-        keys.push((ordered, key, found, helper));
-    }
-    let mut ordered_outside = Vec::new();
-    for (ordered, key, found, helper) in keys {
-        let found = match found {
-            Some(found) => found,
-            None if helper || on.is_some() => hidden_column(ast, inner, key)?,
-            // `DISTINCT` compares the selected columns alone
-            None => {
-                let copy = ast.copy(key);
-                let columns: Vec<_> = ast.find_all(copy, &[Kind::Column], true).collect();
-                for column in columns {
-                    ast.set(column, "table", Value::None);
-                }
-                copy
-            }
-        };
-        let outside = ast.copy(ordered);
-        if let Some(this) = ast.child(outside, "this") {
-            ast.replace(this, found);
-        }
-        ordered_outside.push(outside);
     }
     let order = make!(ast, Kind::Order, expressions = ordered_outside);
     ast.set(outer, "order", order);
     Ok(true)
 }
 
-/// `key` without its qualifiers, where `*` of the only source of `inner` shows what it reads.
-fn unqualified(ast: &mut Ast, inner: NodeId, key: NodeId) -> Option<NodeId> {
-    if ast.get(inner, "joins").truthy() || ast.get(inner, "laterals").truthy() {
+/// `key` without its qualifiers, where the query around `inner` sees all it reads under the same
+/// names: among its `outputs`, or with `all` as a column of the only source.
+fn unqualified(
+    ast: &mut Ast,
+    inner: NodeId,
+    key: NodeId,
+    outputs: &[NodeId],
+    all: bool,
+) -> Option<NodeId> {
+    let kinds = [Kind::AggFunc, Kind::Window, Kind::Query];
+    if ast.find(key, &kinds, true).is_some() {
         return None;
     }
     let source = ast
         .child(inner, "from_")
-        .and_then(|from| ast.child(from, "this"))?;
-    let name = ast.alias_or_name(source);
-    let kinds = [Kind::AggFunc, Kind::Window, Kind::Query];
-    let elsewhere = |column: NodeId| {
-        let table = ast.text(column, "table");
-        !table.is_empty() && !table.eq_ignore_ascii_case(name)
+        .and_then(|from| ast.child(from, "this"));
+    let joined = ast.get(inner, "joins").truthy() || ast.get(inner, "laterals").truthy();
+    // Spelled alike too: Snowflake finds no `"b"` by the name `b`
+    let same = |item: NodeId, column: NodeId| {
+        let quoted = is_quoted(ast, item);
+        quoted == is_quoted(ast, column) && named(ast, item, column, quoted)
     };
-    if ast.find(key, &kinds, true).is_some()
-        || ast.find_all(key, &[Kind::Column], true).any(elsewhere)
-    {
+    let shown = |column: NodeId| {
+        let table = ast.text(column, "table");
+        let of = |read: &str| table.is_empty() || table.eq_ignore_ascii_case(read);
+        match all {
+            true => !joined && source.is_some_and(|source| of(ast.alias_or_name(source))),
+            false => outputs.iter().any(|&item| {
+                let read = ast.unalias(item);
+                ast.is_any(read, &[Kind::Column, Kind::Identifier])
+                    && same(item, column)
+                    && same(read, column)
+                    && of(ast.text(read, "table"))
+            }),
+        }
+    };
+    if !ast.find_all(key, &[Kind::Column], true).all(shown) {
         return None;
     }
     let copy = ast.copy(key);
@@ -735,7 +805,9 @@ fn unqualified(ast: &mut Ast, inner: NodeId, key: NodeId) -> Option<NodeId> {
 /// `key` as a query around the one selecting `outputs` reads it, where it is one of them: a
 /// position, `ALL`, an output's name or its expression.
 fn output_column(ast: &mut Ast, key: NodeId, outputs: &[NodeId]) -> Option<NodeId> {
-    let all = ast.is(key, Kind::Column) && ast.name(key).eq_ignore_ascii_case("all");
+    let all = ast.is(key, Kind::Column)
+        && !is_quoted(ast, key)
+        && ast.name(key).eq_ignore_ascii_case("all");
     let position = ast.is_int(key) || (all && ast.text(key, "table").is_empty());
     let at = output_named(ast, key, outputs).or_else(|| {
         let same = |&item: &NodeId| ast.eq(ast.unalias(item), key);
@@ -747,9 +819,7 @@ fn output_column(ast: &mut Ast, key: NodeId, outputs: &[NodeId]) -> Option<NodeI
     };
     let item = outputs[at];
     let name = ast.alias_or_name(item).to_owned();
-    let identifier = ast.child(item, "alias").or_else(|| ast.child(item, "this"));
-    let quoted = identifier.is_some_and(|name| ast.get(name, "quoted").truthy());
-    let this = ast.identifier(&name, Some(quoted));
+    let this = ast.identifier(&name, Some(is_quoted(ast, item)));
     Some(make!(ast, Kind::Column, this))
 }
 
@@ -779,8 +849,10 @@ fn may_read_alias(ast: &Ast, key: NodeId, outputs: &[NodeId]) -> bool {
         .any(|read| {
             let name = ast.name(read);
             outputs.iter().any(|&item| {
+                let read = ast.unalias(item);
                 ast.alias_or_name(item).eq_ignore_ascii_case(name)
-                    && !reads(ast, ast.unalias(item), name)
+                    && !ast.is(read, Kind::Identifier)
+                    && !reads(ast, read, name)
             })
         })
 }

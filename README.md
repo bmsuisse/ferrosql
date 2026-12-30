@@ -329,12 +329,14 @@ command palette (`Cmd/Ctrl+K`), and a column-level graph per table with the SQL 
 
 Pass `--dialect <name>` (default `databricks`) for DuckDB, Postgres, Snowflake, BigQuery, T-SQL, and
 more. Every `summary` and `impact` response includes a machine-readable `coverage` signal
-(`parse_errors`, `write_gaps`, `hook_files`, `ambiguous_names`, `complete`) so you know exactly what
-the static folder scan covered. Check `unresolved`, `used_by_unknown`, `coverage`, and external non-SQL consumers
+(`parse_errors`, `write_gaps`, `hook_files`, `ambiguous_names`, `notebook_gaps`,
+`notebooks_not_read`, `notebooks_unresolved`, `complete`) so you know
+exactly what the static folder scan covered. Notebooks (`.ipynb`) in the folder count as consumers of the
+tables they read. Check `unresolved`, `used_by_unknown`, `coverage`, and consumers outside the folder
 before dropping or renaming a column.
 
 ```sh
-uvx ferrosql@0.6.2 lineage path/to/sql
+uvx ferrosql@0.7.0 lineage path/to/sql
 # from a checkout of this repository (needs Rust):
 cargo run --release -p ferrosql-lineage -- examples/lineage/jaffle_shop
 ```
@@ -365,7 +367,7 @@ codex plugin marketplace add https://github.com/bmsuisse/ferrosql.git && codex p
 agy plugin install https://github.com/bmsuisse/ferrosql.git
 
 # Any other MCP client: a stdio server
-uvx ferrosql@0.6.2 lineage mcp /path/to/sql
+uvx ferrosql@0.7.0 lineage mcp /path/to/sql
 ```
 
 Then ask, for example: "Where does `marts.customers.customer_lifetime_value` come from?" or
@@ -375,7 +377,7 @@ Then ask, for example: "Where does `marts.customers.customer_lifetime_value` com
 
 What cannot be traced is marked `unresolved`, not guessed. But statements the parser keeps as raw
 text, files it cannot parse, `.pre_run.sql` / `.post_run.sql` files and anything outside the folder's
-SQL (notebooks, application code, reports) are not read. Check the source before you rename or drop
+SQL and notebooks (application code, reports) are not read. Check the source before you rename or drop
 a column.
 
 The [guide](https://github.com/bmsuisse/ferrosql/blob/main/book/src/lineage-app.md) covers table
@@ -437,6 +439,18 @@ Python code, change `sqlglot` in the imports to `ferrosql`. sqlglot's own tests 
 Some things are missing or differ: see
 [known differences](https://github.com/bmsuisse/ferrosql/blob/main/docs/PORTING.md#known-differences-from-sqlglot) and
 [deliberately different output](https://github.com/bmsuisse/ferrosql/blob/main/docs/fixes.md).
+
+A package which imports `sqlglot` itself gets ferrosql after one call, made before anything imports sqlglot:
+
+```python
+import ferrosql
+
+ferrosql.install_as_sqlglot()
+```
+
+All expression classes are there, but not all of sqlglot's other public names: most functions of its `parser`,
+`optimizer.simplify` and `dialects.dialect` modules are missing. Packages which change its parser or use private
+names, such as SQLMesh, do not work. [What works and what does not](https://bmsuisse.github.io/ferrosql/differences.html).
 
 ## Development
 

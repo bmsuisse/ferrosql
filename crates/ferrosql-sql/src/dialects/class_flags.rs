@@ -45,6 +45,7 @@ impl Dialect {
     pub fn is_custom(&self) -> bool {
         self.user.is_some()
             || self.custom_flags.is_some()
+            || self.custom_generator.is_some()
             || self.custom_tokenizer.is_some()
             || self.date_parts.is_some()
     }

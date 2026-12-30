@@ -1,5 +1,65 @@
 # Changelog
 
+## Unreleased
+
+- **As a drop-in for sqlglot:**
+  - Tuples, subclasses of `list`, `str` and `int`, `str` enums, sets and `dict.values()` given to a node or `set`
+    were dropped or refused. They are now taken as sqlglot takes them. An iterator, such as a generator, raises
+    `TypeError`: pass `list(..)` of it.
+  - A custom `Generator`'s flags, strings, `STRUCT_DELIMITER` and `TYPE_MAPPING` are applied, in its body, from a
+    mixin or in `__init__`; so are `<key>_sql` methods and `Tokenizer` tables of a mixin. Any other override of a
+    `Parser` or `Generator` which was silently ignored now raises `NotImplementedError`, a `Parser.__init__` too.
+  - Builders take sqlglot's parameter names: `limit(expression=1)`, `from_(expression=..)`, `offset`,
+    `returning` and `Properties.from_dict(properties_dict=..)`.
+  - Added public names of sqlglot: `optimizer.qualify_columns.Resolver`, `dialects.dialect.rename_func`,
+    `transforms.preprocess`, `MySQL.Generator.UNSIGNED_TYPE_MAPPING`, the step classes of `planner` with their fields, `helper.first`, `ensure_list`,
+    `ensure_collection`, `subclasses` and `AutoName`, the type aliases of `expressions` and what
+    `lineage` re-exports.
+  - A string as an operand (`EQ(this=a, expression="b")`, `AND`, `UNION`, `LIMIT` and the like) was left out of
+    the SQL. It is now written, and a number there raises `ValueError`, as with sqlglot.
+  - A unit given as text (`DateAdd(unit="month")`, `DateDiff`, `TimestampTrunc` and the like) was ignored and
+    `DAY` written, or nothing. It is now written, as is the part of `Extract(this="month")`.
+  - A custom dialect no longer slows the built in ones (`parse`, `.sql()` and `transpile` were 1.2 to 1.5 times
+    slower once one was defined).
+  - A cycle through a tuple now raises `RecursionError` instead of exhausting the memory.
+  - Builders keep the node passed to them, as sqlglot does: `from_`, `select`, `join`, `order_by`, `limit`,
+    `returning` and the like copy only the query they are called on. A later change of the argument shows. An
+    argument which is in a tree already is still copied.
+  - `ferrosql.install_as_sqlglot()` makes `import sqlglot` give ferrosql, for packages which import it themselves.
+  - Assigning into `selects` of a `UNION`, `INTERSECT`, `EXCEPT`, subquery or `CREATE .. AS` changes the tree.
+- **Lineage:**
+  - Columns are followed through `PIVOT` and `UNPIVOT`, DuckDB's statement forms included (#21). A very large product of
+    pivot values is not expanded.
+  - The lineage app and its MCP server read notebooks (`.ipynb`) as consumers of tables (#22). What is built at runtime
+    or can't be read is listed as a gap, and `coverage` counts both.
+  - DuckDB `CREATE TABLE t AS PIVOT ..` and `.. AS UNPIVOT ..` parse.
+
+## 0.7.0
+
+- **New:**
+  - `ferrosql check` checks files and folders, also as a pre-commit hook, and `ferrosql format` reads stdin. `check`
+    reports only what is certain; `--names` adds unknown tables and columns.
+  - Type stubs for the public Python API.
+  - Databricks: `INSERT .. REPLACE ON`, `WITH SCHEMA EVOLUTION`, materialized views, streaming tables and flows, column
+    masks, `NEAREST BY` joins, `CALL` pipes, `?::` after a JSON path, `DESCRIBE FLOW`, and the pipe operators sqlglot
+    lacks.
+- **Wrong results fixed** (sqlglot shares most of them; details in `docs/fixes.md`):
+  - Pipe operators apply in the order they are written.
+  - `QUALIFY` and `DISTINCT ON`, where the target lacks them: `ORDER BY` and `LIMIT` apply after the filter, and what
+    cannot be moved is reported.
+  - `optimize()`: names captured by a subquery, comma joins next to `RIGHT` or `FULL` joins, `USING` after a comma or a
+    `SEMI` join, and float arithmetic, which is no longer regrouped or folded to another type.
+  - T-SQL: `CURRENT_DATE` is a date, and adding days to it is `DATEADD`.
+  - SQLite: operands which it binds differently get parentheses.
+  - `lineage` follows `UNION BY NAME` by name.
+  - Databricks to DuckDB: casting `:` on a known string to `BOOLEAN` no longer turns numbers into true.
+- **Changed output:**
+  - Databricks keeps `CREATE TEMPORARY TABLE .. AS` where the input is Databricks SQL or `databricks, version=18.1` is
+    asked for. Otherwise it is a temporary view, as before.
+  - Spark's `window(..)` and `session_window(..)` are reported as unsupported elsewhere.
+  - `postgres, version=19` keeps `LAG` and `LEAD .. IGNORE NULLS`.
+- **Faster:** `optimize()` with hundreds of joins or thousands of `AND` conditions.
+
 ## 0.6.2
 
 - **Faster**, measured against 0.6.1: a script of the TPC queries from DuckDB to Databricks takes 65 % less time,

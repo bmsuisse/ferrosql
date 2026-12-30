@@ -1,7 +1,7 @@
 use crate::ast::nodes;
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::fmt::Write as _;
 
 use super::annotate_types::TypeAnnotator;
@@ -363,9 +363,7 @@ fn positional(number: &str) -> Option<String> {
 /// `a * (b * c)` is not `a * b * c` where floats round by grouping, or where `a * b` has a narrower
 /// type than `c` and may overflow. Unknown types regroup as in sqlglot.
 fn regroups_inexactly(ast: &Ast, parent: NodeId, this: NodeId) -> bool {
-    let operands = [(parent, "this"), (this, "this"), (this, "expression")];
-    let [a, b, c] = operands.map(|(node, key)| {
-        let child = ast.child(node, key);
+    let of = |child: Option<NodeId>| {
         if child.is_some_and(|child| is_float(ast, child)) {
             return Some(DType::DOUBLE);
         }
@@ -375,9 +373,23 @@ fn regroups_inexactly(ast: &Ast, parent: NodeId, this: NodeId) -> bool {
             || UNSIGNED_INTEGER_TYPES.contains(&dtype)
             || REAL_TYPES.contains(&dtype);
         numeric.then_some(dtype)
-    });
+    };
     let float = |t| matches!(t, Some(DType::FLOAT | DType::DOUBLE));
-    [a, b, c].into_iter().any(float) || c.is_some() && a.or(b).is_some() && a != c && b != c
+    // Written flat, `a` first meets the leftmost operand of `this`, and each further one later
+    let kind = ast[this].kind;
+    let (mut leaf, mut rights) = (this, Vec::new());
+    while ast[leaf].kind == kind
+        && let (Some(left), right) = (ast.child(leaf, "this"), ast.child(leaf, "expression"))
+    {
+        rights.push(of(right));
+        leaf = ast.unnest(left);
+    }
+    let (a, b) = (of(ast.child(parent, "this")), of(Some(leaf)));
+    float(a)
+        || float(b)
+        || rights
+            .into_iter()
+            .any(|c| float(c) || c.is_some() && a.or(b).is_some() && a != c && b != c)
 }
 
 /// DuckDB and Postgres read `~a * b` as `~(a * b)`, so under arithmetic `~` stays wrapped.
@@ -2026,12 +2038,12 @@ impl<'a> Simplifier<'a> {
             let digits = digits(ast, folded);
             if exponent(ast, a) || exponent(ast, b) {
                 // A fold must not turn floats into a decimal or an integer, which engines compute
-                // with other widths. sqlglot's tests pin `1.2E1 + 15E-3` as `12.015`
-                let pinned = ast.is(expression, Kind::Add)
-                    && exponent(ast, a)
-                    && exponent(ast, b)
-                    && ast.name(digits).contains('.');
-                if !ast.is(expression, Kind::Div) && !exponent(ast, folded) && !pinned {
+                // with other widths. sqlglot's tests pin `1.2E1 + 15E-3` as `12.015`, and
+                // fractions of a division: unlike an integer, they divide on as floats do
+                let pinned = ast.name(digits).contains('.')
+                    && (ast.is(expression, Kind::Div)
+                        || ast.is(expression, Kind::Add) && exponent(ast, a) && exponent(ast, b));
+                if !exponent(ast, folded) && !pinned {
                     return Ok(None);
                 }
             } else if let Some(plain) = positional(ast.name(digits)) {
@@ -2561,12 +2573,8 @@ impl<'a> Simplifier<'a> {
             {
                 return Ok(expression);
             }
-            // The pairwise scan is O(n^2), and connectors of inert operands never combine
-            if ast.is(expression, Kind::Connector)
-                && !queue
-                    .iter()
-                    .any(|op| ast.is_any(*op, &CONNECTOR_COMBINABLE))
-            {
+            // The pairwise scan is O(n^2), and most connectors have nothing to combine
+            if ast.is(expression, Kind::Connector) && !may_combine(ast, &queue) {
                 return Ok(expression);
             }
 
@@ -2604,6 +2612,21 @@ impl<'a> Simplifier<'a> {
         }
         Ok(expression)
     }
+}
+
+/// Whether two of a connector's `operands` can combine: one is a constant, or two comparisons
+/// share a side.
+fn may_combine(ast: &Ast, operands: &VecDeque<NodeId>) -> bool {
+    let mut sides = HashSet::new();
+    operands.iter().any(|&operand| {
+        ast.is_any(operand, &[Kind::Boolean, Kind::Literal, Kind::Null])
+            || ast.is_any(operand, &COMPARISONS)
+                && ["this", "expression"]
+                    .iter()
+                    .filter_map(|key| ast.child(operand, key))
+                    .filter(|&side| !is_constant(ast, side))
+                    .any(|side| !sides.insert(ast.hash(side)))
+    })
 }
 
 /// Whether rebuilding this `||` chain would give it back. Skipping that matters: every link of the
@@ -2737,7 +2760,7 @@ pub fn generate(ast: &Ast, expression: NodeId, comments: bool) -> Result<String,
                 Value::Node(node) => stack.push(Item::Node(*node)),
                 // A host object in args, written as its text.
                 Value::Host(host) => sql.push_str(&host.text),
-                Value::List(values) => {
+                Value::List(values) | Value::Tuple(values) => {
                     push_list(
                         &mut stack,
                         values.iter().filter(|v| !v.is_none()).map(Item::Value),

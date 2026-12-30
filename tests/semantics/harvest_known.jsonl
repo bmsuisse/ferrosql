@@ -20,17 +20,12 @@
 {"id": "7a79821d12ef", "kind": "databricks", "function": "approx_top_k_estimate", "status": "target-error", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/approx_top_k_estimate"}
 {"id": "98459526e38e", "kind": "databricks", "function": "approx_top_k_estimate", "status": "target-error", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/approx_top_k_estimate"}
 {"id": "92e889f7195e", "kind": "databricks", "function": "array", "status": "target-error", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/array"}
-{"id": "3cda82e6cff4", "kind": "databricks", "function": "array_append", "status": "known-different", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/array_append"}
 {"id": "9ee6cd18f70c", "kind": "databricks", "function": "array_contains", "status": "known-different", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/array_contains"}
 {"id": "aa894fa62461", "kind": "databricks", "function": "array_distinct", "status": "known-different", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/array_distinct"}
 {"id": "13409c51793b", "kind": "databricks", "function": "array_insert", "status": "known-different", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/array_insert"}
 {"id": "6cecef08aa5c", "kind": "databricks", "function": "array_insert", "status": "known-different", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/array_insert"}
 {"id": "e44cff8c4254", "kind": "databricks", "function": "array_insert", "status": "known-different", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/array_insert"}
-{"id": "fe5e5a8560bb", "kind": "databricks", "function": "array_insert", "status": "known-different", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/array_insert"}
-{"id": "e638e6d9c0bf", "kind": "databricks", "function": "array_prepend", "status": "known-different", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/array_prepend"}
-{"id": "6de28fc6f32c", "kind": "databricks", "function": "array_remove", "status": "known-different", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/array_remove"}
 {"id": "5fb5819aab1d", "kind": "databricks", "function": "array_repeat", "status": "target-error", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/array_repeat"}
-{"id": "0f111ba7ae2c", "kind": "databricks", "function": "array_sort", "status": "known-different", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/array_sort"}
 {"id": "765d8a61fe34", "kind": "databricks", "function": "array_sort", "status": "known-different", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/array_sort"}
 {"id": "ce3db7e0791c", "kind": "databricks", "function": "array_sort", "status": "known-different", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/array_sort"}
 {"id": "6fe191e756eb", "kind": "databricks", "function": "array_union", "status": "target-error", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/array_union"}
@@ -83,14 +78,12 @@
 {"id": "33dbf5609102", "kind": "databricks", "function": "cast", "status": "target-error", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/cast"}
 {"id": "3405a3a4b6ee", "kind": "databricks", "function": "cast", "status": "known-different", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/cast"}
 {"id": "361317f136dc", "kind": "databricks", "function": "cast", "status": "target-error", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/cast"}
-{"id": "3763859eb61d", "kind": "databricks", "function": "cast", "status": "known-different", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/cast"}
 {"id": "397dd4db6f64", "kind": "databricks", "function": "cast", "status": "target-error", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/cast"}
 {"id": "3b03d116c63c", "kind": "databricks", "function": "cast", "status": "target-error", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/cast"}
 {"id": "3d4506d5176f", "kind": "databricks", "function": "cast", "status": "known-different", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/cast"}
 {"id": "4217d0aa74ff", "kind": "databricks", "function": "cast", "status": "target-error", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/cast"}
 {"id": "43c610fc3725", "kind": "databricks", "function": "cast", "status": "target-error", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/cast"}
 {"id": "4e8154d02805", "kind": "databricks", "function": "cast", "status": "target-error", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/cast"}
-{"id": "5343794fd7e1", "kind": "databricks", "function": "cast", "status": "known-different", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/cast"}
 {"id": "57c5654ba0df", "kind": "databricks", "function": "cast", "status": "target-error", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/cast"}
 {"id": "593aa0ccacf7", "kind": "databricks", "function": "cast", "status": "known-different", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/cast"}
 {"id": "5f1733ae34ba", "kind": "databricks", "function": "cast", "status": "target-error", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/cast"}
@@ -125,7 +118,6 @@
 {"id": "d9e1fcea84ba", "kind": "databricks", "function": "cast", "status": "target-error", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/cast"}
 {"id": "dae9556b856e", "kind": "databricks", "function": "cast", "status": "target-error", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/cast"}
 {"id": "dbadc35bbd95", "kind": "databricks", "function": "cast", "status": "known-different", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/cast"}
-{"id": "e0ced3a3b1e8", "kind": "databricks", "function": "cast", "status": "known-different", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/cast"}
 {"id": "e3ea376f2c01", "kind": "databricks", "function": "cast", "status": "target-error", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/cast"}
 {"id": "e8a18ca42ce3", "kind": "databricks", "function": "cast", "status": "target-error", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/cast"}
 {"id": "f8e041491506", "kind": "databricks", "function": "cast", "status": "target-error", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/cast"}
@@ -734,7 +726,6 @@
 {"id": "16e3b25f86bd", "kind": "databricks", "function": "some", "status": "target-error", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/some"}
 {"id": "6b2f6389089c", "kind": "databricks", "function": "some", "status": "target-error", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/some"}
 {"id": "c0c788b1c541", "kind": "databricks", "function": "some", "status": "target-error", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/some"}
-{"id": "4d5595d400f7", "kind": "databricks", "function": "sort_array", "status": "known-different", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/sort_array"}
 {"id": "6633914422ce", "kind": "databricks", "function": "soundex", "status": "target-error", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/soundex"}
 {"id": "3831a1f5eb88", "kind": "databricks", "function": "split", "status": "target-error", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/split"}
 {"id": "42a83f29ff2f", "kind": "databricks", "function": "split", "status": "target-error", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/split"}
@@ -1360,6 +1351,7 @@
 {"id": "7b6a69b40b0a", "kind": "databricks", "function": "width_bucket", "status": "target-error", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/width_bucket"}
 {"id": "7c9197a2875e", "kind": "databricks", "function": "width_bucket", "status": "target-error", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/width_bucket"}
 {"id": "bcb65c7e2264", "kind": "databricks", "function": "width_bucket", "status": "target-error", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/width_bucket"}
+{"id": "66e0bfce0452", "kind": "databricks", "function": "window", "status": "target-error", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/window"}
 {"id": "61420c579be7", "kind": "databricks", "function": "window_time", "status": "target-error", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/window_time"}
 {"id": "f36b59a5051d", "kind": "databricks", "function": "xpath", "status": "target-error", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/xpath"}
 {"id": "de966ef848bc", "kind": "databricks", "function": "xpath_boolean", "status": "target-error", "source": "https://docs.databricks.com/aws/en/sql/language-manual/functions/xpath_boolean"}

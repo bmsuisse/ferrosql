@@ -270,7 +270,7 @@ fn dump(ast: &Ast, value: &Value, container: Option<NodeId>) -> String {
         // Only the Python bindings make these
         Value::Host(host) => format!("h{}", escape(&host.text)),
         Value::DType(value) => format!("d{}", escape(value.value())),
-        Value::List(values) => {
+        Value::List(values) | Value::Tuple(values) => {
             let values: Vec<_> = values.iter().map(|v| dump(ast, v, container)).collect();
             format!("[{}]", values.join(","))
         }
