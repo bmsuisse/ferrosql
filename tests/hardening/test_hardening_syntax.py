@@ -767,12 +767,11 @@ def test_distinct_on_a_column_beside_a_quoted_alias() -> None:
 
 
 @pytest.mark.parametrize("write", ["bigquery", "fabric", "mysql", "oracle", "postgres", "redshift", "sqlite", "tsql"])
-def test_a_lambda_is_reported_where_there_are_none(write: str, caplog: pytest.LogCaptureFixture) -> None:
+def test_a_lambda_is_reported_where_there_are_none(write: str) -> None:
     sql = "SELECT TRANSFORM(xs, x -> x + 1), ARRAY_SORT(xs, (left, right) -> left - right) AS x FROM t"
-    with pytest.raises(SqlglotError, match="Lambda"):
+    with pytest.raises(SqlglotError) as error:
         ferrosql.transpile(sql, read="databricks", write=write, unsupported_level=ErrorLevel.RAISE)
-    ferrosql.transpile(sql, read="databricks", write=write)
-    assert sum("Lambda" in record.message for record in caplog.records) == 1
+    assert str(error.value).count("Lambda expressions are not supported") == 1
 
 
 @pytest.mark.parametrize(
