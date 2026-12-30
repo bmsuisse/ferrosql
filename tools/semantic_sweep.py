@@ -247,7 +247,7 @@ def report():
     print(dict(collections.Counter(case["status"] for case in cases)))
     groups = {}
     for case in cases:
-        if case["status"] != "known-different":
+        if case["status"] not in ("known-different", "target-error"):
             continue
         reason = case["reason"]
         if not silent(case):
