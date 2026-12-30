@@ -123,3 +123,15 @@ def test_no_comment_gets_lost(dialect: str, sql: str) -> None:
     assert comments(once, dialect) == comments(sql, dialect)
     assert write(once, dialect) == once
     assert comments(write(sql, dialect, pretty=True), dialect) == comments(sql, dialect)
+
+
+@pytest.mark.parametrize("dialect", DIALECTS)
+@pytest.mark.parametrize("query", ["(SELECT * FROM a UNION SELECT 2)", "FROM a"])
+def test_a_comment_after_the_ctes_stays_where_no_node_takes_it(dialect: str, query: str) -> None:
+    if query.startswith("FROM") and dialect not in ("databricks", "duckdb"):
+        pytest.skip("no FROM-first syntax")
+    sql = f"WITH a AS (SELECT 1) /* c */ {query}"
+    once = write(sql, dialect)
+    assert comments(once, dialect) == comments(sql, dialect)
+    assert write(once, dialect) == once
+

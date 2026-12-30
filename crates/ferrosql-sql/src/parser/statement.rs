@@ -867,9 +867,17 @@ impl Parser {
             self.match_text_seq(&["MATERIALIZED"]).then_some(true)
         };
         let this = self.parse_wrapped(false, |parser| parser.parse_statement())?;
-        // After the last CTE the comment on `)` belongs to the query, as one on its own line does
+        // After the last CTE the comment on `)` belongs to the query, as one on its own line does:
+        // only before a word whose node keeps it
         if !self.prev_comments.is_empty()
-            && !matches!(self.curr_type(), TokenType::COMMA | TokenType::SENTINEL)
+            && matches!(
+                self.curr_type(),
+                TokenType::SELECT
+                    | TokenType::INSERT
+                    | TokenType::UPDATE
+                    | TokenType::DELETE
+                    | TokenType::MERGE
+            )
         {
             self.comments_to_current();
         }
