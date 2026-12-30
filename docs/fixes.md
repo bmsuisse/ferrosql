@@ -103,7 +103,8 @@ Newer Databricks and DuckDB syntax (`tests/hardening/test_hardening_syntax.py`).
 - A lambda written to BigQuery, Fabric, MySQL, Oracle, PostgreSQL, Redshift, SQLite or T-SQL is reported as
   unsupported: these have none ([BigQuery's functions](https://cloud.google.com/bigquery/docs/reference/standard-sql/functions-reference);
   [Snowflake has them](https://docs.snowflake.com/en/sql-reference/functions/transform)). The text is as in sqlglot. The
-  JSON operator `->` which the parser reads as one is not reported.
+  JSON operator `->` which the parser reads as one is not reported. Where the statement
+  already has a warning, such as `ARRAY_ANY is unsupported`, that one stands alone.
 - Spark and Databricks read `TABLE t`, alone, as a set-operation operand, or in parentheses, as a query. sqlglot reads a column `TABLE` with the alias `t`.
 - `IDENTIFIER(..)` names a table in DDL. sqlglot drops the argument of `DROP TABLE IDENTIFIER(:t)`.
 - A raw string is one more adjacent string literal: `'a' r'b'`.

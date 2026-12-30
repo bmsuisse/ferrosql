@@ -768,10 +768,14 @@ def test_distinct_on_a_column_beside_a_quoted_alias() -> None:
 
 @pytest.mark.parametrize("write", ["bigquery", "fabric", "mysql", "oracle", "postgres", "redshift", "sqlite", "tsql"])
 def test_a_lambda_is_reported_where_there_are_none(write: str) -> None:
-    sql = "SELECT TRANSFORM(xs, x -> x + 1), ARRAY_SORT(xs, (left, right) -> left - right) AS x FROM t"
+    sql = "SELECT TRANSFORM(xs, x -> x + 1), TRANSFORM(ys, (left, right) -> left - right) AS x FROM t"
     with pytest.raises(SqlglotError) as error:
         ferrosql.transpile(sql, read="databricks", write=write, unsupported_level=ErrorLevel.RAISE)
     assert str(error.value).count("Lambda expressions are not supported") == 1
+    # the two cases of #23
+    for case in ("SELECT TRANSFORM(xs, x -> x + 1)", "SELECT ARRAY_SORT(xs, (left, right) -> left - right)"):
+        with pytest.raises(SqlglotError):
+            ferrosql.transpile(case, read="databricks", write=write, unsupported_level=ErrorLevel.RAISE)
 
 
 @pytest.mark.parametrize(

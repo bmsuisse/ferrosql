@@ -83,6 +83,9 @@ pub const WITHOUT_LAMBDAS: &[&str] = &[
     "bigquery", "fabric", "mysql", "oracle", "postgres", "redshift", "sqlite", "tsql",
 ];
 
+/// The warning for them.
+pub const NO_LAMBDAS: &str = "Lambda expressions are not supported";
+
 /// The meta key of a `Lambda` which its source reads as the JSON operator `->`.
 pub const JSON_ARROW: &str = "json_arrow";
 

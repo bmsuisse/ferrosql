@@ -42,7 +42,7 @@ mod types;
 use std::borrow::Cow;
 use std::sync::{Arc, OnceLock};
 
-use crate::ast::{Ast, KIND_INFO, Kind, NodeId, Value};
+use crate::ast::{Ast, KIND_INFO, Kind, NO_LAMBDAS, NodeId, Value};
 use crate::dialects::{Dialect, Entry, GeneratorClass, GeneratorFlags, Identify};
 use crate::errors::{ErrorLevel, SqlglotError, concat_messages};
 use crate::not_ported;
@@ -385,6 +385,12 @@ impl Generator {
 
         if self.options.pretty {
             sql = sql.replace(self.flags.sentinel_line_break, "\n");
+        }
+
+        // A function which reports itself says enough, and its messages are sqlglot's
+        if self.unsupported_messages.len() > 1 {
+            self.unsupported_messages
+                .retain(|message| message != NO_LAMBDAS);
         }
 
         if self.options.unsupported_level == ErrorLevel::Warn {
