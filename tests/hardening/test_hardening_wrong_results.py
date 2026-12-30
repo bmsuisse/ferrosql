@@ -668,3 +668,10 @@ def test_emulation_reads_each_sort_key(sql: str, write: str) -> None:
         got, want = sorted(got), sorted(want)
 
     assert [tuple(row[: len(want[0])]) for row in got] == want, out
+
+
+def test_an_order_left_before_a_moved_distinct_is_reported() -> None:
+    sql = "SELECT DISTINCT t.j FROM t QUALIFY row_number() OVER (PARTITION BY j ORDER BY id) <= 2 ORDER BY j, t.id"
+
+    with pytest.raises(UnsupportedError):
+        ferrosql.transpile(sql, read="duckdb", write="sqlite", unsupported_level=ferrosql.ErrorLevel.RAISE)

@@ -42,8 +42,10 @@ pub fn preprocess(
             Err(error) => return Err(error),
         }
     }
-    if g.ast[expression].meta.contains_key(UNMOVED_LIMIT) {
-        g.unsupported("LIMIT applies before the filter of the emulated QUALIFY or DISTINCT ON")?;
+    if g.ast[expression].meta.contains_key(UNMOVED_ORDER) {
+        g.unsupported(
+            "ORDER BY and LIMIT stay before the filter of the emulated QUALIFY or DISTINCT ON",
+        )?;
     }
     if let Some(generator) = generator {
         return generator(g, expression);
@@ -437,13 +439,15 @@ fn named_outputs(ast: &mut Ast, items: &[NodeId], taken: String) -> Res<Vec<Node
                 name => name,
             };
             let name = find_new_name(&taken, base);
-            let quoted = ast
-                .child(item, "this")
-                .filter(|_| ast.is(item, Kind::Column))
-                .and_then(|this| match ast.get(this, "quoted") {
-                    Value::Bool(quoted) => Some(*quoted),
-                    _ => None,
-                });
+            // The names a query around another selects are bare identifiers
+            let identifier = match ast.is(item, Kind::Column) {
+                true => ast.child(item, "this"),
+                false => Some(item).filter(|_| ast.is(item, Kind::Identifier)),
+            };
+            let quoted = identifier.and_then(|this| match ast.get(this, "quoted") {
+                Value::Bool(quoted) => Some(*quoted),
+                _ => None,
+            });
             let aliased = ast.alias_(item, Some(Name::Str(&name)), None, quoted, true)?;
             ast.replace(item, aliased);
             item = aliased;
@@ -615,14 +619,26 @@ fn output_named(ast: &Ast, key: NodeId, outputs: &[NodeId]) -> Option<usize> {
     position(true).or_else(|| position(false))
 }
 
-/// Whether the projection `item` and the column `key` go by one name in every dialect: the same
-/// text, quoted alike, or unquoted ones in any case. Where one side alone is quoted, dialects differ.
+/// Whether the projection `item` and the column `key` go by one name: quoted ones exactly, unquoted
+/// ones in any case. The generator does not know the source dialect, so a quoted and an unquoted
+/// name are one only where the quoted one is in lower case (PostgreSQL, DuckDB, Spark).
 fn named(ast: &Ast, item: NodeId, key: NodeId, exact: bool) -> bool {
     let quoted = |name: Option<NodeId>| name.is_some_and(|name| ast.get(name, "quoted").truthy());
-    let name = ast.child(item, "alias").or_else(|| ast.child(item, "this"));
-    let (name, key_quoted) = (quoted(name), quoted(ast.child(key, "this")));
+    // What a query around another selects is a bare identifier
+    let identifier = match ast.is(item, Kind::Identifier) {
+        true => Some(item),
+        false => ast.child(item, "alias").or_else(|| ast.child(item, "this")),
+    };
+    let (name, key_quoted) = (quoted(identifier), quoted(ast.child(key, "this")));
     let (item, key) = (ast.alias_or_name(item), ast.name(key));
-    name == key_quoted && (item == key || !exact && !name && item.eq_ignore_ascii_case(key))
+    let folds = name == key_quoted
+        || !(if name { item } else { key })
+            .bytes()
+            .any(|byte| byte.is_ascii_uppercase());
+    match exact {
+        true => item == key && folds,
+        false => !(name && key_quoted) && folds && item.eq_ignore_ascii_case(key),
+    }
 }
 
 /// What a sort or `DISTINCT ON` key reads inside the query: its own projection where it names
@@ -632,19 +648,19 @@ fn output_read(ast: &mut Ast, key: NodeId, outputs: &[NodeId]) -> NodeId {
         return key;
     };
     let projection = ast.unalias(outputs[at]);
-    let same = ast.is(projection, Kind::Column)
-        && ast.name(projection).eq_ignore_ascii_case(ast.name(key));
+    let same = ast.is(projection, Kind::Column) && named(ast, projection, key, false);
     if same { key } else { ast.copy(projection) }
 }
 
-/// The meta key of an emulation whose limit stays inside, before its filter.
-const UNMOVED_LIMIT: &str = "unmoved_limit";
+/// The meta key of an emulation whose `ORDER BY` stays inside, where it no longer holds: with a
+/// limit, or under a `DISTINCT` which moved out.
+const UNMOVED_ORDER: &str = "unmoved_order";
 
 /// Puts `ORDER BY`, `LIMIT` and `OFFSET` of the query `inner` on `outer`, which wraps it: they
 /// apply after the filter of `QUALIFY` and `DISTINCT ON` (sqlglot #9129). `outputs` are the
 /// projections `outer` selects. Every sort key is placed before anything changes: if one cannot be
-/// read outside, all three stay in `inner`, as in sqlglot. Returns whether the order moved; the one
-/// of `inner` is left to the caller.
+/// read outside, `ORDER BY`, `LIMIT` and `OFFSET` stay in `inner`, as in sqlglot. Returns whether
+/// the order moved; the one of `inner` is left to the caller.
 fn order_outside(
     ast: &mut Ast,
     inner: NodeId,
@@ -680,8 +696,8 @@ fn order_outside(
         let helper = !on.is_empty()
             || distinct.is_none() && (!star || cut) && !may_read_alias(ast, key, outputs);
         if found.is_none() && !(must && helper) {
-            if cut {
-                ast[outer].meta.insert(UNMOVED_LIMIT.into(), true);
+            if cut || distinct.is_some() && on.is_empty() {
+                ast[outer].meta.insert(UNMOVED_ORDER.into(), true);
             }
             return Ok(false);
         }
@@ -744,7 +760,7 @@ fn unqualified(
             true => !joined && source.is_some_and(|source| of(ast.alias_or_name(source))),
             false => outputs.iter().any(|&item| {
                 let read = ast.unalias(item);
-                ast.is(read, Kind::Column)
+                ast.is_any(read, &[Kind::Column, Kind::Identifier])
                     && named(ast, item, column, false)
                     && named(ast, read, column, false)
                     && of(ast.text(read, "table"))
@@ -814,8 +830,10 @@ fn may_read_alias(ast: &Ast, key: NodeId, outputs: &[NodeId]) -> bool {
         .any(|read| {
             let name = ast.name(read);
             outputs.iter().any(|&item| {
+                let read = ast.unalias(item);
                 ast.alias_or_name(item).eq_ignore_ascii_case(name)
-                    && !reads(ast, ast.unalias(item), name)
+                    && !ast.is(read, Kind::Identifier)
+                    && !reads(ast, read, name)
             })
         })
 }

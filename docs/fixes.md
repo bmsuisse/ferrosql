@@ -171,11 +171,13 @@ them unless said otherwise. No `FIXES` entry:
 - [#9129](https://github.com/tobymao/sqlglot/issues/9129): where `DISTINCT ON` or `QUALIFY` is emulated with a
   subquery, `ORDER BY`, `LIMIT`, `OFFSET` and the `DISTINCT` of a `QUALIFY` query apply outside it, and a
   `DISTINCT ON` key naming an output column or a position reads that column inside the window. A sort key which is
-  not an output column (an aggregate, a window, a column an alias hides) is computed inside as a helper column and
-  sorted by outside, and `DISTINCT ON` with `QUALIFY` filters before it picks the first rows. Without a limit the
-  order is only repeated outside if every key is an output column; sqlglot's tests pin the other outputs.
-  With a limit the order goes outside also under `SELECT *`: a key which cannot be written there (a column of one
-  side of a join, an aggregate, a window) is a helper column. T-SQL rejects an `ORDER BY` left inside.
+  not an output column (an aggregate, a window) is computed inside as a helper column and sorted by outside, and
+  `DISTINCT ON` with `QUALIFY` filters before it picks the first rows. Without a limit the order is only repeated
+  outside if every key is an output column, or one is a key of `DISTINCT ON`; sqlglot's tests pin the other
+  outputs. Where one key cannot be read outside (a name which may be an alias or a column, a hidden column under
+  `*` or `DISTINCT`), `ORDER BY`, `LIMIT` and `OFFSET` all stay inside, as in sqlglot, and a limit or a moved
+  `DISTINCT` is reported. A name is an output's if both are quoted alike, or the quoted one is in lower case:
+  `"K"` is not `k`.
   Where alias column names move into a query (SQLite), a sort or `DISTINCT ON` key naming an old column follows.
 - [#9605](https://github.com/tobymao/sqlglot/issues/9605): `lineage` follows a column of `UNION BY NAME` by its
   name, and knows the columns only the right operand has, also below other set operations. It still raises, as
