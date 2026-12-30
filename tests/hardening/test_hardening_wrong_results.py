@@ -11,6 +11,7 @@ from ferrosql.errors import UnsupportedError
 
 import ferrosql
 from ferrosql.errors import OptimizeError
+from ferrosql.lineage import lineage
 from ferrosql.optimizer import optimize
 
 SCHEMA = {"t": {"id": "INT", "a": "INT", "b": "INT", "d": "DOUBLE"}}
@@ -727,3 +728,11 @@ def test_a_generated_pipe_cte_takes_no_name_the_statement_reads(name: str) -> No
     [out] = ferrosql.transpile(sql, read="databricks", write="sqlite")
 
     assert db.execute(out).fetchall() == [], out
+
+
+def test_lineage_over_union_by_name_is_linear_in_the_columns() -> None:
+    def run(n: int) -> None:
+        left, right = (", ".join(f"{name}{i}" for i in range(n)) for name in "ac")
+        lineage("a1", f"SELECT {left} FROM t UNION ALL BY NAME SELECT {right} FROM u", {}, dialect="duckdb")
+
+    assert growth(run, 1000, 8000) < 32

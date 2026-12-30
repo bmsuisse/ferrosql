@@ -999,12 +999,13 @@ fn output_projections(ast: &mut Ast, query: NodeId) -> Res<Vec<NodeId>> {
     if !ast.get(query, "by_name").truthy() {
         return Ok(found);
     }
-    for select in output_projections(ast, right)? {
-        let name = ast.alias_or_name(select);
-        if !found.iter().any(|&known| ast.alias_or_name(known) == name) {
-            found.push(select);
-        }
-    }
+    let right = output_projections(ast, right)?;
+    let mut names: HashSet<&str> = found.iter().map(|&s| ast.alias_or_name(s)).collect();
+    let more: Vec<_> = right
+        .into_iter()
+        .filter(|&select| names.insert(ast.alias_or_name(select)))
+        .collect();
+    found.extend(more);
     Ok(found)
 }
 
