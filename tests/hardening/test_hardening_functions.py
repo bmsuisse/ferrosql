@@ -931,3 +931,7 @@ def test_lambda_index_under_a_subscript_behind_a_name(subscript, values, source)
     sql = f"SELECT transform(array(1, 1), (x, i) -> {subscript}) FROM {source}"
     result = duckdb.sql(duck(sql)).fetchall()[0][0]
     assert [v[0] if isinstance(v, list) else v for v in result] == values
+
+
+def test_lambda_index_under_a_map_literal():
+    assert "[(i + 1)]" in spark("SELECT list_transform([10, 20], lambda x, i: MAP {0: 7}[i])")

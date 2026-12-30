@@ -2277,7 +2277,10 @@ impl Generator {
         let mut direct = true;
         while let Some(above) = self.ast[node].parent.filter(|&above| above != lambda) {
             let container = self.ast.child(above, "this");
+            // `MAP {..}[i]` parses with the subscript inside the map
+            let in_map = self.ast[above].parent;
             if self.ast.is(above, Kind::Bracket)
+                && !in_map.is_some_and(|parent| self.ast.is(parent, Kind::ToMap))
                 && let Some(container) = container.filter(|&container| container != node)
                 && !matches!(self.ast.index_offset(above), Value::Int(own) if own == target)
             {
