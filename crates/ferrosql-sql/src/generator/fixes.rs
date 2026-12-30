@@ -1735,7 +1735,7 @@ impl Generator {
         }
         let indexed = matches!(self.ast[id].kind, Kind::ArrayFilter | Kind::Transform);
         if indexed && self.ast[id].meta.get(FROM_DUCKDB).truthy() {
-            self.rebase_lambda_index(id, Kind::Add);
+            self.rebase_lambda_index(id, Kind::Add)?;
         }
         if self.ast[id].meta.get(FROM_DUCKDB).truthy() {
             if let Some(sql) = self.duckdb_string_bounds(id)? {
@@ -1834,7 +1834,7 @@ impl Generator {
                 self.spark_date_part(id)
             }
             Kind::ArrayFilter | Kind::Transform if self.ast[id].meta.get(FROM_SPARK).truthy() => {
-                self.rebase_lambda_index(id, Kind::Sub);
+                self.rebase_lambda_index(id, Kind::Sub)?;
                 Ok(None)
             }
             // Spark's `percentile` interpolates, DuckDB's `quantile` picks a value.
@@ -2205,19 +2205,17 @@ impl Generator {
     }
 
     /// Spark counts the index of `(x, i) -> ..` from 0, DuckDB from 1.
-    // ponytail: the `i` of `a[i]` is left, as such a subscript is not shifted either and the two
-    // cancel; a map keyed by the index is then one off
-    fn rebase_lambda_index(&mut self, call: NodeId, step: Kind) {
+    fn rebase_lambda_index(&mut self, call: NodeId, step: Kind) -> Result<(), super::SqlglotError> {
         let lambda = self.ast.child(call, "expression");
         let Some(lambda) = lambda.filter(|&lambda| self.ast.is(lambda, Kind::Lambda)) else {
-            return;
+            return Ok(());
         };
         let (&[_, Value::Node(index)], Some(body)) =
             (self.ast.expressions(lambda), self.ast.child(lambda, "this"))
         else {
-            return;
+            return Ok(());
         };
-        let (ast, offset) = (&self.ast, self.dialect.index_offset);
+        let ast = &self.ast;
         let named = |node| ast.name(node).eq_ignore_ascii_case(ast.name(index));
         let reads = |node: NodeId| {
             let Some(parent) = ast[node].parent else {
@@ -2239,31 +2237,25 @@ impl Generator {
             if !value || !named(node) {
                 return false;
             }
-            // nor where a nested lambda has that name, or in a subscript which is to be shifted
-            let mut below = node;
-            while let Some(above) = ast[below].parent.filter(|&above| above != lambda) {
-                let hidden = match ast[above].kind {
-                    Kind::Lambda => ast
-                        .expressions(above)
-                        .iter()
-                        .any(|param| param.as_node().is_some_and(named)),
-                    Kind::Bracket => {
-                        ast.child(above, "this") != Some(below)
-                            && !matches!(ast.index_offset(above), Value::Int(own) if own == offset)
-                    }
-                    _ => false,
-                };
-                if hidden {
-                    return false;
-                }
-                below = above;
-            }
-            true
+            // nor where a nested lambda has that name
+            ast.ancestors(node)
+                .take_while(|&above| above != lambda)
+                .filter(|&above| ast.is(above, Kind::Lambda))
+                .all(|above| {
+                    let mut params = ast.expressions(above).iter();
+                    !params.any(|param| param.as_node().is_some_and(named))
+                })
         };
         let reads: Vec<NodeId> = ast.walk(body, false).filter(|&node| reads(node)).collect();
         for node in reads {
+            if !self.rebasable(node, lambda)? {
+                continue;
+            }
             let one = self.ast.number("1");
             let read = self.ast.copy(node);
+            // known to be an integer, so that a subscript around it is shifted as any other
+            let integer = self.ast.data_type(DType::INT);
+            self.ast[read].dtype = Some(integer);
             let shifted = self.ast.binop(read, step, &Convert::Node(one), false);
             let shifted = self.ast.paren(shifted, false);
             self.ast.replace(node, shifted);
@@ -2274,6 +2266,34 @@ impl Generator {
                 self.ast[call].meta.insert(source.into(), false);
             }
         }
+        Ok(())
+    }
+
+    /// Whether the read of a lambda's index at `node` moves. Under a subscript which is to be
+    /// shifted only where that is certainly a map, or a list, whose shift adds up. A direct
+    /// `list[i]` stays, as the two cancel; of an unknown container all stays.
+    fn rebasable(&mut self, mut node: NodeId, lambda: NodeId) -> Result<bool, SqlglotError> {
+        let target = self.dialect.index_offset;
+        let mut direct = true;
+        while let Some(above) = self.ast[node].parent.filter(|&above| above != lambda) {
+            let container = self.ast.child(above, "this");
+            if self.ast.is(above, Kind::Bracket)
+                && let Some(container) = container.filter(|&container| container != node)
+                && !matches!(self.ast.index_offset(above), Value::Int(own) if own == target)
+            {
+                let of = self.container_of(container);
+                if self.shifts_container(Some(of))? {
+                    if direct {
+                        return Ok(false);
+                    }
+                } else if !self.is_known_map(container)? {
+                    return Ok(false);
+                }
+            }
+            direct &= self.ast.is(above, Kind::Paren);
+            node = above;
+        }
+        Ok(true)
     }
 
     /// Databricks' short unit names which DuckDB does not know, and NULL for a unit which

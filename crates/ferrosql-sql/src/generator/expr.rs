@@ -536,6 +536,15 @@ impl Generator {
         })
     }
 
+    /// Whether `this` is a map, as far as names can be followed to what made them.
+    pub(crate) fn is_known_map(&mut self, this: NodeId) -> Result<bool, SqlglotError> {
+        Ok(match self.shape_of(this, &mut 256)? {
+            Shape::Keyed => true,
+            Shape::Typed(data_type) => self.ast.this(data_type).as_dtype() == Some(DType::MAP),
+            _ => false,
+        })
+    }
+
     /// Whether every subscript of the chain `id` is part of is a field name or a literal index.
     fn chain_is_shiftable(&self, id: NodeId, delta: i64) -> bool {
         let link = [Kind::Bracket, Kind::Dot, Kind::Paren];
