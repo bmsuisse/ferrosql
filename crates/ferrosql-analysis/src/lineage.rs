@@ -211,7 +211,7 @@ fn build(
     if !ast.is(selectable, Kind::Selectable) {
         return Err(fail("Cannot build lineage, sql must be a query"));
     }
-    let projections = ast.selects(selectable).map_err(expr_error)?;
+    let projections = output_projections(ast, selectable)?;
     let names: Vec<String> = match column {
         Some(column) => {
             let identifier = schema.parse_column(ast, column)?;
@@ -491,16 +491,10 @@ impl Builder<'_> {
     }
 
     fn selects(&mut self, query: NodeId) -> Res<Vec<NodeId>> {
-        self.ast.selects(query).map_err(expr_error)
+        output_projections(self.ast, query)
     }
 
-    fn set_operation(
-        &mut self,
-        step: Step,
-        key: CacheKey,
-        select: NodeId,
-        projections: &[NodeId],
-    ) -> Res<usize> {
+    fn set_operation(&mut self, step: Step, key: CacheKey, select: NodeId) -> Res<usize> {
         let query = self.scopes[step.scope].expression;
         let created = step.upstream.is_none();
         let upstream = match step.upstream {
@@ -511,14 +505,24 @@ impl Builder<'_> {
                 self.push(name, select, query, &plain)
             }
         };
-        let index = match &step.column {
-            Column::Index(index) => *index,
+        let by_name = self.ast.get(query, "by_name").truthy();
+        let column = match &step.column {
+            // Operands matched by name are followed by it (sqlglot #9605)
+            Column::Name(name) if by_name => Column::Name(name.clone()),
+            Column::Index(index) => {
+                let named = self.selects(query)?.get(*index).copied();
+                match named.filter(|&s| by_name && !self.ast.is_star(s)) {
+                    Some(select) => Column::Name(self.ast.alias_or_name(select).to_owned()),
+                    None => Column::Index(*index),
+                }
+            }
             Column::Name(name) => {
-                let found = projections
+                let found = self
+                    .selects(query)?
                     .iter()
                     .position(|&s| self.ast.alias_or_name(s) == name || self.ast.is_star(s));
                 match found {
-                    Some(index) => index,
+                    Some(index) => Column::Index(index),
                     None => {
                         // The base dialect's SQL, for the error message.
                         let sql = Dialect::get_or_raise("")?.generate(
@@ -533,11 +537,30 @@ impl Builder<'_> {
                 }
             }
         };
-        for scope in self.scopes[step.scope].set_operation_scopes.clone() {
+        let operands = self.scopes[step.scope].set_operation_scopes.clone();
+        for (side, scope) in operands.into_iter().enumerate() {
+            let mut followed = column.clone();
+            if let Column::Name(name) = &column {
+                let operand = self.scopes[scope].expression;
+                let outputs = output_projections(self.ast, operand)?;
+                let has = |&s: &NodeId| self.ast.alias_or_name(s) == name || self.ast.is_star(s);
+                if !outputs.iter().any(has) {
+                    // The operand fills the column with NULL. sqlglot's tests pin an error where
+                    // the query asked about has a right operand which is also too narrow.
+                    let position = self
+                        .selects(query)?
+                        .iter()
+                        .position(|&s| self.ast.alias_or_name(s) == name);
+                    match position.filter(|&at| created && side > 0 && at >= outputs.len()) {
+                        Some(at) => followed = Column::Index(at),
+                        None => continue,
+                    }
+                }
+            }
             to_node(
                 self,
                 Step {
-                    column: Column::Index(index),
+                    column: followed,
                     scope,
                     scope_name: None,
                     upstream: Some(upstream),
@@ -959,6 +982,32 @@ impl Builder<'_> {
     }
 }
 
+/// The projections which name the columns of `query`: those of the leftmost operand of a set
+/// operation, and where it or a set operation below matches `BY NAME`, the others of its right
+/// operand.
+#[recursive::recursive]
+fn output_projections(ast: &mut Ast, query: NodeId) -> Res<Vec<NodeId>> {
+    let query = ast.unnest(query);
+    if !ast.is(query, Kind::SetOperation) {
+        return ast.selects(query).map_err(expr_error);
+    }
+    let (Some(left), Some(right)) = (ast.child(query, "this"), ast.child(query, "expression"))
+    else {
+        return ast.selects(query).map_err(expr_error);
+    };
+    let mut found = output_projections(ast, left)?;
+    if !ast.get(query, "by_name").truthy() {
+        return Ok(found);
+    }
+    for select in output_projections(ast, right)? {
+        let name = ast.alias_or_name(select);
+        if !found.iter().any(|&known| ast.alias_or_name(known) == name) {
+            found.push(select);
+        }
+    }
+    Ok(found)
+}
+
 // py: lineage.py::to_node
 #[recursive::recursive]
 fn to_node(builder: &mut Builder<'_>, mut step: Step) -> Res<usize> {
@@ -1014,7 +1063,7 @@ fn to_node(builder: &mut Builder<'_>, mut step: Step) -> Res<usize> {
     };
 
     if builder.ast.is(query, Kind::SetOperation) {
-        return builder.set_operation(step, key, select, &projections);
+        return builder.set_operation(step, key, select);
     }
 
     let trim = builder.trim_selects && builder.ast.is(query, Kind::Select);

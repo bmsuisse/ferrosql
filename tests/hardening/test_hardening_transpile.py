@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+
 import duckdb
 import pytest
 
@@ -223,6 +225,22 @@ def test_user_is_a_column_in_spark(read: str, sql: str, written: str) -> None:
 def test_what_cannot_be_written_is_reported(sql: str, read: str, write: str) -> None:
     with pytest.raises(UnsupportedError):
         ferrosql.transpile(sql, read=read, write=write, unsupported_level=ferrosql.ErrorLevel.RAISE)
+
+
+def test_assumed_list_warns_once_and_not_when_ignored(caplog, monkeypatch):
+    # the parity tests of the same process turn logging off
+    monkeypatch.setattr(logging.root.manager, "disable", 0)
+    monkeypatch.setattr(logging.getLogger("sqlglot"), "disabled", False)
+    caplog.set_level(logging.WARNING, logger="sqlglot")
+    sql = "SELECT x[1], x[2], x[3] FROM t"
+
+    def warnings(**options):
+        caplog.clear()
+        ferrosql.transpile(sql, "duckdb", "databricks", **options)
+        return [record.message for record in caplog.records if record.levelname == "WARNING"]
+
+    assert warnings() == ["Assumed a list and shifted its index"]
+    assert warnings(unsupported_level=ferrosql.ErrorLevel.IGNORE) == []
 
 
 @pytest.mark.parametrize(

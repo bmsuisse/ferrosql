@@ -4,6 +4,7 @@ use ferrosql_sql::ast::nodes;
 use ferrosql_sql::trie::{FastMap as HashMap, FastSet as HashSet};
 
 use super::helpers::{has_implicit_grouping, is_implicit_group_by_all, projection_has_aggregate};
+use super::optimize_joins::{is_comma, is_followed_by_right_or_full};
 use super::scope::{
     Dict, ScopeId, ScopeType, Scopes, Source, expr_error, find_new_name, traverse_scope,
     walk_in_scope,
@@ -464,7 +465,19 @@ fn mergeable(
     if is_join
         && (!joins.is_empty()
             || (where_.is_some()
-                && ["FULL", "LEFT", "RIGHT"].contains(&ast.side(from_or_join).as_str())))
+                && (["FULL", "LEFT", "RIGHT"].contains(&ast.side(from_or_join).as_str())
+                    // the filter would turn the comma into a JOIN, which binds tighter
+                    || (is_comma(ast, from_or_join)
+                        && is_followed_by_right_or_full(ast, from_or_join)))))
+    {
+        return Ok(false);
+    }
+    // A comma of the inner FROM would no longer be grouped before an outer RIGHT or FULL join
+    if !is_join
+        && joins.iter().any(|&join| is_comma(ast, join))
+        && nodes(ast, outer.select, "joins")
+            .iter()
+            .any(|&join| ["RIGHT", "FULL"].contains(&ast.side(join).as_str()))
     {
         return Ok(false);
     }
@@ -761,7 +774,14 @@ fn literal_in_order_by(ast: &Ast, outer: &Outer<'_>, constants: &HashSet<String>
     };
     nodes(ast, order, "expressions").into_iter().any(|ordered| {
         ast.child(ordered, "this").is_some_and(|this| {
-            let key = ast.unnest(this);
+            let mut key = ast.unnest(this);
+            // DuckDB reads `-(1)` as the position -1
+            while let Some(inner) = ast
+                .child(key, "this")
+                .filter(|_| ast.is_any(key, &[Kind::Neg, Kind::Collate]))
+            {
+                key = ast.unnest(inner);
+            }
             ast.is(key, Kind::Column) && reads(ast, key, outer.inner_name, constants)
         })
     })
