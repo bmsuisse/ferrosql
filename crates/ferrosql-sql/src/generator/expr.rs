@@ -1,7 +1,10 @@
 use super::{Expressions, Generator, Sql, csv, is_space, prefixed, push_prefixed};
 use std::borrow::Cow;
 
-use crate::ast::{Ast, DType, FROM_DUCKDB, FROM_SPARK, Kind, LIKE_ESCAPE, NodeId, Value, str_repr};
+use crate::ast::{
+    Ast, DType, FROM_DUCKDB, FROM_SPARK, JSON_ARROW, Kind, LIKE_ESCAPE, NO_LAMBDAS, NodeId, Value,
+    WITHOUT_LAMBDAS, str_repr,
+};
 use crate::dialects::helpers::{generator_format_time, unit_to_str};
 use crate::dialects::{Dialect, GeneratorClass};
 use crate::errors::SqlglotError;
@@ -115,6 +118,29 @@ fn add_small(text: &str, offset: i64) -> String {
     let sum: String = digits.iter().rev().collect();
     format!("{sign}{}", sum.trim_start_matches('0'))
 }
+
+/// Functions which take a lambda and have no node of their own.
+const LAMBDA_FUNCTIONS: &[&str] = &[
+    "all_match",
+    "any_match",
+    "array_apply",
+    "array_filter",
+    "array_reduce",
+    "array_sort",
+    "array_transform",
+    "arraysort",
+    "filter_array",
+    "forall",
+    "list_apply",
+    "list_filter",
+    "list_reduce",
+    "list_sort",
+    "list_transform",
+    "map_filter",
+    "none_match",
+    "transform_keys",
+    "transform_values",
+];
 
 impl Generator {
     // py: generator.py::Generator.column_parts
@@ -2264,11 +2290,62 @@ impl Generator {
     // py: generator.py::Generator.lambda_sql
     pub fn lambda_sql(&mut self, id: NodeId) -> Sql {
         self.reach("lambda_sql");
+        if WITHOUT_LAMBDAS.contains(&self.dialect.data.name)
+            && !self.marked(id, JSON_ARROW)
+            && self.surely_a_lambda(id)
+            && !self
+                .unsupported_messages
+                .iter()
+                .any(|seen| seen == NO_LAMBDAS)
+        {
+            self.unsupported(NO_LAMBDAS)?;
+        }
         let mut args = self.expressions(id, Expressions::flat("expressions"))?;
         if args.contains(',') {
             args = format!("({args})");
         }
         Ok(format!("{args} -> {}", self.sql_key(id, "this")?))
+    }
+
+    /// `x -> 'a'` may read JSON. A lambda for sure has several parameters, uses its parameter or
+    /// is what a function takes after its collection.
+    fn surely_a_lambda(&self, id: NodeId) -> bool {
+        let node = &self.ast[id];
+        let takes_one = node
+            .parent
+            .is_some_and(|parent| match self.ast[parent].kind {
+                Kind::Transform
+                | Kind::ArrayFilter
+                | Kind::ArraySort
+                | Kind::ArrayAny
+                | Kind::ArrayAll
+                | Kind::ArrayFirst
+                | Kind::ArrayLast
+                | Kind::Exists
+                | Kind::Reduce
+                | Kind::ZipWith => node.arg_key.as_deref() != Some("this"),
+                Kind::Anonymous => {
+                    node.index > Some(0)
+                        && LAMBDA_FUNCTIONS
+                            .iter()
+                            .any(|name| name.eq_ignore_ascii_case(self.ast.name(parent)))
+                }
+                _ => false,
+            });
+        let params = self.ast.expressions(id);
+        takes_one
+            || params.len() > 1
+            || self.ast.child(id, "this").is_some_and(|body| {
+                self.ast
+                    .find_all(body, &[Kind::Identifier], true)
+                    .any(|used| {
+                        params.iter().filter_map(Value::as_node).any(|param| {
+                            self.ast
+                                .name(param)
+                                .eq_ignore_ascii_case(self.ast.name(used))
+                        })
+                    })
+            })
     }
 
     // py: generator.py::Generator.mod_sql

@@ -142,6 +142,9 @@ DIFFERENT = {
     "SELECT CURTIME (FORMAT 'HH'), CURDATE (FORMAT 'YY')": ("teradata",),
     "SELECT CURDATE()": ("exasol", "teradata"),
     "SELECT ADD_MONTHS(CURRENT_DATE, 1), ADD_MONTHS(CURRENT_TIMESTAMP, 1.5)": ("snowflake",),
+    # #24: a comment between the last CTE and the query is the query's (test_hardening_comments.py)
+    "/* a */ WITH x AS (SELECT 1) /* b */ SELECT 1": None,
+    ";WITH a AS (SELECT 1) /* c */ MERGE t USING a ON 1 = 1 WHEN MATCHED THEN DELETE;": None,
 }
 
 

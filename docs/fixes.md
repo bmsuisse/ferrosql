@@ -100,6 +100,12 @@ Newer Databricks and DuckDB syntax (`tests/hardening/test_hardening_syntax.py`).
   (<https://docs.databricks.com/aws/en/sql/language-manual/functions/try_variant_get>). Any other `v` may be a
   `VARIANT`, whose number is one, so it keeps `->`, as in sqlglot.
 - `window` and `session_window` of Spark and Databricks are reported as unsupported elsewhere.
+- A lambda written to BigQuery, Fabric, MySQL, Oracle, PostgreSQL, Redshift, SQLite or T-SQL is reported as
+  unsupported: these have none ([BigQuery's functions](https://cloud.google.com/bigquery/docs/reference/standard-sql/functions-reference);
+  [Snowflake has them](https://docs.snowflake.com/en/sql-reference/functions/transform)). The text is as in sqlglot. `->`
+  also reads JSON, so only what is surely a lambda is reported: one with several parameters, one which uses its
+  parameter, or what a function such as `TRANSFORM` takes after its collection; none in the SQL of those dialects.
+  Where the statement already has a warning, such as `ARRAY_ANY is unsupported`, that one stands alone.
 - Spark and Databricks read `TABLE t`, alone, as a set-operation operand, or in parentheses, as a query. sqlglot reads a column `TABLE` with the alias `t`.
 - `IDENTIFIER(..)` names a table in DDL. sqlglot drops the argument of `DROP TABLE IDENTIFIER(:t)`.
 - A raw string is one more adjacent string literal: `'a' r'b'`.
@@ -276,6 +282,10 @@ sqlglot does the same as before these fixes in every case (`tests/hardening/test
 
 - A comment on the `(` of a CTE, `IN`, `EXISTS`, `ARRAY`, `WITH` or set operation query moves to the query's first word
   instead of being lost. Still lost before `VALUES` and a `FROM` first query.
+- A second pass writes what the first did (#24): a comment after `(` which opens a set operation belongs to its first
+  `SELECT`, one between the last CTE and `SELECT`, `INSERT`,
+  `UPDATE`, `DELETE` or `MERGE` to that statement, one before `,` follows the joined table, and those of
+  `ARRAY[..]` and `{..}` are kept. `tests/hardening/test_hardening_comments.py` lists what still differs.
 - A comment after a word of a set operator (`UNION ALL`, `EXCEPT DISTINCT`, `UNION BY NAME`) stays: after `ALL` or
   `BY NAME` it goes to the following `SELECT`, otherwise before the operator. On one line, the comment of the query
   after a bare or `DISTINCT` operator goes before the operator too, where the next read would put it.

@@ -78,6 +78,17 @@ impl GroupSyntax {
 /// The property of `CREATE STREAMING TABLE t FLOW INSERT BY NAME query`.
 pub const FLOW_BY_NAME: &str = "FLOW INSERT BY NAME";
 
+/// The dialects whose engine has no lambda expressions, by the vendor's reference.
+pub const WITHOUT_LAMBDAS: &[&str] = &[
+    "bigquery", "fabric", "mysql", "oracle", "postgres", "redshift", "sqlite", "tsql",
+];
+
+/// The warning for them.
+pub const NO_LAMBDAS: &str = "Lambda expressions are not supported";
+
+/// The meta key of a `Lambda` which its source reads as the JSON operator `->`.
+pub const JSON_ARROW: &str = "json_arrow";
+
 /// The meta key of a call that means something else in DuckDB than in Databricks.
 pub const FROM_DUCKDB: &str = "from_duckdb";
 

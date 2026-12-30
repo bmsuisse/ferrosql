@@ -4,7 +4,7 @@
 use super::functions::create_from_arg_list;
 use super::statement::SelectArgs;
 use super::{Parser, Res, upper_text};
-use crate::ast::{DType, Kind, NodeId, Value};
+use crate::ast::{DType, JSON_ARROW, Kind, NodeId, Value, WITHOUT_LAMBDAS};
 use crate::errors::{ParseError, SqlglotError};
 use crate::expressions::Name;
 use crate::parsers::{
@@ -413,9 +413,15 @@ fn column_operator(token: TokenType) -> Option<ColumnOperatorFn> {
 fn lambda(token: TokenType) -> Option<LambdaFn> {
     Some(match token {
         TokenType::ARROW => |p, expressions| {
+            // the SQL of an engine without lambdas holds none: its `->` reads JSON
+            let json = WITHOUT_LAMBDAS.contains(&p.dialect.data.name);
             let body = p.parse_disjunction()?;
             let body = p.replace_lambda(body, &expressions)?;
-            node!(p, Kind::Lambda, this = body, expressions).map(Some)
+            let lambda = node!(p, Kind::Lambda, this = body, expressions)?;
+            if json {
+                p.ast[lambda].meta.insert(JSON_ARROW.into(), true);
+            }
+            Ok(Some(lambda))
         },
         TokenType::FARROW => |p, expressions| {
             let name = expressions

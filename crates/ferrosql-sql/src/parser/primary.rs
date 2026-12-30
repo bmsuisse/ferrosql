@@ -1133,15 +1133,19 @@ impl Parser {
         }
 
         let result = if bracket_kind == TokenType::L_BRACE {
+            // the comment on `}` is the literal's: its last pair would drop it
+            let comments = std::mem::take(&mut self.prev_comments);
             let pairs = self.kv_to_prop_eq(expressions, parse_map)?;
+            self.prev_comments = comments;
             node!(self, Kind::Struct, expressions = pairs)?
         } else if let Some(this) = this {
             if let Some(kind) = constructor {
-                return Ok(Some(self.build_array_constructor(
-                    kind,
-                    expressions,
-                    bracket_kind,
-                )));
+                let array = self.build_array_constructor(kind, expressions, bracket_kind);
+                // those of the word `ARRAY` and of `]`, which no other node would keep
+                let comments = self.ast.pop_comments(this);
+                self.ast.add_comments(array, &comments, false);
+                self.add_comments(Some(array));
+                return Ok(Some(array));
             }
             let bracket = make!(self.ast, Kind::Bracket, this, expressions);
             if self.dialect.index_offset != 0 {

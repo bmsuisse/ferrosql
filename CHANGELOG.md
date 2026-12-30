@@ -48,6 +48,10 @@
     other dialects are errors, as in SQL Server.
   - Compound assignments (`SET @a += 1`) and table hints of `INSERT` are parsed. `WITH` options, procedure calls at the start
     of a batch and `WAITFOR (RECEIVE ..)` are kept as they are written.
+- **Comments and warnings:**
+  - Writing, parsing and writing again gives the same text in more cases, and comments in `ARRAY[..]`, `{..}`, comma joins
+    and between the CTEs and the query are kept (#24). `tests/hardening/test_hardening_comments.py` lists what still differs.
+  - A lambda written to a dialect without lambdas, such as PostgreSQL or T-SQL, is reported as unsupported (#23).
 
 ## 0.7.0
 

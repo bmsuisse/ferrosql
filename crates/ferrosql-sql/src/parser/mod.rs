@@ -806,6 +806,18 @@ impl Parser {
         self.advance_by(1);
     }
 
+    /// Hands the comments of the token just read on to the current one.
+    pub(crate) fn comments_to_current(&mut self) {
+        let Ok(at) = usize::try_from(self.index) else {
+            return;
+        };
+        let comments = std::mem::take(&mut self.prev_comments);
+        if let Some([prev, curr]) = self.tokens.get_mut(at.wrapping_sub(1)..=at) {
+            prev.comments.clear();
+            curr.comments.splice(0..0, comments);
+        }
+    }
+
     pub(crate) fn has_next_chunk(&self) -> bool {
         self.chunk_index < self.chunks.len()
     }
@@ -1675,9 +1687,29 @@ fn after_comments(mut sql: &str) -> &str {
     }
 }
 
+/// The `(` which hold a `UNION`, `INTERSECT` or `EXCEPT` of their own.
+fn set_operation_parens(tokens: &[Token]) -> Vec<bool> {
+    let mut holds = vec![false; tokens.len()];
+    let mut open = Vec::new();
+    for (i, token) in tokens.iter().enumerate() {
+        match token.token_type {
+            TokenType::L_PAREN => open.push(i),
+            TokenType::R_PAREN => drop(open.pop()),
+            TokenType::UNION | TokenType::INTERSECT | TokenType::EXCEPT => {
+                if let Some(&at) = open.last() {
+                    holds[at] = true;
+                }
+            }
+            _ => {}
+        }
+    }
+    holds
+}
+
 /// A comment on the `(` of a CTE, `IN`, `EXISTS`, `ARRAY`, `WITH` or set operation query is lost or moves
 /// again on the next pass: it goes to the query's first word (docs/fixes.md).
 fn keep_query_comments(tokens: &mut [Token]) {
+    let mut set_operations = None;
     for i in 1..tokens.len() {
         if tokens[i - 1].token_type != TokenType::L_PAREN || tokens[i - 1].comments.is_empty() {
             continue;
@@ -1686,21 +1718,23 @@ fn keep_query_comments(tokens: &mut [Token]) {
         let before = i.checked_sub(2).map(|at| &tokens[at]);
         let opens = match tokens[i].token_type {
             TokenType::WITH => before.is_some(),
-            TokenType::SELECT => before.is_none_or(|before| {
-                matches!(
-                    before.token_type,
-                    TokenType::ALIAS
-                        | TokenType::IN
-                        | TokenType::EXISTS
-                        | TokenType::ALL
-                        | TokenType::UNION
-                        | TokenType::EXCEPT
-                        | TokenType::INTERSECT
-                        | TokenType::SEMICOLON
-                ) || ["ARRAY", "MATERIALIZED"]
-                    .iter()
-                    .any(|word| before.text.eq_ignore_ascii_case(word))
-            }),
+            TokenType::SELECT => {
+                before.is_none_or(|before| {
+                    matches!(
+                        before.token_type,
+                        TokenType::ALIAS
+                            | TokenType::IN
+                            | TokenType::EXISTS
+                            | TokenType::ALL
+                            | TokenType::UNION
+                            | TokenType::EXCEPT
+                            | TokenType::INTERSECT
+                            | TokenType::SEMICOLON
+                    ) || ["ARRAY", "MATERIALIZED"]
+                        .iter()
+                        .any(|word| before.text.eq_ignore_ascii_case(word))
+                }) || set_operations.get_or_insert_with(|| set_operation_parens(tokens))[i - 1]
+            }
             _ => false,
         };
         if opens {
