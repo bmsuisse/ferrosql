@@ -791,19 +791,40 @@ pub fn single_statement(
     Ok((ast, root))
 }
 
-/// Whether no word of `tokens` but a leading `INSERT` or `UPDATE` (and its `SET`), a `SELECT` or
-/// what belongs to a `CASE` could start a statement or a block. Such T-SQL holds one statement
-/// for each `;`, and the parser reads it as any other dialect's.
+/// Whether no word of `tokens` but a leading `INSERT` or `UPDATE` (and its `SET`), the `SELECT` of
+/// its one query or what belongs to a `CASE` could start a statement or a block. Such T-SQL holds
+/// one statement for each `;`, and the parser reads it as any other dialect's.
 pub(crate) fn is_plain_query(tokens: &[Token]) -> bool {
     let update = tokens
         .first()
         .is_some_and(|first| first.token_type == TokenType::UPDATE);
     let (mut cases, mut set) = (0_usize, update);
+    // Outside parentheses, `UPDATE` has no query and any other statement one
+    let (mut depth, mut queries) = (0_usize, usize::from(update));
     tokens
         .iter()
         .enumerate()
         .all(|(i, token)| match token.token_type {
-            TokenType::SELECT => true,
+            TokenType::L_PAREN => {
+                depth += 1;
+                true
+            }
+            TokenType::R_PAREN => {
+                depth = depth.saturating_sub(1);
+                true
+            }
+            TokenType::SELECT | TokenType::VALUES => {
+                let joined = i > 0
+                    && matches!(
+                        tokens[i - 1].token_type,
+                        TokenType::UNION
+                            | TokenType::ALL
+                            | TokenType::EXCEPT
+                            | TokenType::INTERSECT
+                    );
+                queries += usize::from(depth == 0 && !joined);
+                queries <= 1
+            }
             TokenType::INSERT | TokenType::UPDATE if i == 0 => true,
             TokenType::CASE => {
                 cases += 1;

@@ -884,8 +884,8 @@ STATEMENTS = [
     ],
 )
 def test_every_statement_stands_after_another(before, shapes, statement):
-    # T-SQL wants a `;` before `WITH`, and two queries of no other word are not split
-    if before.startswith("SELECT") and not before.endswith(("GO", ";")) and statement.startswith(("WITH", "SELECT")):
+    # T-SQL wants a `;` before `WITH`
+    if before.startswith("SELECT") and not before.endswith(("GO", ";")) and statement.startswith("WITH"):
         pytest.skip("needs a ;")
     [alone] = trees(statement)
     sql = f"{before}\n{statement}"
@@ -1030,3 +1030,30 @@ def test_a_word_which_is_not_reserved_is_an_alias(sql, want, word):
 @pytest.mark.parametrize("head", ["ALTER PROCEDURE p @z INT WITH RECOMPILE AS", "CREATE PROCEDURE p AS"])
 def test_throw_is_a_module_body(head):
     assert destructive(f"{head} THROW; DROP TABLE u") == ["Drop"]
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "UPDATE t SET a = 1\nSELECT 2",
+        "INSERT INTO t VALUES (1)\nSELECT 2",
+        "INSERT INTO t SELECT a FROM u\nSELECT 2",
+        "SELECT 1\nSELECT 2",
+    ],
+)
+def test_two_queries_of_one_piece_are_two_statements(sql):
+    assert len(trees(sql)) == 2
+    assert split_written(f"BEGIN SELECT 1 END;\n{sql}")[1:] == written(sql)
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT 1 UNION ALL SELECT 2 EXCEPT SELECT 3",
+        "INSERT INTO t (a) SELECT a FROM u UNION SELECT 1",
+        "WITH c AS (SELECT 1 AS a) SELECT a FROM c",
+        "UPDATE t SET a = (SELECT 1) FROM (VALUES (1)) AS v(a)",
+    ],
+)
+def test_one_statement_of_several_queries(sql):
+    assert len(trees(sql)) == 1
