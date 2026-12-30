@@ -797,6 +797,31 @@ def test_a_json_arrow_and_a_named_argument_are_no_lambda(read: str | None, sql: 
             assert "Lambda" not in str(error)
 
 
+# The token after `->` does not decide: the function, the parameters or the body do
+@pytest.mark.parametrize(
+    ("read", "write", "sql", "lambda_"),
+    [
+        ("duckdb", "postgres", "SELECT COALESCE(j -> 0, j) FROM t", False),
+        ("singlestore", "mysql", "SELECT f(j -> 'a') FROM t", False),
+        ("materialize", "postgres", "SELECT j -> 'a' FROM t", False),
+        ("duckdb", "postgres", "SELECT j -> 0 FROM t", False),
+        ("duckdb", "postgres", "SELECT ARRAY_SORT(j -> 'a') FROM t", False),
+        ("duckdb", "postgres", "SELECT LIST_TRANSFORM(xs, x -> 'a') FROM t", True),
+        ("duckdb", "postgres", "SELECT LIST_TRANSFORM(['x'], s -> 'a' || s)", True),
+        ("databricks", "postgres", "SELECT TRANSFORM(xs, x -> TRUE) FROM t", True),
+        ("databricks", "postgres", "SELECT my_fn(a, x -> x + 1) FROM t", True),
+        ("databricks", "postgres", "SELECT my_fn(a, (x, y) -> 1) FROM t", True),
+    ],
+)
+def test_what_tells_a_lambda_from_a_json_arrow(read: str, write: str, sql: str, lambda_: bool) -> None:
+    try:
+        ferrosql.transpile(sql, read=read, write=write, unsupported_level=ErrorLevel.RAISE)
+        message = ""
+    except SqlglotError as error:
+        message = str(error)
+    assert ("Lambda" in message) == lambda_, message
+
+
 @pytest.mark.parametrize("write", ["databricks", "duckdb", "snowflake", "trino", "spark", "hive", "risingwave", ""])
 def test_a_lambda_is_not_reported_elsewhere(write: str) -> None:
     ferrosql.transpile("SELECT TRANSFORM(xs, x -> x + 1)", read="databricks", write=write, unsupported_level=ErrorLevel.RAISE)

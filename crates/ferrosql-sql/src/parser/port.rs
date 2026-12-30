@@ -413,10 +413,8 @@ fn column_operator(token: TokenType) -> Option<ColumnOperatorFn> {
 fn lambda(token: TokenType) -> Option<LambdaFn> {
     Some(match token {
         TokenType::ARROW => |p, expressions| {
-            // an engine without lambdas reads a JSON path here, and DuckDB before a key
-            let json = WITHOUT_LAMBDAS.contains(&p.dialect.data.name)
-                || matches!(p.dialect.data.name, "" | "duckdb")
-                    && p.curr_type() == TokenType::STRING;
+            // the SQL of an engine without lambdas holds none: its `->` reads JSON
+            let json = WITHOUT_LAMBDAS.contains(&p.dialect.data.name);
             let body = p.parse_disjunction()?;
             let body = p.replace_lambda(body, &expressions)?;
             let lambda = node!(p, Kind::Lambda, this = body, expressions)?;
