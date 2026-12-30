@@ -581,15 +581,20 @@ pub(crate) fn starter(tokens: &[Token], i: usize) -> Option<&'static str> {
             is(tokens, i + 2, "FROM") || !(is(tokens, i + 3, "ROWS") || is(tokens, i + 3, "ROW"))
         }
         // Not reserved: with its number, or alone where it names nothing, unlike in `SELECT throw`
-        // and `FROM t throw`
+        // and `FROM t throw` on one line
         "THROW" => {
             use TokenType::{ALIAS, BEGIN, COMMA, END, FROM, JOIN, SELECT, SEMICOLON};
             let names =
                 |at: usize| matches!(tokens[at].token_type, ALIAS | COMMA | FROM | JOIN | SELECT);
-            let alias = i > 0
-                && !matches!(tokens[i - 1].token_type, BEGIN | END | SEMICOLON)
-                && (names(i - 1)
-                    || i > 1 && (names(i - 2) || tokens[i - 2].token_type == TokenType::DOT));
+            let joined = i > 0 && tokens[i - 1].line == token.line;
+            let alias = joined && !matches!(tokens[i - 1].token_type, BEGIN | END | SEMICOLON) && {
+                // The head of `FROM s.t throw`, as `TRUNCATE TABLE s.t THROW` names nothing
+                let mut head = i - 1;
+                while head >= 2 && tokens[head - 1].token_type == TokenType::DOT {
+                    head -= 2;
+                }
+                names(i - 1) || head > 0 && names(head - 1)
+            };
             next.map_or(!alias, |next| match next.token_type {
                 SEMICOLON | END => !alias,
                 TokenType::NUMBER => true,
