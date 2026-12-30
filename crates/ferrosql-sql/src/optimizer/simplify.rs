@@ -2026,12 +2026,12 @@ impl<'a> Simplifier<'a> {
             let digits = digits(ast, folded);
             if exponent(ast, a) || exponent(ast, b) {
                 // A fold must not turn floats into a decimal or an integer, which engines compute
-                // with other widths. sqlglot's tests pin `1.2E1 + 15E-3` as `12.015`
-                let pinned = ast.is(expression, Kind::Add)
-                    && exponent(ast, a)
-                    && exponent(ast, b)
-                    && ast.name(digits).contains('.');
-                if !ast.is(expression, Kind::Div) && !exponent(ast, folded) && !pinned {
+                // with other widths. sqlglot's tests pin `1.2E1 + 15E-3` as `12.015`, and
+                // fractions of a division: unlike an integer, they divide on as floats do
+                let pinned = ast.name(digits).contains('.')
+                    && (ast.is(expression, Kind::Div)
+                        || ast.is(expression, Kind::Add) && exponent(ast, a) && exponent(ast, b));
+                if !exponent(ast, folded) && !pinned {
                     return Ok(None);
                 }
             } else if let Some(plain) = positional(ast.name(digits)) {

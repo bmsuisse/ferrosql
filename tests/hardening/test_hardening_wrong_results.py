@@ -754,3 +754,14 @@ def test_lineage_over_union_by_name_is_linear_in_the_columns() -> None:
 def test_days_on_either_side_of_a_date_difference_are_added_by_tsql(sql: str, want: str) -> None:
     for write in ("tsql", "fabric"):
         assert ferrosql.transpile(f"SELECT {sql}", read="postgres", write=write) == [f"SELECT {want}"]
+
+
+@pytest.mark.parametrize(
+    "expression", ["(1e0 / 0.5) / 3", "7 / (1e0 / 0.5)", "(6e0 / 2e0) / 2", "(1e0 / 4) / 3", "(3e0 / 2) / 2"]
+)
+def test_a_folded_float_division_stays_a_float(expression: str) -> None:
+    db = sqlite3.connect(":memory:")
+    sql = f"SELECT {expression} AS r"
+    out = optimize(sql, dialect="sqlite").sql("sqlite")
+
+    assert db.execute(out).fetchall() == db.execute(sql).fetchall(), out
