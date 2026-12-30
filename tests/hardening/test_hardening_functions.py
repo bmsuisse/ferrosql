@@ -941,3 +941,16 @@ def test_databricks_weekday_counts_from_monday():
     sql = "SELECT weekday(d), extract(DAYOFWEEK_ISO FROM d) FROM (SELECT DATE '2009-07-30' AS d) AS t"
     assert duckdb.sql(duck(sql)).fetchall() == [(3, 4)]
     assert spark("SELECT weekday(d)", "duckdb") == "SELECT (DAYOFWEEK(d) - 1)"
+
+
+def test_an_aggregate_under_an_unknown_unit_stays():
+    """Without it the query gave a row for each row of `t`, not one."""
+    assert duck("SELECT date_trunc('bad', MAX(d)) FROM t") == (
+        "SELECT CAST(CASE WHEN FALSE THEN MAX(d) END AS TIMESTAMP) FROM t"
+    )
+    assert duck("SELECT trunc(MAX(d), 'dd') FROM t") == "SELECT CAST(CASE WHEN FALSE THEN MAX(d) END AS DATE) FROM t"
+
+
+def test_a_column_named_like_a_number_is_no_divisor():
+    out = spark('SELECT CAST(EXTRACT(MICROSECOND FROM t) / "1000000" AS DECIMAL(8, 6)) FROM x')
+    assert "`1000000`" in out

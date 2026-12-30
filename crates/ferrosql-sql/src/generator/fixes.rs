@@ -2378,7 +2378,17 @@ impl Generator {
         };
         match *self.ast[id].meta.get(KNOWN_UNIT) {
             Value::Bool(true) => {}
-            Value::Bool(false) => return Ok(Some(format!("CAST(NULL AS {kind})"))),
+            Value::Bool(false) => {
+                // an aggregate stays, as it decides how many rows there are
+                let kinds = [Kind::AggFunc, Kind::Anonymous, Kind::UDTF];
+                let value = self.ast.child(id, "this");
+                let value = value.filter(|&value| self.ast.find(value, &kinds, true).is_some());
+                let null = match value {
+                    Some(value) => format!("CASE WHEN FALSE THEN {} END", self.sql(value)?),
+                    None => "NULL".to_owned(),
+                };
+                return Ok(Some(format!("CAST({null} AS {kind})")));
+            }
             // no string: a column of that name is left as it was
             _ => return Ok(None),
         }
@@ -2453,7 +2463,7 @@ impl Generator {
             || self
                 .ast
                 .child(division, "expression")
-                .is_none_or(|by| self.ast.name(by) != "1000000")
+                .is_none_or(|by| !self.ast.is_int(by) || self.ast.name(by) != "1000000")
         {
             return Ok(None);
         }
