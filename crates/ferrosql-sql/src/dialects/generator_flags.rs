@@ -1,7 +1,6 @@
 //! Class attributes a user's subclass of a `Generator` sets.
 
-use std::collections::{BTreeMap, HashMap};
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::sync::{Mutex, PoisonError};
 
 use super::{Dialect, GeneratorClass, GeneratorFlags};
 use crate::ast::DType;
@@ -87,35 +86,35 @@ where
 #[derive(Debug)]
 pub(crate) struct CustomGenerator {
     class: GeneratorClass,
-    set: BTreeMap<String, FlagValue>,
+    /// Sorted by name, so that one set of values has one form.
+    set: Vec<(String, FlagValue)>,
     pub(crate) flags: GeneratorFlags,
 }
-
-type Classes = HashMap<(usize, BTreeMap<String, FlagValue>), &'static CustomGenerator>;
 
 /// One per class and set of values, for ever, as a Python class would be.
 fn custom(
     class: GeneratorClass,
-    set: BTreeMap<String, FlagValue>,
+    set: Vec<(String, FlagValue)>,
 ) -> Result<&'static CustomGenerator, Error> {
-    static CLASSES: OnceLock<Mutex<Classes>> = OnceLock::new();
-    let classes = CLASSES.get_or_init(Mutex::default);
-    let mut classes = classes.lock().unwrap_or_else(PoisonError::into_inner);
+    // ponytail: a linear search; there is one entry per user class and set of values
+    static CLASSES: Mutex<Vec<&'static CustomGenerator>> = Mutex::new(Vec::new());
+    let mut classes = CLASSES.lock().unwrap_or_else(PoisonError::into_inner);
     // `flags` is one static per class, so its address names the class
-    let key = (std::ptr::from_ref(class.flags()) as usize, set);
-    if let Some(&found) = classes.get(&key) {
+    let same = |found: &&&CustomGenerator| {
+        std::ptr::eq(found.class.flags(), class.flags()) && found.set == set
+    };
+    if let Some(&found) = classes.iter().find(same) {
         return Ok(found);
     }
     let mut flags = class.flags().clone();
-    for (name, value) in &key.1 {
+    for (name, value) in &set {
         if !flags.flag_mut(name).is_some_and(|flag| flag.set(value)) {
             return Err(crate::not_ported(&format!("a generator's own {name}")));
         }
     }
-    let set = key.1.clone();
     let found: &'static CustomGenerator =
         Box::leak(Box::new(CustomGenerator { class, set, flags }));
-    classes.insert(key, found);
+    classes.push(found);
     Ok(found)
 }
 
@@ -149,14 +148,25 @@ impl Dialect {
         &mut self,
         values: impl IntoIterator<Item = (String, FlagValue)>,
     ) -> Result<(), Error> {
+        self.merge_generator_flags(values.into_iter().collect())
+    }
+
+    /// Kept apart so that the work is compiled once, whatever the iterator.
+    fn merge_generator_flags(&mut self, values: Vec<(String, FlagValue)>) -> Result<(), Error> {
+        if values.is_empty() {
+            return Ok(());
+        }
         let (class, mut set) = match self.custom_generator {
             Some(found) => (found.class, found.set.clone()),
-            None => (self.data.generator, BTreeMap::new()),
+            None => (self.data.generator, Vec::new()),
         };
-        set.extend(values);
-        if !set.is_empty() {
-            self.custom_generator = Some(custom(class, set)?);
+        for (name, value) in values {
+            match set.binary_search_by(|(found, _)| found.cmp(&name)) {
+                Ok(at) => set[at].1 = value,
+                Err(at) => set.insert(at, (name, value)),
+            }
         }
+        self.custom_generator = Some(custom(class, set)?);
         Ok(())
     }
 }

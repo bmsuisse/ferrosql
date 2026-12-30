@@ -1257,15 +1257,19 @@ fn _is_null_extended(expression: &Object<'_>, at: usize, source_name: &str) -> P
     found.map_err(|error| to_py(py, &error))
 }
 
+type Resolving<'a> =
+    dyn FnMut(&mut Resolver, &mut Context<'_>, &[NodeId]) -> Result<(), SqlglotError> + 'a;
+
 /// Runs `fun` with a `Resolver` of the scope at position `at` of `_traverse_scope(expression)`.
 // ponytail: the scopes are traversed again for every call; keep them if that shows up
-fn resolving<R>(
+fn resolving(
     expression: &Object<'_>,
     at: usize,
     schema: &Object<'_>,
     column: Option<&Object<'_>>,
-    fun: impl FnOnce(&mut Resolver, &mut Context<'_>, &[NodeId]) -> Result<R, SqlglotError>,
-) -> PyResult<R> {
+    // A `dyn`, so that the traversal is compiled once
+    fun: &mut Resolving<'_>,
+) -> PyResult<()> {
     let py = expression.py();
     let root = handle(node(expression)?)?;
     let column = column.map(|column| handle(node(column)?)).transpose()?;
@@ -1297,9 +1301,12 @@ fn _source_columns(
     name: &str,
     only_visible: bool,
 ) -> PyResult<Vec<String>> {
-    resolving(expression, at, schema, None, |resolver, context, _| {
-        resolver.get_source_columns(context, name, only_visible)
-    })
+    let mut found = Vec::new();
+    resolving(expression, at, schema, None, &mut |resolver, context, _| {
+        found = resolver.get_source_columns(context, name, only_visible)?;
+        Ok(())
+    })?;
+    Ok(found)
 }
 
 /// `Resolver.get_table`, as the identifier's name and whether it is quoted.
@@ -1320,23 +1327,26 @@ fn _resolve_table(
             Ok::<_, PyErr>(found)
         })
         .transpose()?;
+    let mut found = None;
     let column = Some(column);
     resolving(
         expression,
         at,
         schema,
         column,
-        |resolver, context, columns| {
+        &mut |resolver, context, columns| {
             let Some(&column) = columns.first() else {
-                return Ok(None);
+                return Ok(());
             };
             let table = resolver.get_table(context, column, given.as_ref())?;
-            Ok(table.map(|table| {
+            found = table.map(|table| {
                 let quoted = context.ast.get(table, "quoted").truthy();
                 (context.ast.name(table).to_owned(), quoted)
-            }))
+            });
+            Ok(())
         },
-    )
+    )?;
+    Ok(found)
 }
 
 #[pyfunction]
