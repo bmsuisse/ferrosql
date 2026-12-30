@@ -1282,7 +1282,6 @@ impl Parser<'_> {
         }
     }
 
-    /// A number without a suffix.
     /// Whether nothing in `id` shows a fraction: an integer cast of it is written as it is.
     fn whole(&self, mut id: Id) -> bool {
         loop {
@@ -1304,6 +1303,7 @@ impl Parser<'_> {
         }
     }
 
+    /// A number without a suffix.
     fn number(&mut self) -> Option<Id> {
         if self.token().at != 0 {
             return None;
