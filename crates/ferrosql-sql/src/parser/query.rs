@@ -2169,7 +2169,10 @@ impl Parser {
 
         let mut parse_elements = true;
         loop {
-            if self.flags.query_modifier_tokens.contains(self.curr_type()) {
+            // `window(ts, '1 hour')` and `window` are Spark's; the clause is `WINDOW name AS ..`
+            let window = self.curr_type() == TokenType::WINDOW
+                && self.token(self.index + 2).token_type != TokenType::ALIAS;
+            if !window && self.flags.query_modifier_tokens.contains(self.curr_type()) {
                 break;
             }
             if parse_elements {

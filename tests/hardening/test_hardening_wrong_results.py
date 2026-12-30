@@ -201,3 +201,24 @@ def test_index_round_trip(sql):
 def test_bigquery_index_is_not_guessed():
     # sqlglot's test_duckdb.py::test_array_index pins it
     assert transpiled("SELECT x[1] FROM t", "bigquery", "duckdb") == "SELECT x[1] FROM t"
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT window.start, COUNT(*) FROM s GROUP BY WINDOW(ts, '1 hour')",
+        "SELECT COUNT(*) FROM s GROUP BY WINDOW(ts, '1 hour', '30 minutes'), id HAVING COUNT(*) > 1",
+        "SELECT window FROM t GROUP BY window",
+        "SELECT window FROM t GROUP BY window ORDER BY window LIMIT 5",
+        "SELECT a, SUM(b) OVER w FROM t GROUP BY a, b WINDOW w AS (PARTITION BY a)",
+        "SELECT a, SUM(b) OVER w FROM t GROUP BY ALL WINDOW w AS (PARTITION BY a)",
+    ],
+)
+def test_window_as_a_group(sql):
+    for dialect in ("databricks", "spark"):
+        assert ferrosql.transpile(sql, read=dialect, write=dialect) == [sql]
+
+
+def test_group_by_all_before_a_window_clause_without_parentheses():
+    sql = "SELECT SUM(b) OVER v FROM t GROUP BY ALL WINDOW v AS {}, w AS (PARTITION BY a)"
+    assert ferrosql.transpile(sql.format("w"), read="bigquery", write="bigquery") == [sql.format("(w)")]

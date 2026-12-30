@@ -7,7 +7,7 @@ use pyo3::prelude::*;
 use crate::api::resolve;
 use crate::errors::to_py;
 
-/// A statement that stayed as it was: its first line, from 1, and why.
+/// A statement that stayed as it was: the line to look at, from 1, and why.
 #[pyclass(frozen, get_all, module = "ferrosql")]
 struct Unchanged {
     line: usize,
@@ -73,7 +73,10 @@ fn format_sql(
     let found = py.detach(|| format::format_sql(sql, &dialect, &options));
     let found = found.map_err(|error| to_py(py, &error))?;
     let unchanged = found.unchanged.into_iter().map(|unchanged| {
-        let reason = unchanged.reason.to_string();
+        let reason = match &unchanged.error {
+            Some(error) => format!("{}, {error}", unchanged.reason),
+            None => unchanged.reason.to_string(),
+        };
         let line = unchanged.line;
         Py::new(py, Unchanged { line, reason })
     });

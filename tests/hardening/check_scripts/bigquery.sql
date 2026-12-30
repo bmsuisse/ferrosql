@@ -1,0 +1,72 @@
+CREATE TABLE d.t (id INT64, a INT64) PARTITION BY RANGE_BUCKET(id, GENERATE_ARRAY(0, 10, 1));
+SELECT _PARTITIONTIME, _PARTITIONDATE, id FROM d.t;
+-- ###
+CREATE TABLE d.t (id INT64, items ARRAY<STRUCT<name STRING, qty INT64>>);
+SELECT id, name, qty FROM d.t, UNNEST(items);
+SELECT id, i.name FROM d.t CROSS JOIN UNNEST(items) AS i WITH OFFSET AS pos ORDER BY pos;
+-- ###
+CREATE TABLE d.t (id INT64, s STRUCT<a INT64, b STRUCT<c INT64>>);
+SELECT s.a, s.b.c, t.s.a, s.* FROM d.t AS t;
+-- ###
+CREATE TABLE d.t (id INT64, a INT64);
+SELECT * EXCEPT (a) FROM d.t;
+SELECT * REPLACE (a * 2 AS a) FROM d.t;
+-- ###
+CREATE TABLE d.t (id INT64, a INT64);
+SELECT AS STRUCT id, a FROM d.t;
+SELECT AS VALUE STRUCT(id, a) FROM d.t;
+-- ###
+CREATE TABLE d.t (id INT64, at TIMESTAMP);
+SELECT DATE_DIFF(CURRENT_DATE, DATE(at), DAY), TIMESTAMP_TRUNC(at, MONTH), EXTRACT(ISOWEEK FROM at) FROM d.t;
+-- ###
+CREATE TABLE d.t (id INT64, a INT64);
+DECLARE x INT64 DEFAULT 0;
+SET x = (SELECT MAX(a) FROM d.t);
+SELECT id FROM d.t WHERE a = x;
+-- ###
+CREATE TABLE d.t (id INT64, a INT64);
+CREATE TEMP FUNCTION twice(v INT64) AS (v * 2);
+SELECT twice(a) FROM d.t;
+-- ###
+CREATE TABLE d.t (id INT64, a INT64);
+SELECT id, a FROM d.t QUALIFY ROW_NUMBER() OVER (PARTITION BY id ORDER BY a) = 1;
+-- ###
+SELECT table_name FROM `region-us`.INFORMATION_SCHEMA.TABLES;
+SELECT column_name FROM d.INFORMATION_SCHEMA.COLUMNS;
+-- ###
+CREATE TABLE d.t (id INT64, a INT64);
+SELECT id FROM d.t FOR SYSTEM_TIME AS OF TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 1 HOUR);
+-- ###
+SELECT word, word_count FROM `bigquery-public-data.samples.shakespeare`;
+CREATE TABLE d.shakespeare (x INT64);
+-- ###
+CREATE TABLE `p.d.events_20240101` (id INT64);
+SELECT _TABLE_SUFFIX, id FROM `p.d.events_*`;
+-- ###
+CREATE TABLE d.t (id INT64, a INT64);
+CREATE TABLE d.u COPY d.t;
+CREATE SNAPSHOT TABLE d.v CLONE d.t;
+SELECT id, a FROM d.u;
+SELECT id, a FROM d.v;
+-- ###
+CREATE TABLE d.t (id INT64, a INT64);
+SELECT id FROM d.t PIVOT (SUM(a) FOR id IN (1, 2));
+-- ###
+CREATE TABLE d.t (id INT64, a INT64);
+ALTER TABLE d.t ADD COLUMN b STRING, ADD COLUMN c INT64;
+SELECT b, c FROM d.t;
+-- ###
+CREATE TABLE d.t (id INT64, a INT64);
+CREATE TABLE d.s (id INT64, a INT64);
+MERGE d.t USING d.s ON t.id = s.id WHEN NOT MATCHED THEN INSERT ROW;
+-- ###
+CREATE TABLE d.t (id INT64, a INT64);
+FROM d.t |> WHERE a > 0 |> AGGREGATE COUNT(*) AS n GROUP BY id |> ORDER BY n;
+-- ###
+CREATE TABLE d.t (id INT64, a INT64);
+EXECUTE IMMEDIATE 'CREATE TABLE d.made (z INT64)';
+SELECT z FROM d.made;
+-- ###
+CREATE OR REPLACE MODEL d.m OPTIONS (model_type = 'linear_reg') AS SELECT 1 AS label, 2 AS f;
+CREATE TABLE d.t (f INT64);
+SELECT predicted_label, f FROM ML.PREDICT(MODEL d.m, TABLE d.t);

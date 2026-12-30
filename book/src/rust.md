@@ -50,6 +50,8 @@ See [Custom dialects](custom-dialects.md) and [Differences from sqlglot](differe
 
 ## Batch, cache and async
 
+The awaitables, `ferrosql::tokio`, need the `tokio` feature: `cargo add ferrosql --features tokio`.
+
 ```rust
 {{#include ../../crates/ferrosql/examples/batch_async_cache.rs:main}}
 ```
