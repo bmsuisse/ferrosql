@@ -344,8 +344,10 @@ def test_a_comment_next_to_a_set_operator_stays(dialect):
         for query in SET_QUERIES:
             left, right = query.split("{}")
             try:
-                sqlglot.transpile(left + operation + right, read=dialect, write=dialect)
+                statements = sqlglot.transpile(left + operation + right, read=dialect, write=dialect)
             except (sqlglot.errors.ParseError, sqlglot.errors.TokenError):
+                continue
+            if len(statements) > 1:  # no set operator there: T-SQL reads `SELECT 1 AS MINUS; SELECT 2`
                 continue
             # a comment before the operator, after each of its words
             pieces = [left.rstrip(), *words, right.lstrip()]

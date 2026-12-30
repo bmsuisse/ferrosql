@@ -10,7 +10,7 @@ use std::thread;
 use crate::ast::{Ast, Kind, NodeId};
 use crate::batch::{Outcome, parallel};
 use crate::dialects::{Dialect, ParserClass};
-use crate::errors::{ErrorLevel, SqlglotError};
+use crate::errors::SqlglotError;
 use crate::parser::{Parser, ParserOptions};
 use crate::parsers::tsql::{NOT_BLOCKS, defines_module, is_go, keyword};
 use crate::tokenizer_core::TokenizerCore;

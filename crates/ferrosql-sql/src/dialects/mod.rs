@@ -817,7 +817,8 @@ pub(crate) fn is_plain_query(tokens: &[Token]) -> bool {
                 let joined = i > 0
                     && matches!(
                         tokens[i - 1].token_type,
-                        TokenType::UNION
+                        TokenType::SELECT
+                            | TokenType::UNION
                             | TokenType::ALL
                             | TokenType::EXCEPT
                             | TokenType::INTERSECT

@@ -1275,7 +1275,9 @@ impl Parser {
     pub(crate) fn may_follow(&self) -> bool {
         !self.script
             || self.index <= 0
-            || crate::parsers::tsql::follows(&self.tokens, self.index as usize)
+            // Nothing follows a bare `SELECT`: `SELECT SELECT 1` is no T-SQL
+            || self.prev().token_type != TokenType::SELECT
+                && crate::parsers::tsql::follows(&self.tokens, self.index as usize)
                 // A `BEGIN` which ends the script after a statement opens nothing: `SELECT begin`
                 && (self.curr_type() != TokenType::BEGIN || self.has_next() || self.has_next_chunk())
     }

@@ -1087,3 +1087,12 @@ def test_a_bare_throw_needs_no_semicolon_before_it(before):
 
 def test_a_bare_throw_on_its_own_line_is_the_statement():
     assert shape(trees('SELECT "set" FROM dbo.t\nTHROW;')[-1]) == "THROW"
+
+
+@pytest.mark.parametrize(
+    "sql",
+    ["SELECT SELECT(1)", "SELECT SELECT 1\nDELETE FROM t", "BEGIN SELECT SELECT 1 END", "IF @a = 1 SELECT SELECT 1"],
+)
+def test_nothing_follows_a_bare_select(sql):
+    with pytest.raises(ParseError):
+        trees(sql)
