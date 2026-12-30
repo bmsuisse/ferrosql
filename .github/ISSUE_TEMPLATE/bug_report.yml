@@ -1,0 +1,24 @@
+name: Bug report
+description: SQL which ferrosql reads, writes or analyzes wrongly
+labels: [bug]
+body:
+  - type: textarea
+    id: code
+    attributes:
+      label: Code
+      description: The smallest call or command which shows it. Replace private table and column names.
+      render: python
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What you got and what you expected
+      description: For a wrong translation, what the target engine says or returns.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: ferrosql version and language
+      placeholder: 0.6.0, Python

@@ -104,7 +104,7 @@ long `_UTF8MB4` literal (the port accepts it) and one Hive query past Python's r
 
 - [ ] Mixed layout: `python/ferrosql/` with the extension as the private `ferrosql._native`.
 - [ ] Real `.py` files there instead of the ones `modules.rs` embeds and runs.
-- [ ] Type stubs and `py.typed`.
+- [x] Type stubs (`ferrosql-stubs`; a stub package needs no `py.typed`).
 - [ ] Group `tools/` (codegen apart from checks).
 - [ ] Release wheels per platform, and publishing.
 

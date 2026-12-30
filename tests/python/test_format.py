@@ -97,7 +97,7 @@ def test_unchanged_and_errors():
     found = ferrosql.format_sql("select  1;\nselect  (", "duckdb")
     assert str(found) == found.sql == "select 1;\nselect  ("
     assert (found.statements, found.unchanged[0].line) == (2, 2)
-    assert repr(found.unchanged) == '[Unchanged(line=2, reason="it does not parse")]'
+    assert re.fullmatch(r'\[Unchanged\(line=2, reason="it does not parse, col 9: .+"\)\]', repr(found.unchanged))
     for options in ({"comma": "x"}, {"keyword_case": "x"}, {"dialect": "x"}):
         with pytest.raises(ValueError):
             ferrosql.format_sql("select 1", **options)
@@ -118,7 +118,7 @@ def test_command(tmp_path):
     done = run("--check", "--dialect", "databricks", *files)
     assert done.returncode == 1
     assert done.stdout == f"would format {good}\nwould format {windows}\n"
-    assert done.stderr == f"{bad}:2: not formatted: it does not parse\n"
+    assert done.stderr.startswith(f"{bad}:2: not formatted: it does not parse, col 9: ") and done.stderr.count("\n") == 1
     assert [path.read_bytes() for path in files] == before
 
     assert run("--dialect", "databricks", *files).returncode == 0

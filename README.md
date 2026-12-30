@@ -69,6 +69,20 @@ print(execute("SELECT SUM(n) AS s FROM t", tables={"t": [{"n": 1}, {"n": 2}]}).r
 # [(3,)]
 ```
 
+## Command line
+
+```sh
+ferrosql format models/*.sql                  # in place; --check writes nothing
+ferrosql format - < query.sql                 # stdin to stdout, for editors
+ferrosql check models/ --dialect databricks   # file:line:col: message, exit code 1
+ferrosql check models/ --names                # unknown tables and columns too
+```
+
+`check` reports what it cannot read. With `--names` it also reports unknown tables and columns, against
+what a folder's own SQL defines and reads ([details](https://bmsuisse.github.io/ferrosql/check.html));
+that may be wrong about rare statements, so it is not for a blocking hook. Both are
+[pre-commit hooks](https://bmsuisse.github.io/ferrosql/format.html#pre-commit).
+
 ## Performance
 
 How many times faster ferrosql 0.6.2 is than sqlglot 30.41.0, on one core with nothing cached.
@@ -173,6 +187,12 @@ and expose `is_empty` / `isEmpty()` / `IsEmpty`.
 Python 3.14+:
 
 ```python
+import ferrosql
+
+name: str | None = "alice"
+min_age: int | None = None
+role = "admin"
+
 w = ferrosql.where_all([
     ferrosql.opt(name, lambda n: t"name = {n}"),
     ferrosql.opt(min_age, lambda a: t"age >= {a}"),
@@ -185,17 +205,27 @@ sql, params = ferrosql.bind(t"SELECT id, name FROM users {w} {o}", dialect="post
 Rust:
 
 ```rust
-let w = where_all([
-    opt(name, |n| fragment!("name = {n}")),
-    opt(min_age, |a| fragment!("age >= {a}")),
-    Ok(Some(or_all([
-        fragment!("role = {role}"),
-        fragment!("staff = {flag}", flag = true),
-    ])?)),
-])?;
-let cols = comma_all([fragment!("id")?, fragment!("name")?])?;
-let o = order_by([asc("name"), desc("id")])?;
-let bound = bind!("postgres", "SELECT {cols} FROM users {w} {o}")?;
+use ferrosql::template::{TemplateError, asc, comma_all, desc, opt, or_all, order_by, where_all};
+use ferrosql::{bind, fragment};
+
+fn main() -> Result<(), TemplateError> {
+    let name: Option<&str> = Some("alice");
+    let min_age: Option<i64> = None;
+    let role = "admin";
+
+    let w = where_all([
+        opt(name, |n| fragment!("name = {n}")),
+        opt(min_age, |a| fragment!("age >= {a}")),
+        Ok(Some(or_all([
+            fragment!("role = {role}"),
+            fragment!("staff = {flag}", flag = true),
+        ])?)),
+    ])?;
+    let cols = comma_all([fragment!("id")?, fragment!("name")?])?;
+    let o = order_by([asc("name"), desc("id")])?;
+    let bound = bind!("postgres", "SELECT {cols} FROM users {w} {o}")?;
+    Ok(())
+}
 ```
 
 TypeScript:

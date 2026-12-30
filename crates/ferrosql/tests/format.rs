@@ -194,6 +194,8 @@ fn what_is_not_safe_stays() {
     );
     assert_eq!(found.sql, "select 1;\nselect  (;\nselect 2");
     assert_eq!((found.statements, found.unchanged[0].line), (3, 2));
+    let error = found.unchanged[0].error.as_deref().unwrap_or_default();
+    assert!(error.starts_with("col 9: "), "{error}");
 }
 
 #[test]

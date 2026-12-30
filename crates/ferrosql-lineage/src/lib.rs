@@ -1,9 +1,11 @@
 pub mod analyze;
 mod api;
+pub mod check;
 pub mod index;
 pub mod mcp;
 pub mod meta;
 pub mod meta_sync;
+mod shapes;
 mod terminal;
 pub mod trace;
 pub mod usage;

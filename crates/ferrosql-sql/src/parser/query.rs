@@ -3,7 +3,7 @@
 use super::statement::SelectArgs;
 use super::{Parser, ParserOptions, Res, create_compact, upper_is, upper_text, with_upper};
 use crate::ast::nodes;
-use crate::ast::{Ast, Kind, NodeId, ORDINALITY, Value};
+use crate::ast::{Ast, Kind, NodeId, ORDINALITY, UNREACHED_TABLE, Value};
 use crate::dialects::{Dialect, Entry, ParserClass, TokenSet};
 use crate::errors::{ParseError, SqlglotError};
 use crate::expressions::{JoinOptions, Name, PyScalar};
@@ -14,6 +14,7 @@ use crate::optimizer::normalize_identifiers::normalize_identifiers;
 use crate::optimizer::py_values::Number;
 use crate::parsers::{Key, Table, listed, ported};
 use crate::tokens::TokenType;
+use crate::trie::{FastMap, FastSet};
 
 hooks! { query;
     parse_hint_function_call => parse_hint_function_call_base() -> Res;
@@ -67,6 +68,23 @@ pub(super) struct JoinAhead {
 }
 
 const JOIN_QUALIFIERS: [&str; 6] = ["on", "using", "side", "kind", "method", "nearest"];
+
+/// What makes other rows or values when it is moved past a sort or a `LIMIT`.
+const PER_ROWS: &[Kind] = &[Kind::Window, Kind::AggFunc, Kind::Explode, Kind::Unnest];
+
+/// What the CTEs of a pipe have read so far, by name in lower case.
+#[derive(Clone, Default)]
+struct PipeSources {
+    /// The first source of each CTE of the chain.
+    first: FastSet<String>,
+    joined: FastSet<String>,
+    /// A `RIGHT` or `FULL JOIN .. USING` made a key of both sides.
+    coalesced: bool,
+    /// Names given to columns: `t.x` may be a field of a column `t`.
+    columns: FastSet<String>,
+    /// `t.a` which the last CTE lists, so it is that CTE's column `a`.
+    listed: FastSet<(String, String)>,
+}
 
 impl Parser {
     // py: parser.py::Parser._parse_query_modifiers
@@ -1297,7 +1315,11 @@ impl Parser {
             return self.parse_schema(Some(this));
         }
 
-        if self.dialect.alias_post_version {
+        if let Some(version) = self.parse_at_version()? {
+            self.ast.set(this, "version", version);
+        }
+
+        if self.dialect.alias_post_version && !self.ast.get(this, "version").truthy() {
             let version = self.parse_version()?;
             self.ast.set(this, "version", version);
         }
@@ -1357,7 +1379,7 @@ impl Parser {
             self.ast.set(this, "sample", sample);
         }
 
-        if !self.dialect.alias_post_version {
+        if !self.dialect.alias_post_version && !self.ast.get(this, "version").truthy() {
             let version = self.parse_version()?;
             self.ast.set(this, "version", version);
         }
@@ -1584,6 +1606,40 @@ impl Parser {
         };
 
         node!(self, Kind::Version, this = this, expression, kind).map(Some)
+    }
+
+    /// Databricks `t@v1` and `t@yyyyMMddHHmmssSSS`, which sqlglot reads as an alias `${v1}`.
+    fn parse_at_version(&mut self) -> Res {
+        if self.dialect.data.name != "databricks"
+            || self.curr_type() != TokenType::PARAMETER
+            || !self.is_connected()
+            || self.next_token().start != self.curr().end + 1
+        {
+            return Ok(None);
+        }
+        let text = self.next_token().text.clone();
+        let digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+        let (this, expression) = match text.strip_prefix(['v', 'V']) {
+            Some(number) if digits(number) => ("VERSION", self.ast.number(number)),
+            None if text.len() == 17 && digits(&text) => {
+                let part = |range| &text[range];
+                let stamp = format!(
+                    "{}-{}-{} {}:{}:{}.{}",
+                    part(0..4),
+                    part(4..6),
+                    part(6..8),
+                    part(8..10),
+                    part(10..12),
+                    part(12..14),
+                    part(14..17),
+                );
+                ("TIMESTAMP", self.ast.string(&stamp))
+            }
+            _ => return Ok(None),
+        };
+        self.advance();
+        self.advance();
+        node!(self, Kind::Version, this, expression, kind = "AS OF").map(Some)
     }
 
     // py: parser.py::Parser._parse_unnest
@@ -2118,7 +2174,10 @@ impl Parser {
 
         let mut parse_elements = true;
         loop {
-            if self.flags.query_modifier_tokens.contains(self.curr_type()) {
+            // `window(ts, '1 hour')` and `window` are Spark's; the clause is `WINDOW name AS ..`
+            let window = self.curr_type() == TokenType::WINDOW
+                && self.token(self.index + 2).token_type != TokenType::ALIAS;
+            if !window && self.flags.query_modifier_tokens.contains(self.curr_type()) {
                 break;
             }
             if parse_elements {
@@ -2689,6 +2748,7 @@ impl Parser {
             .child(query, "from_")
             .filter(|_| !self.ast.get(query, "joins").truthy())
             .and_then(|from| self.ast.child(from, "this"))
+            .filter(|&source| !self.ast.get(source, "joins").truthy())
             .map(|source| self.ast.alias_or_name(source).to_owned())
             .filter(|name| !name.is_empty() && !name.starts_with("__tmp"));
         let cut = self.pipe_cte_of_all(query)?;
@@ -2703,6 +2763,194 @@ impl Parser {
         Ok(cut)
     }
 
+    /// Every operator reads the result of the one before it, but a clause added to a SELECT runs
+    /// at its place in SQL's order. This moves `query` into a CTE first where that would show:
+    /// it holds one of `clauses`, or it computes its projections (`columns`: more than picks
+    /// columns, else more than `*`). sqlglot merges the clauses all the same.
+    fn pipe_cut(&mut self, query: NodeId, clauses: &[&str], columns: bool) -> Res<NodeId> {
+        let held = clauses.iter().any(|key| self.ast.get(query, key).truthy());
+        match held || !self.passes_through(query, columns) {
+            true => self.pipe_cte_keeping_name(query),
+            false => Ok(query),
+        }
+    }
+
+    fn limited(&self, query: NodeId) -> bool {
+        ["limit", "offset"]
+            .iter()
+            .any(|key| self.ast.child(query, key).is_some())
+    }
+
+    fn passes_through(&self, query: NodeId, columns: bool) -> bool {
+        self.projections(query)
+            .into_iter()
+            .all(|id| self.ast.is(id, Kind::Star) || columns && self.ast.is(id, Kind::Column))
+    }
+
+    /// A join does not keep the order and `DISTINCT` loses it, so a sort without a `LIMIT` is
+    /// dropped before them, which keeps table names in reach of what follows.
+    fn drop_unlimited_order(&mut self, query: NodeId) {
+        if !self.limited(query)
+            && let Some(order) = self.ast.child(query, "order")
+        {
+            self.ast.pop(order);
+        }
+    }
+
+    /// Spark still reads `t.a` after operators which move `t` into a CTE. The CTE's name stands
+    /// for it where the column keeps its name there, which only the first source's columns are
+    /// sure to do: DuckDB renames a later column of the same name.
+    fn requalify_pipe_columns(&mut self, query: NodeId) {
+        // checked on Spark; sqlglot's tests keep the name as written for the other dialects
+        if !matches!(self.dialect.data.name, "databricks" | "spark") {
+            return;
+        }
+        let Some(with) = self.ast.child(query, "with_") else {
+            return;
+        };
+        let mut seen: FastMap<String, PipeSources> = FastMap::default();
+        for part in self.projections(with).into_iter().chain([query]) {
+            let (name, select) = match self.ast.child(part, "this") {
+                Some(select) if self.ast.is(part, Kind::CTE) => {
+                    (self.ast.alias_or_name(part).to_ascii_lowercase(), select)
+                }
+                _ => (String::new(), part),
+            };
+            let Some(source) = (self.ast.child(select, "from_"))
+                .and_then(|from| self.ast.child(from, "this"))
+                .filter(|_| self.ast.is(select, Kind::Select))
+            else {
+                continue;
+            };
+            let table = self.ast.name(source).to_ascii_lowercase();
+            // taken, not copied: the chain of a pipe reads each CTE once
+            let before = seen.remove(&table).unwrap_or_default();
+            let first = self.ast.alias_or_name(source).to_owned();
+            // read before this CTE's own names are rewritten
+            let projections = self.projections(select);
+            let (names, listed) = self.pipe_columns(&projections);
+            if table.starts_with("__tmp") {
+                self.requalify(select, &first, &before);
+            }
+            let mut after = before;
+            after.first.insert(first.to_ascii_lowercase());
+            let mut joins = nodes(&self.ast, source, "joins");
+            joins.extend(nodes(&self.ast, select, "joins"));
+            // a bare `*` of one input passes its columns on
+            let passed = joins.is_empty()
+                && matches!(projections[..], [star] if self.ast.is(star, Kind::Star)
+                    && self.ast.iter_expressions(star).next().is_none());
+            if !passed {
+                after.listed = listed;
+            }
+            after.columns.extend(names);
+            for join in joins {
+                let side = self.ast.text(join, "side");
+                after.coalesced |= self.ast.get(join, "using").truthy()
+                    && (side.eq_ignore_ascii_case("RIGHT") || side.eq_ignore_ascii_case("FULL"));
+                if let Some(joined) = self.ast.child(join, "this") {
+                    let joined = self.ast.alias_or_name(joined).to_ascii_lowercase();
+                    after.joined.insert(joined);
+                }
+            }
+            seen.insert(name, after);
+        }
+    }
+
+    /// The names `projections` give, and the `t.a` among them which no other one shares its
+    /// name with. A star may add any name, so then none is certain.
+    fn pipe_columns(&self, projections: &[NodeId]) -> (Vec<String>, FastSet<(String, String)>) {
+        let names: Vec<String> = (projections.iter())
+            .map(|&id| self.ast.alias_or_name(id).to_ascii_lowercase())
+            .collect();
+        let mut listed = FastSet::default();
+        if names.iter().all(|name| name != "*") {
+            let mut once = FastSet::default();
+            let twice: FastSet<&String> = names.iter().filter(|name| !once.insert(*name)).collect();
+            for (&id, name) in projections.iter().zip(&names) {
+                if self.ast.is(id, Kind::Column)
+                    && !twice.contains(name)
+                    && let Some(table) = self.ast.child(id, "table")
+                {
+                    listed.insert((self.ast.name(table).to_ascii_lowercase(), name.clone()));
+                }
+            }
+        }
+        (names, listed)
+    }
+
+    fn requalify(&mut self, select: NodeId, source: &str, before: &PipeSources) {
+        let mut local = vec![source.to_ascii_lowercase()];
+        let mut columns = Vec::new();
+        // the CTEs of the last SELECT are looked at one by one
+        let with = self.ast.child(select, "with_");
+        let mut stack: Vec<NodeId> = (self.ast.iter_expressions(select))
+            .filter(|&child| Some(child) != with)
+            .collect();
+        while let Some(node) = stack.pop() {
+            match self.ast[node].kind {
+                Kind::Table | Kind::Subquery | Kind::Unnest => {
+                    local.push(self.ast.alias_or_name(node).to_ascii_lowercase());
+                }
+                Kind::Column if self.ast.child(node, "db").is_none() => columns.push(node),
+                _ => {}
+            }
+            stack.extend(self.ast.iter_expressions(node));
+        }
+        for column in columns {
+            let Some(table) = self.ast.child(column, "table") else {
+                continue;
+            };
+            let table = self.ast.name(table).to_ascii_lowercase();
+            // a column named like the table wins, as it was written
+            if local.contains(&table) || before.columns.contains(&table) {
+                continue;
+            }
+            let star =
+                (self.ast.child(column, "this")).is_some_and(|this| self.ast.is(this, Kind::Star));
+            let first = before.first.contains(&table);
+            let kept = first && !before.coalesced && !(star && !before.joined.is_empty());
+            let name = self.ast.name(column).to_ascii_lowercase();
+            if kept || before.listed.contains(&(table.clone(), name)) {
+                let name = self.ast.identifier(source, None);
+                self.ast.set(column, "table", name);
+            } else if first || before.joined.contains(&table) {
+                self.ast[column].meta.insert(UNREACHED_TABLE.into(), true);
+            }
+        }
+    }
+
+    /// Whether the new projections would read other rows, or sort by other values, if they
+    /// joined the LIMIT or ORDER BY of `query`.
+    fn disturbs_order(&self, query: NodeId, projections: &[NodeId]) -> bool {
+        if self.limited(query)
+            && (projections.iter()).any(|&id| self.ast.find(id, PER_ROWS, true).is_some())
+        {
+            return true;
+        }
+        let Some(order) = self.ast.child(query, "order") else {
+            return false;
+        };
+        // A position or `ALL` sorts by whatever the projections are
+        let positional = self.projections(order).iter().any(|&key| {
+            self.ast.child(key, "this").is_some_and(|this| {
+                self.ast.is(this, Kind::Literal) || self.ast.name(this).eq_ignore_ascii_case("ALL")
+            })
+        });
+        if positional {
+            return true;
+        }
+        let sorted: Vec<&str> = (self.ast.find_all(order, &[Kind::Column], true))
+            .map(|id| self.ast.name(id))
+            .collect();
+        projections.iter().any(|&id| {
+            self.ast.is(id, Kind::Alias)
+                && sorted
+                    .iter()
+                    .any(|name| name.eq_ignore_ascii_case(self.ast.alias_or_name(id)))
+        })
+    }
+
     // py: parser.py::Parser._parse_pipe_syntax_select
     fn parse_pipe_syntax_select(&mut self, query: NodeId) -> Res<NodeId> {
         let select = self.parse_select(SelectArgs {
@@ -2712,19 +2960,38 @@ impl Parser {
         let Some(select) = select else {
             return Ok(query);
         };
-        let projections = self.projections(select);
-        let distinct = self.ast.get(select, "distinct").clone();
-        // DISTINCT reads the rows LIMIT left, so these go into a CTE first
-        let limited = ["limit", "offset"]
+        // sqlglot drops these without a word
+        let misplaced = ["from_", "joins", "where", "order", "limit", "offset"];
+        if misplaced
             .iter()
-            .any(|key| self.ast.child(query, key).is_some());
-        let query = match distinct.truthy() && limited {
+            .any(|key| self.ast.get(select, key).truthy())
+        {
+            self.raise_error("Unsupported clause in a pipe syntax SELECT.")?;
+        }
+        let projections = self.projections(select);
+        let distinct = self.ast.get(select, "distinct").truthy();
+        if distinct && (projections.iter()).all(|&id| self.ast.find(id, PER_ROWS, true).is_none()) {
+            self.drop_unlimited_order(query);
+        }
+        let mut held = vec!["group", "having", "qualify", "distinct"];
+        // DISTINCT reads the rows LIMIT left, and a GROUP BY or DISTINCT loses the order
+        if distinct || self.ast.get(select, "group").truthy() {
+            held.extend(["limit", "offset", "order"]);
+        }
+        let stars = projections.iter().any(|&id| self.ast.is(id, Kind::Star));
+        let query = match self.disturbs_order(query, &projections) {
             true => self.pipe_cte_keeping_name(query)?,
-            false => query,
+            // Plain columns may be replaced by a list which names what it wants
+            false => self.pipe_cut(query, &held, !stars || self.passes_through(query, false))?,
         };
         let query = self.ast.query_select(query, &projections, false, true)?;
-        if distinct.truthy() && self.ast.is(query, Kind::Select) {
-            self.ast.set(query, "distinct", distinct);
+        if self.ast.is(query, Kind::Select) {
+            for key in ["distinct", "group", "having", "qualify", "windows"] {
+                let clause = self.ast.get(select, key).clone();
+                if clause.truthy() {
+                    self.ast.set(query, key, clause);
+                }
+            }
         }
         self.pipe_cte_of_all(query)
     }
@@ -2761,6 +3028,21 @@ impl Parser {
     fn parse_pipe_syntax_limit(&mut self, query: NodeId) -> Res<NodeId> {
         let limit = self.parse_limit(None, false, false)?;
         let offset = self.parse_offset(None)?;
+        let skipped = match offset {
+            Some(offset) => self.count_of(offset)?,
+            None => "0".to_owned(),
+        };
+        // The new OFFSET takes rows off an earlier LIMIT, which sqlglot keeps whole
+        if !at_least("0", &skipped)?
+            && let Some(current) = self.ast.child(query, "limit")
+            && self.ast.is(current, Kind::Limit)
+            && !self.ast.is_limit_all(current)
+        {
+            let left = count_sum(&self.count_of(current)?, &skipped, true)?;
+            let left = if at_least("0", &left)? { "0" } else { &left };
+            let left = self.ast.number(left);
+            self.ast.set(current, "expression", left);
+        }
         if let Some(limit) = limit
             && self.ast.is(limit, Kind::Limit)
         {
@@ -2775,12 +3057,12 @@ impl Parser {
                 self.ast.limit(query, limit, false);
             }
         }
-        if let Some(offset) = offset {
+        if offset.is_some() {
             let current = match self.ast.child(query, "offset") {
                 Some(current) => self.count_of(current)?,
                 None => "0".to_owned(),
             };
-            let total = count_sum(&current, &self.count_of(offset)?, false)?;
+            let total = count_sum(&current, &skipped, false)?;
             let total = self.ast.number(&total);
             self.ast.offset(query, total, false);
         }
@@ -2788,16 +3070,38 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_pipe_syntax_aggregate_fields
-    fn parse_pipe_syntax_aggregate_fields(&mut self) -> Res {
+    fn parse_pipe_syntax_aggregate_fields(&mut self, ordered: bool) -> Res {
         let this = self.parse_disjunction()?;
         if self.peek_text_seq(&["GROUP", "AND"]) {
             return Ok(this);
         }
         let this = self.parse_alias(this, false)?;
-        if matches!(self.curr_type(), TokenType::ASC | TokenType::DESC) {
+        // GROUP AND ORDER BY sorts by every key, with or without ASC
+        if ordered || matches!(self.curr_type(), TokenType::ASC | TokenType::DESC) {
             return self.parse_ordered_with(this);
         }
         Ok(this)
+    }
+
+    /// An ordinal as a key of a pipe `AGGREGATE` counts the input's columns, not the SELECT list
+    /// which is built from the keys. `key` may carry an alias and a direction.
+    fn input_position(&mut self, key: NodeId) -> NodeId {
+        if self.ast.is(key, Kind::Ordered) || self.ast.is(key, Kind::Alias) {
+            if let Some(this) = self.ast.child(key, "this") {
+                let position = self.input_position(this);
+                if position != this {
+                    self.ast.set(key, "this", position);
+                }
+            }
+            return key;
+        }
+        let ordinal = self.ast.is(key, Kind::Literal)
+            && !self.ast.is_string(key)
+            && self.ast.name(key).bytes().all(|b| b.is_ascii_digit());
+        match ordinal {
+            true => make!(self.ast, Kind::PositionalColumn, this = key),
+            false => key,
+        }
     }
 
     // py: parser.py::Parser._parse_pipe_syntax_aggregate_group_order_by
@@ -2805,8 +3109,15 @@ impl Parser {
         &mut self,
         query: NodeId,
         group_by_exists: bool,
+        ordered: bool,
     ) -> Res<NodeId> {
-        let elements = self.parse_csv(Self::parse_pipe_syntax_aggregate_fields)?;
+        let mut elements =
+            self.parse_csv(|parser| parser.parse_pipe_syntax_aggregate_fields(ordered))?;
+        if group_by_exists {
+            for element in &mut elements {
+                *element = self.input_position(*element);
+            }
+        }
         let (mut fields, mut orders) = (Vec::new(), Vec::new());
         for element in elements {
             let mut this = element;
@@ -2836,17 +3147,36 @@ impl Parser {
         if orders.is_empty() {
             return Ok(query);
         }
+        // The keys sort before the aggregates, which sqlglot forgets here
+        if let Some(order) = self.ast.child(query, "order") {
+            orders.extend(self.projections(order));
+        }
         Ok(self.ast.order_by(query, &orders, false, false)?)
     }
 
     // py: parser.py::Parser._parse_pipe_syntax_aggregate
     fn parse_pipe_syntax_aggregate(&mut self, query: NodeId) -> Res<NodeId> {
         self.match_text_seq(&["AGGREGATE"]);
-        let mut query = self.parse_pipe_syntax_group_order_by(query, false)?;
-        if self.match_(TokenType::GROUP_BY)
-            || (self.match_text_seq(&["GROUP", "AND"]) && self.match_(TokenType::ORDER_BY))
-        {
-            query = self.parse_pipe_syntax_group_order_by(query, true)?;
+        let held = [
+            "group", "having", "qualify", "distinct", "order", "limit", "offset",
+        ];
+        let query = self.pipe_cut(query, &held, true)?;
+        let mut query = self.parse_pipe_syntax_group_order_by(query, false, false)?;
+        if self.match_(TokenType::GROUP_BY) {
+            if self.curr_type() == TokenType::ALL
+                && matches!(
+                    self.next_type,
+                    TokenType::SENTINEL | TokenType::PIPE_GT | TokenType::R_PAREN
+                )
+            {
+                self.advance();
+                let all = make!(self.ast, Kind::Group, all = true);
+                self.ast.set(query, "group", all);
+            } else {
+                query = self.parse_pipe_syntax_group_order_by(query, true, false)?;
+            }
+        } else if self.match_text_seq(&["GROUP", "AND"]) && self.match_(TokenType::ORDER_BY) {
+            query = self.parse_pipe_syntax_group_order_by(query, true, true)?;
         }
         self.pipe_cte_of_all(query)
     }
@@ -2910,8 +3240,23 @@ impl Parser {
 
     fn unwrapped_subquery(&mut self, node: Option<NodeId>) -> Res<NodeId> {
         let node = node.ok_or_else(|| SqlglotError::Value("missing query".to_owned()))?;
+        let has_clause = |ast: &Ast, query| {
+            ["order", "limit", "offset"]
+                .iter()
+                .any(|key| ast.child(query, key).is_some())
+        };
+        // `UNION ALL TABLE u`, or a query without parentheses
+        if !self.ast.is(node, Kind::Subquery)
+            && self.ast.is(node, Kind::Query)
+            && !has_clause(&self.ast, node)
+        {
+            return Ok(node);
+        }
         let subquery = self.ast.assert_is(node, Kind::Subquery)?;
-        Ok(self.ast.unnest(subquery))
+        let inner = self.ast.unnest(subquery);
+        // Without parentheses these would bind to the whole set operation
+        let bound = has_clause(&self.ast, inner) || self.ast.is(inner, Kind::SetOperation);
+        Ok(if bound { subquery } else { inner })
     }
 
     // py: parser.py::Parser._parse_pipe_syntax_join
@@ -2920,6 +3265,22 @@ impl Parser {
             return Ok(None);
         };
         if self.ast.is(query, Kind::Select) {
+            // a `WHERE` left beside the join could name a column of both sides
+            let bare = self.ast.child(query, "where").is_some_and(|condition| {
+                (self.ast.find_all(condition, &[Kind::Column], true))
+                    .any(|column| self.ast.child(column, "table").is_none())
+            });
+            if !bare {
+                self.drop_unlimited_order(query);
+            }
+            let mut held = vec![
+                "group", "having", "qualify", "distinct", "order", "limit", "offset", "sample",
+            ];
+            let side = self.ast.text(join, "side");
+            if side.eq_ignore_ascii_case("RIGHT") || side.eq_ignore_ascii_case("FULL") {
+                held.push("where");
+            }
+            let query = self.pipe_cut(query, &held, false)?;
             let options = JoinOptions::default();
             return Ok(Some(self.ast.join(query, join, options, true, false)?));
         }
@@ -2931,12 +3292,37 @@ impl Parser {
         let Some(pivots) = self.parse_pivots()? else {
             return Ok(query);
         };
-        if let Some(from) = self.ast.child(query, "from_")
-            && let Some(table) = self.ast.child(from, "this")
-        {
+        // The pivot belongs to the table, so it would run before these. sqlglot pivots the first
+        // table of a join.
+        let held = [
+            "joins", "laterals", "where", "group", "having", "qualify", "distinct", "order",
+            "limit", "offset", "sample",
+        ];
+        let mut query = self.pipe_cut(query, &held, false)?;
+        // A leading `FROM a JOIN b` keeps the join on the table
+        if self.source_table(query).is_some_and(|table| {
+            (["pivots", "joins", "laterals"].iter()).any(|key| self.ast.get(table, key).truthy())
+        }) {
+            query = self.pipe_cte_keeping_name(query)?;
+        }
+        if let Some(table) = self.source_table(query) {
             self.ast.set(table, "pivots", pivots);
         }
         self.pipe_cte_of_all(query)
+    }
+
+    /// What `query` reads from, to put a pivot or a match on. After `|> AS z` that is the
+    /// `TableAlias` itself, which takes neither.
+    fn source_table(&mut self, query: NodeId) -> Option<NodeId> {
+        let from = self.ast.child(query, "from_")?;
+        let source = self.ast.child(from, "this")?;
+        if !self.ast.is(source, Kind::TableAlias) {
+            return Some(source);
+        }
+        let name = self.ast.child(source, "this")?;
+        let table = make!(self.ast, Kind::Table, this = name);
+        self.ast.set(from, "this", table);
+        Some(table)
     }
 
     // py: parser.py::Parser._parse_pipe_syntax_extend
@@ -2944,6 +3330,11 @@ impl Parser {
         self.match_text_seq(&["EXTEND"]);
         let mut projections = vec![make!(self.ast, Kind::Star)];
         projections.extend(self.parse_expressions()?);
+        let held = ["group", "having", "qualify", "distinct"];
+        let query = match self.disturbs_order(query, &projections) {
+            true => self.pipe_cte_keeping_name(query)?,
+            false => self.pipe_cut(query, &held, false)?,
+        };
         self.ast.query_select(query, &projections, false, false)?;
         self.pipe_cte_of_all(query)
     }
@@ -2951,15 +3342,178 @@ impl Parser {
     // py: parser.py::Parser._parse_pipe_syntax_tablesample
     fn parse_pipe_syntax_tablesample(&mut self, query: NodeId) -> Res<NodeId> {
         let sample = self.parse_table_sample(false)?;
-        let last_cte = self
-            .ast
-            .child(query, "with_")
-            .and_then(|with| self.ast.expressions(with).last().and_then(Value::as_node));
-        match last_cte.and_then(|cte| self.ast.child(cte, "this")) {
-            Some(this) => self.ast.set(this, "sample", sample),
-            None => self.ast.set(query, "sample", sample),
-        }
+        let query = match self.limited(query) {
+            true => self.pipe_cte_keeping_name(query)?,
+            false => query,
+        };
+        // Into the last CTE only where `query` just reads it, and it keeps the rows of its input
+        let inner = self.last_cte_read(query).filter(|&this| {
+            let reshaped = ["group", "distinct", "limit", "offset", "joins"];
+            !reshaped.iter().any(|key| self.ast.get(this, key).truthy())
+                && !(self.projections(this).iter())
+                    .any(|&id| self.ast.find(id, &[Kind::AggFunc], true).is_some())
+        });
+        self.ast.set(inner.unwrap_or(query), "sample", sample);
         Ok(query)
+    }
+
+    /// The query of the last CTE, when `query` is `SELECT * FROM` it and nothing more.
+    fn last_cte_read(&self, query: NodeId) -> Option<NodeId> {
+        let with = self.ast.child(query, "with_")?;
+        let cte = self.ast.expressions(with).last()?.as_node()?;
+        let source = self.ast.child(self.ast.child(query, "from_")?, "this")?;
+        let clauses = ["where", "joins", "order", "group", "distinct"];
+        let reads = self.ast.name(source) == self.ast.alias_or_name(cte)
+            && self.passes_through(query, false)
+            && !clauses.iter().any(|key| self.ast.get(query, key).truthy());
+        self.ast.child(cte, "this").filter(|_| reads)
+    }
+
+    /// `SELECT * <op>` over `query`: `items` under `key` of a `*` which has nothing else.
+    fn pipe_star(&mut self, query: NodeId, key: &'static str, items: Vec<NodeId>) -> Res<NodeId> {
+        let bare = matches!(self.projections(query)[..], [star]
+            if self.ast.is(star, Kind::Star) && self.ast[star].args.iter().next().is_none());
+        let computed = ["group", "having", "qualify", "distinct"];
+        let cut = !bare
+            || computed.iter().any(|key| self.ast.get(query, key).truthy())
+            || self.disturbs_order(query, &items);
+        let query = match cut {
+            true => self.pipe_cte_keeping_name(query)?,
+            false => query,
+        };
+        if let Some(star) = self.projections(query).first().copied() {
+            self.ast.set(star, key, items);
+        }
+        self.pipe_cte_of_all(query)
+    }
+
+    /// The column an operator changes, then whatever follows it.
+    fn parse_pipe_column(&mut self) -> Res<NodeId> {
+        match self.parse_column()? {
+            Some(column) if self.ast.is(column, Kind::Column) => Ok(column),
+            _ => {
+                self.raise_error("Expected a column")?;
+                Ok(self.ast.var(Name::Str(""))?)
+            }
+        }
+    }
+
+    fn pipe_alias(&mut self, this: NodeId, alias: Option<NodeId>) -> Res<NodeId> {
+        if alias.is_none() {
+            self.raise_error("Expected a new name or value")?;
+        }
+        node!(self, Kind::Alias, this, alias)
+    }
+
+    /// The operators of BigQuery and Databricks which sqlglot does not have; `None` for others.
+    fn parse_pipe_syntax_more(&mut self, query: NodeId) -> Res {
+        Ok(Some(match self.curr_type() {
+            // Only a plain count: the sum of `-1` and `1` would hide what the engine rejects
+            TokenType::OFFSET if self.next_token().text.bytes().all(|b| b.is_ascii_digit()) => {
+                self.parse_pipe_syntax_limit(query)?
+            }
+            TokenType::SET => {
+                self.advance();
+                let replaced = self.parse_csv(|p| {
+                    let column = p.parse_pipe_column()?;
+                    // a field of a struct would be read as the column of that name
+                    if p.ast.child(column, "table").is_some() {
+                        p.raise_error("Expected a column without a qualifier")?;
+                    }
+                    if !p.match_(TokenType::EQ) {
+                        p.raise_error("Expected =")?;
+                    }
+                    let value = match p.parse_disjunction()? {
+                        Some(value) => value,
+                        None => p.ast.var(Name::Str(""))?,
+                    };
+                    let name = p.ast.child(column, "this");
+                    p.pipe_alias(value, name).map(Some)
+                })?;
+                // Spark and Databricks assign one after the other, so a later value reads the
+                // earlier ones; BigQuery computes them all from the input
+                if matches!(self.dialect.data.name, "spark" | "databricks") {
+                    let mut query = query;
+                    for alias in replaced {
+                        query = self.pipe_star(query, "replace", vec![alias])?;
+                    }
+                    query
+                } else {
+                    self.pipe_star(query, "replace", replaced)?
+                }
+            }
+            TokenType::DROP => {
+                self.advance();
+                let columns = self.parse_csv(|p| p.parse_pipe_column().map(Some))?;
+                self.pipe_star(query, "except_", columns)?
+            }
+            TokenType::WINDOW => {
+                self.advance();
+                self.parse_pipe_syntax_extend(query)?
+            }
+            TokenType::WITH => {
+                let Some(with) = self.parse_with(false)? else {
+                    return Ok(None);
+                };
+                // After a cut, so that a new name cannot capture what was read before
+                let query = self.pipe_cte_keeping_name(query)?;
+                if let Some(held) = self.ast.child(query, "with_") {
+                    let mut ctes = self.projections(held);
+                    ctes.extend(self.projections(with));
+                    self.ast.set(held, "expressions", ctes);
+                    if self.ast.get(with, "recursive").truthy() {
+                        self.ast.set(held, "recursive", true);
+                    }
+                }
+                query
+            }
+            TokenType::MATCH_RECOGNIZE => {
+                let query = self.pipe_cte_keeping_name(query)?;
+                if let Some(table) = self.source_table(query)
+                    && let Some(from) = self.ast.child(query, "from_")
+                {
+                    let matched = self.parse_match_recognize(table)?;
+                    self.ast.set(from, "this", matched);
+                }
+                self.pipe_cte_of_all(query)?
+            }
+            // The input is the first argument of the table function
+            _ if self.match_text_seq(&["CALL"]) => {
+                let table = self.parse_table_parts_default()?;
+                let call = table.and_then(|table| self.ast.child(table, "this"));
+                let (Some(table), Some(call)) = (table, call) else {
+                    self.raise_error("Expected a table function")?;
+                    return Ok(None);
+                };
+                if !self.ast.is(call, Kind::Anonymous) {
+                    self.raise_error("Unsupported function in a pipe syntax CALL")?;
+                }
+                if let Some(alias) = self.parse_table_alias(None)? {
+                    self.ast.set(table, "alias", alias);
+                }
+                let query = self.pipe_cte_of_all(query)?;
+                if let Some(from) = self.ast.child(query, "from_")
+                    && let Some(source) = self.ast.child(from, "this")
+                {
+                    let argument = node!(self, Kind::TableArgument, this = source)?;
+                    let mut arguments = vec![argument];
+                    arguments.extend(self.projections(call));
+                    self.ast.set(call, "expressions", arguments);
+                    self.ast.set(from, "this", table);
+                }
+                self.pipe_cte_of_all(query)?
+            }
+            _ if self.match_text_seq(&["RENAME"]) => {
+                let renamed = self.parse_csv(|p| {
+                    let column = p.parse_pipe_column()?;
+                    p.match_(TokenType::ALIAS);
+                    let name = p.parse_id_var_default()?;
+                    p.pipe_alias(column, name).map(Some)
+                })?;
+                self.pipe_star(query, "rename", renamed)?
+            }
+            _ => return Ok(None),
+        }))
     }
 
     // py: parser.py::Parser.PIPE_SYNTAX_TRANSFORM_PARSERS
@@ -2985,12 +3539,30 @@ impl Parser {
             }
             "DISTINCT" => {
                 self.advance();
+                // DISTINCT reads the projections, however they are computed
+                let query = match self.limited(query) {
+                    true => self.pipe_cte_keeping_name(query)?,
+                    false => query,
+                };
                 self.ast.distinct(query, &[], true, false)
             }
             "EXTEND" => self.parse_pipe_syntax_extend(query)?,
             "LIMIT" => self.parse_pipe_syntax_limit(query)?,
             "ORDER BY" => {
                 let order: Vec<NodeId> = self.parse_order(None, false, true)?.into_iter().collect();
+                // An expression over a computed projection would read the input's column
+                let named = order.iter().all(|&order| {
+                    self.projections(order).iter().all(|&key| {
+                        self.ast
+                            .child(key, "this")
+                            .is_some_and(|this| self.ast.is(this, Kind::Column))
+                    })
+                });
+                let query = match self.limited(query) || !named && !self.passes_through(query, true)
+                {
+                    true => self.pipe_cte_keeping_name(query)?,
+                    false => query,
+                };
                 self.ast.order_by(query, &order, false, false)?
             }
             "PIVOT" | "UNPIVOT" => self.parse_pipe_syntax_pivot(query)?,
@@ -3001,6 +3573,8 @@ impl Parser {
                 // py: `Query.where` unwraps the `Where` and drops one that has no condition
                 let condition = condition.filter(|id| self.ast.child(*id, "this").is_some());
                 let condition: Vec<NodeId> = condition.into_iter().collect();
+                let held = ["group", "having", "qualify", "limit", "offset"];
+                let query = self.pipe_cut(query, &held, true)?;
                 self.ast.where_(query, &condition, true, false)?
             }
             _ => return Ok(None),
@@ -3014,6 +3588,10 @@ impl Parser {
         if self.ast.is(query, Kind::Subquery) {
             query = self.select_star_from(query);
         }
+        if self.ast.is(query, Kind::Values) {
+            // In parentheses of its own an alias would end up inside them
+            query = self.select_star_from(query);
+        }
         if !self.ast.get(query, "from_").truthy() {
             let subquery = self.ast.subquery(query, None, false)?;
             query = self.select_star_from(subquery);
@@ -3021,7 +3599,10 @@ impl Parser {
         while self.match_(TokenType::PIPE_GT) {
             let start = self.index;
             let text = self.curr().text.clone();
-            let handled = with_upper(&text, |name| self.parse_pipe_syntax_transform(name, query))?;
+            let handled = match self.parse_pipe_syntax_more(query)? {
+                Some(next) => Some(next),
+                None => with_upper(&text, |name| self.parse_pipe_syntax_transform(name, query))?,
+            };
             if let Some(next) = handled {
                 query = next;
                 continue;
@@ -3040,6 +3621,7 @@ impl Parser {
             };
             query = next;
         }
+        self.requalify_pipe_columns(query);
         Ok(query)
     }
 

@@ -814,7 +814,10 @@ fn alterset_sql(g: &mut Generator, id: NodeId) -> Sql {
         ..Expressions::flat("tag")
     };
     let tags = prefixed(" TAGS ", g.expressions(id, tags)?);
-    Ok(format!("SET{serde}{exprs}{location}{file_format}{tags}"))
+    let option = prefixed(" ", g.sql_key(id, "option")?);
+    Ok(format!(
+        "SET{serde}{exprs}{location}{file_format}{tags}{option}"
+    ))
 }
 
 // py: generators/hive.py::HiveGenerator.serdeproperties_sql

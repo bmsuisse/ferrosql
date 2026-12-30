@@ -476,6 +476,11 @@ pub(crate) fn inner_query(
     statement: NodeId,
     dialect: &Dialect,
 ) -> Result<(NodeId, Vec<String>), SqlglotError> {
+    // `CREATE FLOW f AS INSERT INTO t query`
+    let statement = ast
+        .child(statement, "expression")
+        .filter(|&body| ast.is(statement, Kind::Create) && ast.is(body, Kind::Insert))
+        .unwrap_or(statement);
     let mut query = statement;
     let mut names = Vec::new();
     if ast.is_any(statement, &[Kind::Create, Kind::Insert]) {
@@ -493,8 +498,10 @@ pub(crate) fn inner_query(
             query = body;
         }
     }
+    // The alias of `REPLACE ON cond (query) AS s` only names the query in the condition
+    let replacing = ast.child(statement, "replace_on").is_some();
     while ast.is(query, Kind::Subquery)
-        && ast.alias(query).is_empty()
+        && (replacing || ast.alias(query).is_empty())
         && let Some(inner) = ast.child(query, "this")
     {
         query = inner;

@@ -84,11 +84,62 @@ impl fmt::Display for Reason {
 }
 
 /// A statement that was not formatted.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Unchanged {
-    /// Its first line in the source, counted from 1.
+    /// The line to look at, counted from 1: that of the error if it does not parse, else its first.
     pub line: usize,
     pub reason: Reason,
+    /// The column and message of the tokenizer or parser, such as `col 15: Invalid expression`.
+    pub error: Option<String>,
+}
+
+impl Unchanged {
+    fn new(line: usize, reason: Reason) -> Self {
+        Self {
+            line,
+            reason,
+            error: None,
+        }
+    }
+
+    /// Moved to where `error` is in `source`, if it says.
+    fn at(mut self, source: &str, error: &SqlglotError) -> Self {
+        let (at, message) = match error {
+            SqlglotError::Parse(found) => match found.errors.first() {
+                Some(detail) => (
+                    detail.line.zip(detail.col),
+                    detail.description.as_deref().unwrap_or(&found.message),
+                ),
+                None => (None, found.message.as_str()),
+            },
+            SqlglotError::Token(found) => {
+                let end = found.end.and_then(|end| usize::try_from(end).ok());
+                (end.map(|end| position(source, end)), found.message.as_str())
+            }
+            _ => return self,
+        };
+        // one line per statement, also where the message quotes the SQL
+        let message = message.replace(['\r', '\n'], " ");
+        self.error = Some(match at {
+            Some((line, col)) => {
+                self.line = usize::try_from(line).unwrap_or(self.line);
+                format!("col {col}: {message}")
+            }
+            None => message,
+        });
+        self
+    }
+}
+
+/// Line and column, from 1, of the character at `offset`.
+fn position(source: &str, offset: usize) -> (i64, i64) {
+    source
+        .chars()
+        .take(offset)
+        .fold((1, 1), |(line, col), c| match c {
+            '\n' => (line + 1, 1),
+            _ => (line, col + 1),
+        })
 }
 
 /// What [`format_sql`] gives.
@@ -125,18 +176,20 @@ pub fn format_sql(
             Some(body) => ("\u{feff}", body),
             None => ("", sql),
         };
-        let unchanged = |reason| vec![Unchanged { line: 1, reason }];
-        let Ok(tokens) = dialect.tokenize(body) else {
-            return Ok(Formatted {
-                sql: sql.to_owned(),
-                statements: 1,
-                unchanged: unchanged(Reason::Parse),
-            });
+        let tokens = match dialect.tokenize(body) {
+            Ok(tokens) => tokens,
+            Err(error) => {
+                return Ok(Formatted {
+                    sql: sql.to_owned(),
+                    statements: 1,
+                    unchanged: vec![Unchanged::new(1, Reason::Parse).at(body, &error)],
+                });
+            }
         };
         let mut found = format_script(body, dialect, config, options)?;
         if found.sql != body && !same_tokens(&tokens, &found.sql, dialect, options) {
             found.sql = body.to_owned();
-            found.unchanged = unchanged(Reason::Changed);
+            found.unchanged = vec![Unchanged::new(1, Reason::Changed)];
         }
         found.sql.insert_str(0, mark);
         Ok(found)
@@ -169,18 +222,26 @@ fn format_script(
         let gap = &sql[end..statement.span.start];
         end = statement.span.end;
         found.statements += 1;
+        let mut failed = None;
         let written = formatter.statement(
             &statement.sql,
             gap.chars().count(),
-            statement.trees.map_err(|_| Reason::Parse),
+            statement.trees.map_err(|error| {
+                failed = Some(error);
+                Reason::Parse
+            }),
         );
         formatter.between(gap, &mut found.sql, true);
         match written {
             Ok(written) => found.sql.push_str(&written),
             Err(reason) => {
                 found.sql.push_str(&statement.sql);
-                let line = statement.line;
-                found.unchanged.push(Unchanged { line, reason });
+                let unchanged = Unchanged::new(statement.line, reason);
+                // lines of the errors of `statements` are the script's
+                found.unchanged.push(match &failed {
+                    Some(error) => unchanged.at(sql, error),
+                    None => unchanged,
+                });
             }
         }
     }

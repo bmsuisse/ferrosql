@@ -1,0 +1,86 @@
+CREATE TABLE t (id INT IDENTITY(1,1), a INT, rv ROWVERSION);
+SELECT $IDENTITY, $ROWGUID, id FROM t;
+-- ###
+CREATE TABLE t (id INT, a INT);
+GO
+SELECT id FROM t
+GO
+CREATE VIEW v AS SELECT id FROM t
+GO
+SELECT zzz FROM v
+-- ###
+DECLARE @n INT = 1;
+CREATE TABLE t (id INT, a INT);
+SELECT TOP (@n) id FROM t WITH (NOLOCK) ORDER BY a;
+-- ###
+CREATE TABLE t (id INT, a INT);
+SELECT id INTO #tmp FROM t;
+SELECT id FROM #tmp;
+DROP TABLE #tmp;
+-- ###
+DECLARE @tv TABLE (k INT);
+INSERT INTO @tv VALUES (1);
+SELECT k FROM @tv;
+-- ###
+CREATE TABLE t (id INT, a INT);
+INSERT INTO t (a) OUTPUT inserted.id, inserted.a VALUES (1);
+DELETE FROM t OUTPUT deleted.id WHERE a = 1;
+-- ###
+CREATE TABLE t (id INT, a INT);
+CREATE TABLE s (id INT, a INT);
+MERGE t AS tgt USING s AS src ON tgt.id = src.id WHEN MATCHED THEN UPDATE SET a = src.a OUTPUT $action, inserted.id;
+-- ###
+CREATE TABLE t (id INT, a INT, d DATETIME2);
+SELECT DATEADD(day, 1, d), DATEDIFF(week, d, GETDATE()), DATEPART(quarter, d), DATENAME(dw, d) FROM t;
+-- ###
+CREATE TABLE t (id INT, a NVARCHAR(100));
+SELECT id, x.value FROM t CROSS APPLY STRING_SPLIT(t.a, ',') AS x;
+-- ###
+CREATE TABLE t (id INT, j NVARCHAR(MAX));
+SELECT id, o.name, o.qty FROM t CROSS APPLY OPENJSON(t.j) WITH (name NVARCHAR(10) '$.name', qty INT) AS o;
+-- ###
+CREATE TABLE t (id INT, a INT);
+SELECT t.id, u.total FROM t OUTER APPLY (SELECT SUM(a) AS total FROM t AS x WHERE x.id < t.id) AS u;
+-- ###
+CREATE TABLE t (id INT, a INT);
+SELECT id, a FROM t FOR JSON PATH;
+SELECT id FROM t ORDER BY id OFFSET 5 ROWS FETCH NEXT 5 ROWS ONLY OPTION (MAXDOP 1);
+-- ###
+CREATE TABLE t (id INT, a INT);
+SELECT total = a + 1, [new id] = id FROM t;
+-- ###
+CREATE SEQUENCE dbo.seq;
+CREATE TABLE t (id INT, a INT);
+SELECT NEXT VALUE FOR dbo.seq, a FROM t;
+-- ###
+CREATE TABLE t (id INT, a INT);
+SELECT name, object_id FROM sys.objects;
+SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES;
+SELECT name FROM sysobjects;
+-- ###
+CREATE TABLE t (id INT, a INT);
+SELECT @@ROWCOUNT, SCOPE_IDENTITY(), CURRENT_TIMESTAMP, SYSTEM_USER FROM t;
+-- ###
+CREATE TABLE t (id INT, a INT);
+WITH c AS (SELECT id, a FROM t) UPDATE c SET a = 1;
+-- ###
+CREATE TABLE t (id INT, y INT, v INT);
+SELECT id, [2023], [2024] FROM (SELECT id, y, v FROM t) AS src PIVOT (SUM(v) FOR y IN ([2023], [2024])) AS p;
+-- ###
+CREATE TABLE t (id INT, a INT);
+EXEC sp_rename 't.a', 'b', 'COLUMN';
+SELECT b FROM t;
+-- ###
+USE other_db;
+CREATE TABLE t (id INT);
+SELECT anything FROM t2;
+-- ###
+CREATE TABLE t (id INT, a INT);
+IF OBJECT_ID('u') IS NULL CREATE TABLE u (b INT);
+SELECT b FROM u;
+-- ###
+CREATE TABLE t (id INT, a INT, ValidFrom DATETIME2 GENERATED ALWAYS AS ROW START, ValidTo DATETIME2 GENERATED ALWAYS AS ROW END, PERIOD FOR SYSTEM_TIME (ValidFrom, ValidTo));
+SELECT id FROM t FOR SYSTEM_TIME AS OF '2024-01-01';
+-- ###
+CREATE TABLE t (id INT, a INT);
+SELECT id, IIF(a > 0, 'y', 'n'), TRY_CONVERT(INT, a), CONVERT(VARCHAR(10), id, 120) FROM t;

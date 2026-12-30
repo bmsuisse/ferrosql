@@ -1376,7 +1376,7 @@ pub(crate) fn check_diagnostics(
     read: &str,
 ) -> Result<Vec<CheckDiagnostic>, String> {
     let dialect = Dialect::get_or_raise(read).map_err(|e| e.to_string())?;
-    let found = catch_unwind(AssertUnwindSafe(|| graph.check_sql(sql, &dialect, read)))
+    let found = catch_unwind(AssertUnwindSafe(|| graph.check_sql(sql, &dialect)))
         .map_err(|_| "internal error while checking SQL".to_owned())?;
     Ok(found
         .into_iter()

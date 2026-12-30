@@ -82,6 +82,14 @@ pub const FROM_DUCKDB: &str = "from_duckdb";
 pub const FROM_SPARK: &str = "from_spark";
 /// On an `Unnest` written `WITH ORDINALITY`, which counts from 1.
 pub const ORDINALITY: &str = "ordinality";
+/// Whether T-SQL may write a value as a `date`: not Oracle's `CURRENT_DATE`, which has a time.
+pub const IS_DATE: &str = "is_tsql_date";
+/// A `TABLESAMPLE SYSTEM` which Databricks read, where it means blocks and not rows.
+pub const BLOCK_SAMPLE: &str = "block_sample";
+/// The `MASK f` of a column, which hides what it holds.
+pub const MASK_CLAUSE: &str = "mask_clause";
+/// A column of a pipe whose table name does not reach past a CTE.
+pub const UNREACHED_TABLE: &str = "unreached_table";
 
 /// The meta key of an unquoted name which PostgreSQL reads as a value: `true` where the source
 /// reads a name, `false` where that is not known (docs/fixes.md).

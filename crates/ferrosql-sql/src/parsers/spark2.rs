@@ -358,7 +358,7 @@ fn parse_unary_plus(p: &mut Parser) -> Res {
 }
 
 // py: parsers/spark2.py::Spark2Parser._parse_property
-fn parse_property(p: &mut Parser) -> Res<Vec<NodeId>> {
+pub(super) fn parse_property(p: &mut Parser) -> Res<Vec<NodeId>> {
     if p.peek_text_seq(&["OPTIONS", "("]) {
         p.advance();
         let expressions = p.parse_wrapped_csv(false, parse_optional_key_value)?;
