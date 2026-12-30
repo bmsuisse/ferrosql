@@ -95,6 +95,11 @@ Newer Databricks and DuckDB syntax (`tests/hardening/test_hardening_syntax.py`).
 - A DuckDB `MAP {k: v}` is `MAP(k, v)` for Spark and Databricks. sqlglot writes `MAP STRUCT(..)`, or raises `ValueError` for a key that is not a name.
 - Databricks and Spark `UPDATE` and `MERGE` towards DuckDB drop the target table in front of `SET` and insert columns, which DuckDB rejects.
 - Databricks `v:a::STRING` is `v ->> '$.a'` in DuckDB: `->` keeps the JSON quotes.
+- A cast of `v:a` to `BOOLEAN` is `v ->> '$.a'` too where `v` is certainly a string, a literal or a value of a string
+  type: `:` on a string gives a string, so the number `123` is no `BOOLEAN`
+  (<https://docs.databricks.com/aws/en/sql/language-manual/functions/try_variant_get>). Any other `v` may be a
+  `VARIANT`, whose number is one, so it keeps `->`, as in sqlglot.
+- `window` and `session_window` of Spark and Databricks are reported as unsupported elsewhere.
 - Spark and Databricks read `TABLE t`, alone, as a set-operation operand, or in parentheses, as a query. sqlglot reads a column `TABLE` with the alias `t`.
 - `IDENTIFIER(..)` names a table in DDL. sqlglot drops the argument of `DROP TABLE IDENTIFIER(:t)`.
 - A raw string is one more adjacent string literal: `'a' r'b'`.
@@ -179,6 +184,8 @@ them unless said otherwise. No `FIXES` entry:
   `DISTINCT` is reported. A name is an output's if both are quoted alike, or the quoted one is in lower case:
   `"K"` is not `k`.
   Where alias column names move into a query (SQLite), a sort or `DISTINCT ON` key naming an old column follows.
+  A window cannot hold another, so where a `DISTINCT ON` or sort key is or names one, a query below computes it
+  first. Under `SELECT *` it cannot, which is reported as unsupported.
 - [#9605](https://github.com/tobymao/sqlglot/issues/9605): `lineage` follows a column of `UNION BY NAME` by its
   name, and knows the columns only the right operand has, also below other set operations. It still raises, as
   sqlglot's tests pin, where the query asked about has a narrower right operand which lacks a column of the left one.
@@ -397,24 +404,28 @@ Statements which sqlglot changes without a word, kept by ferrosql:
   compound statement), `t@v1` and `t@<timestamp>` as `VERSION` / `TIMESTAMP AS OF`, a quoted argument name
   such as `` `databricks.connection` ``.
 - DuckDB `COPY .. (ORDER_BY (a DESC))` keeps the direction.
-- PostgreSQL 19 keeps `LAG` / `LEAD .. IGNORE NULLS OVER`.
+- `postgres, version=19` keeps `LAG` / `LEAD .. IGNORE NULLS OVER`
+  (<https://www.postgresql.org/docs/19/functions-window.html>). Without a version it is left out and reported, as
+  earlier versions reject it.
 - T-SQL `CURRENT_DATE` is `CAST(GETDATE() AS DATE)` where a `date` is certainly accepted: a column of the result,
   a comparison, a cast to text, `DATEADD` / `DATETRUNC` of days or more. There, days added to it or to a
   cast to `DATE` are `DATEADD`, also inside a difference, as a `date` has no `+` / `-`, and a difference of two such dates is `DATEDIFF`
   anywhere. Elsewhere it stays `GETDATE()`, a `datetime`, also where a query groups by it, after `DISTINCT`, and
   from Oracle, whose `CURRENT_DATE` has a time.
 - Fabric `CLUSTER BY` of a table stays inside `WITH (..)`.
-- Databricks keeps `CREATE TEMPORARY TABLE`, also `AS SELECT`, and adds no `USING`, which it rejects there
-  (<https://docs.databricks.com/aws/en/tables/temporary-tables>). `ON COMMIT PRESERVE ROWS` is what it does anyway and
-  is left out; `IF NOT EXISTS` is left out and `ON COMMIT DELETE ROWS` kept, both reported as unsupported. Spark gets
-  a temporary view as before.
+- Databricks adds no `USING` to a temporary table, which it rejects there. Temporary tables need Databricks Runtime
+  18.1 or Databricks SQL, and dedicated clusters have none
+  (<https://docs.databricks.com/aws/en/tables/temporary-tables>). So `CREATE TEMPORARY TABLE .. AS` stays a table where
+  `databricks, version=18.1` or later is asked for, or no version and it is Databricks SQL, and is a temporary view
+  otherwise, as in sqlglot. `ON COMMIT PRESERVE ROWS` is what either does anyway and is left out of a table;
+  `IF NOT EXISTS` and `ON COMMIT DELETE ROWS` are reported as unsupported. Spark gets a temporary view as before.
 - Databricks `INSERT .. REPLACE ON <condition>` (also `(query) [AS] alias`) and `INSERT WITH SCHEMA EVOLUTION`
   (<https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-syntax-dml-insert-into>). To DuckDB and
   PostgreSQL, `REPLACE ON | USING | WHERE` and `INSERT OVERWRITE` are reported as unsupported.
 - Databricks materialized views, streaming tables and tables with `SCHEDULE`, `TRIGGER ON UPDATE`,
   `REFRESH POLICY`, `DEFAULT COLLATION`, `WITH ROW FILTER` or `EXPECT .. ON VIOLATION`, and
   `CREATE FLOW .. AS INSERT INTO`, parse, so their tables are seen; these clauses are kept as their text and are
-  reported as unsupported elsewhere. `FLOW INSERT BY NAME query` is written as `AS query`, which it equals.
+  reported as unsupported elsewhere. So is `FLOW INSERT BY NAME query`, which is kept as written.
   `REFRESH .. FULL | SYNC | ASYNC` keeps the word. Other flows (`AUTO CDC`, `ONCE`) stay a `Command`
   (<https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-syntax-ddl-create-materialized-view>).
 - Databricks column `MASK f [USING COLUMNS (..)]`, view `COPY *` / `NOCOPY *`, `UNSET TAG` and `DESCRIBE FLOW`

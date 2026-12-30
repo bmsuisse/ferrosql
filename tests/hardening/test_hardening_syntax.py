@@ -147,7 +147,7 @@ def test_transform_column_named_table(dialect):
         ("duckdb", "CHECKPOINT lake"),
         ("duckdb", "UPDATE EXTENSIONS (httpfs)"),
         ("duckdb", "EXPORT DATABASE 'dir'"),
-        ("postgres", "SELECT LAG(a) IGNORE NULLS OVER (ORDER BY b) FROM t"),
+        ("postgres, version=19", "SELECT LAG(a) IGNORE NULLS OVER (ORDER BY b) FROM t"),
         ("postgres", "REPACK t"),
         ("fabric", "CREATE TABLE dbo.t (a INT) WITH (CLUSTER BY (a))"),
     ],
@@ -276,9 +276,20 @@ def test_expectations() -> None:
         ferrosql.transpile(sql, read="databricks", write="duckdb", unsupported_level=ErrorLevel.RAISE)
 
 
-def test_flow_insert_is_the_query_of_the_table() -> None:
-    sql = "CREATE STREAMING TABLE st FLOW INSERT BY NAME SELECT a FROM STREAM src"
-    assert one(sql, "databricks", "databricks") == "CREATE STREAMING TABLE st AS SELECT a FROM STREAM src"
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "CREATE TABLE st FLOW INSERT BY NAME SELECT a FROM src",
+        "CREATE OR REFRESH STREAMING TABLE st COMMENT 'c' FLOW INSERT BY NAME SELECT a FROM STREAM src",
+    ],
+)
+def test_flow_insert_by_name_stays_as_written(sql: str) -> None:
+    assert one(sql, "databricks", "databricks") == sql
+    assert [table.name for table in ferrosql.parse_one(sql, "databricks").find_all(exp.Table)] == ["st", "src"]
+    for write in ("duckdb", "spark", "postgres"):
+        assert "FLOW INSERT BY NAME" in one(sql, "databricks", write)
+        with pytest.raises(SqlglotError):
+            ferrosql.transpile(sql, read="databricks", write=write, unsupported_level=ErrorLevel.RAISE)
 
 
 @pytest.mark.parametrize(
@@ -331,6 +342,52 @@ def test_databricks_try_cast_after_a_json_path() -> None:
     assert one(sql, "databricks", "databricks") == "SELECT TRY_CAST(v:a.b AS INT), TRY_CAST(x AS INT) FROM t"
     out = one(sql, "databricks", "duckdb")
     assert duckdb.sql(f"""WITH t AS (SELECT '{{"a":{{"b":"x"}}}}'::JSON AS v, '1' AS x) {out}""").fetchall() == [(None, 1)]
+
+
+@pytest.mark.parametrize(
+    ("value", "flag"),
+    [("123", None), ("1.5", None), ("1", True), ("0", False), ('"true"', True), ("false", False), ("null", None)],
+)
+def test_databricks_boolean_from_a_json_string(value: str, flag: bool | None) -> None:
+    # `:` on a string gives a string, and that is cast: the examples of try_variant_get
+    sql = f"""SELECT '{{"key": {value}}}':key ?::BOOLEAN"""
+    assert duckdb.sql(one(sql, "databricks", "duckdb")).fetchall() == [(flag,)]
+
+
+def test_databricks_boolean_from_a_json_number() -> None:
+    number = """'{"key": 123}'"""
+    # only what is certainly a string is read as text
+    for string in (number, f"({number})", f"CAST({number} AS STRING)"):
+        out = one(f"SELECT {string}:key::BOOLEAN", "databricks", "duckdb")
+        with pytest.raises(duckdb.ConversionException):
+            duckdb.sql(out).fetchall()
+    nested = """'{"a": {"b": 123}}'"""
+    assert duckdb.sql(one(f"SELECT {nested}:a:b?::BOOLEAN", "databricks", "duckdb")).fetchall() == [(None,)]
+    # a number of a VARIANT is a boolean
+    for variant in (f"PARSE_JSON({number})", f"(PARSE_JSON({number}))", f"CAST({number} AS VARIANT)"):
+        for cast in ("::BOOLEAN", "?::BOOLEAN"):
+            assert duckdb.sql(one(f"SELECT {variant}:key{cast}", "databricks", "duckdb")).fetchall() == [(True,)]
+
+
+@pytest.mark.parametrize("sql", ["v:a::BOOLEAN", "v:a?::BOOLEAN", "v:a:b::BOOLEAN"])
+def test_databricks_boolean_from_a_column_which_may_be_a_variant(sql: str) -> None:
+    assert "->>" not in one(f"SELECT {sql} FROM t", "databricks", "duckdb")
+
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT window, MIN(val) FROM t GROUP BY window(stamp, INTERVAL 30 SECONDS)",
+        "SELECT session_window(stamp, '5 minutes'), COUNT(*) FROM t GROUP BY 1",
+    ],
+)
+def test_spark_time_windows_are_reported(sql: str) -> None:
+    for write in ("databricks", "spark", "spark2"):
+        ferrosql.transpile(sql, read="databricks", write=write, unsupported_level=ErrorLevel.RAISE)
+    for write in ("duckdb", "postgres", "tsql", "snowflake", "bigquery", "hive", "presto"):
+        with pytest.raises(SqlglotError):
+            ferrosql.transpile(sql, read="databricks", write=write, unsupported_level=ErrorLevel.RAISE)
 
 
 @pytest.mark.parametrize(
@@ -533,7 +590,7 @@ def test_system_sampling_of_a_databricks_pipe() -> None:
     ],
 )
 def test_databricks_keeps_temporary_rows_without_being_told(sql: str, out: str) -> None:
-    assert ferrosql.transpile(sql, read="postgres", write="databricks", unsupported_level=ErrorLevel.RAISE) == [out]
+    assert ferrosql.transpile(sql, read="postgres", write="databricks, version=18.1", unsupported_level=ErrorLevel.RAISE) == [out]
 
 
 @pytest.mark.parametrize(
@@ -545,9 +602,19 @@ def test_databricks_keeps_temporary_rows_without_being_told(sql: str, out: str) 
     ],
 )
 def test_what_databricks_temporary_tables_lack_is_reported(sql: str, out: str) -> None:
-    assert one(sql, "postgres", "databricks") == out
+    assert one(sql, "postgres", "databricks, version=18.1") == out
     with pytest.raises(SqlglotError):
-        ferrosql.transpile(sql, read="postgres", write="databricks", unsupported_level=ErrorLevel.RAISE)
+        ferrosql.transpile(sql, read="postgres", write="databricks, version=18.1", unsupported_level=ErrorLevel.RAISE)
+
+
+@pytest.mark.parametrize("read", ["duckdb", "postgres", "snowflake"])
+def test_a_temporary_ctas_is_a_view_below_the_version_which_has_the_table(read: str) -> None:
+    # temporary tables need Databricks Runtime 18.1, and dedicated clusters have none
+    for write in ("databricks", "databricks, version=17.3"):
+        for head in ("TEMP TABLE", "OR REPLACE TEMP TABLE"):
+            out = ferrosql.transpile(f"CREATE {head} x AS SELECT 1 AS a", read=read, write=write, unsupported_level=ErrorLevel.RAISE)
+            assert out == [f"CREATE {head.replace('TEMP TABLE', 'TEMPORARY VIEW')} x AS SELECT 1 AS a"]
+    assert one("CREATE TEMP TABLE x AS SELECT 1 AS a", read, "databricks, version=18.1") == "CREATE TEMPORARY TABLE x AS SELECT 1 AS a"
 
 
 def test_a_flow_without_a_name_stays_a_command() -> None:
@@ -597,3 +664,104 @@ def test_analysis_sees_the_query_of_a_replace_and_a_flow(sql: str) -> None:
 )
 def test_tsql_keeps_getdate_where_a_date_would_differ(read: str, sql: str, out: str) -> None:
     assert ferrosql.transpile(sql, read=read, write="tsql")[0] == out
+
+
+@pytest.mark.parametrize("cluster", ["CLUSTER BY NONE", "CLUSTER BY AUTO"])
+def test_a_clustering_without_columns_leaves_no_comma(cluster: str) -> None:
+    for write in ("tsql", "fabric"):
+        out = one(f"CREATE TABLE t (a STRING) USING DELTA {cluster}", "databricks", write)
+        assert out.endswith("WITH (FORMAT=DELTA)"), out
+
+
+@pytest.mark.parametrize("read", ["databricks", "postgres"])
+def test_postgres_ignores_nulls_from_version_19(read: str) -> None:
+    sql = "SELECT LEAD(a) IGNORE NULLS OVER (ORDER BY b) FROM t"
+    for write in ("postgres", "postgres, version=16"):
+        assert "IGNORE" not in one(sql, read, write)
+        with pytest.raises(SqlglotError):
+            ferrosql.transpile(sql, read=read, write=write, unsupported_level=ErrorLevel.RAISE)
+    assert "IGNORE NULLS OVER" in ferrosql.transpile(sql, read=read, write="postgres, version=19", unsupported_level=ErrorLevel.RAISE)[0]
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT DISTINCT ON (1) ROW_NUMBER() OVER (ORDER BY a) AS r, b FROM t ORDER BY 1",
+        "SELECT DISTINCT ON (r) NTILE(2) OVER (ORDER BY a) AS r, b FROM t ORDER BY r, b DESC",
+        "SELECT DISTINCT ON (1) COUNT(*) OVER (PARTITION BY a) + 1 AS n, b FROM t ORDER BY 1, b LIMIT 1",
+    ],
+)
+def test_distinct_on_a_window_computes_it_first(sql: str) -> None:
+    db = duckdb.connect()
+    db.execute("CREATE TABLE t AS SELECT * FROM (VALUES (1, 'x'), (1, 'y'), (2, 'z'), (3, 'w')) AS v(a, b)")
+    out = one(sql, "postgres", "databricks")
+    assert db.execute(out).fetchall() == db.execute(sql).fetchall()
+
+
+@pytest.mark.parametrize("dialect", ["duckdb", "postgres", "snowflake"])
+def test_a_function_of_the_name_of_a_time_window_is_left_alone(dialect: str) -> None:
+    for name in ("window", "session_window"):
+        sql = f"SELECT {name}(1)"
+        out = ferrosql.transpile(sql, read=dialect, write=dialect, unsupported_level=ErrorLevel.RAISE)
+        assert out == [sql.replace(name, name.upper())]
+
+
+@pytest.mark.parametrize("read", ["databricks", "spark"])
+def test_a_time_window_is_printed_without_a_target_dialect(read: str) -> None:
+    expression = ferrosql.parse_one("SELECT session_window(a, '1 minute') FROM t", read)
+    assert "SESSION_WINDOW" in expression.sql(unsupported_level=ErrorLevel.RAISE)
+
+
+@pytest.mark.parametrize(
+    "head", ["CREATE TEMP TABLE IF NOT EXISTS t AS", "CREATE TEMP TABLE t ON COMMIT DELETE ROWS AS"]
+)
+def test_the_view_for_a_temporary_ctas_reports_what_it_lacks(head: str) -> None:
+    sql = f"{head} SELECT 1 AS a"
+    assert one(sql, "postgres", "databricks") == "CREATE TEMPORARY VIEW t AS SELECT 1 AS a"
+    with pytest.raises(SqlglotError):
+        ferrosql.transpile(sql, read="postgres", write="databricks", unsupported_level=ErrorLevel.RAISE)
+
+
+def test_the_target_version_decides_over_databricks_input() -> None:
+    sql = "CREATE TEMPORARY TABLE t AS SELECT 1 AS a"
+    view = "CREATE TEMPORARY VIEW t AS SELECT 1 AS a"
+    assert one(sql, "databricks", "databricks, version=17.3") == view
+    for write in ("databricks", "databricks, version=18.1"):
+        assert one(sql, "databricks", write) == sql
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT DISTINCT ON (a) a, ROW_NUMBER() OVER (PARTITION BY a ORDER BY b DESC) AS rn, b FROM t ORDER BY a, rn",
+        "SELECT DISTINCT ON (a) a, b FROM t ORDER BY a, ROW_NUMBER() OVER (PARTITION BY a ORDER BY b DESC)",
+        "SELECT DISTINCT ON (ROW_NUMBER() OVER (PARTITION BY a ORDER BY b)) a, b FROM t "
+        "ORDER BY ROW_NUMBER() OVER (PARTITION BY a ORDER BY b), b",
+        "SELECT DISTINCT ON (COUNT(*) OVER (PARTITION BY a)) a, b FROM t ORDER BY COUNT(*) OVER (PARTITION BY a), b",
+    ],
+)
+def test_distinct_on_holds_no_window_in_a_window(sql: str) -> None:
+    db = duckdb.connect()
+    db.execute("CREATE TABLE t AS SELECT * FROM (VALUES (1, 10), (1, 20), (2, 5)) AS v(a, b)")
+    out = one(sql, "postgres", "databricks")
+    assert db.execute(out).fetchall() == db.execute(sql).fetchall()
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT DISTINCT ON (r) *, RANK() OVER (ORDER BY a) AS r FROM t ORDER BY r, b",
+        "SELECT DISTINCT ON (a) * FROM t ORDER BY a, ROW_NUMBER() OVER (ORDER BY b)",
+    ],
+)
+def test_a_window_in_a_window_under_a_star_is_reported(sql: str) -> None:
+    with pytest.raises(SqlglotError):
+        ferrosql.transpile(sql, read="postgres", write="databricks", unsupported_level=ErrorLevel.RAISE)
+
+
+@pytest.mark.xfail(reason="`output_named` reads a quoted name in any case; corrected on fix/review-15", strict=True)
+def test_distinct_on_a_column_beside_a_quoted_alias() -> None:
+    db = duckdb.connect()
+    db.execute("CREATE TABLE t AS SELECT * FROM (VALUES (1), (2)) AS v(r)")
+    out = one('SELECT DISTINCT ON (r) COUNT(*) OVER () AS "R" FROM t', "postgres", "databricks")
+    assert db.execute(out).fetchall() == [(2,), (2,)]

@@ -133,6 +133,23 @@ impl Generator {
             return Some(self.zero_based_position_sql(id));
         }
         match (self.dialect.data.name, self.ast[id].kind) {
+            // a time window of Spark's, which buckets rows: the parser marks those calls
+            (name, Kind::Anonymous)
+                if !name.is_empty()
+                    && !self.class.lineage().contains(&GeneratorClass::Spark2)
+                    && self.marked(id, FROM_SPARK) =>
+            {
+                if let Err(error) = self.unsupported("Spark's time windows are not supported") {
+                    return Some(Err(error));
+                }
+            }
+            // no engine takes one, which an emulated `DISTINCT ON` can ask for under `*`
+            (_, Kind::Window) if self.window_over_window(id) => {
+                let message = "A window function in a window definition is not supported";
+                if let Err(error) = self.unsupported(message) {
+                    return Some(Err(error));
+                }
+            }
             // `CURRENT_DATE` needs SQL Server 2025, and `GETDATE()` is a datetime
             ("tsql" | "fabric", Kind::CurrentDate) if self.is_date(id) && self.takes_a_date(id) => {
                 return Some(Ok("CAST(GETDATE() AS DATE)".to_owned()));
@@ -164,8 +181,10 @@ impl Generator {
                     return Some(Err(error));
                 }
             }
-            // PostgreSQL 19 has it for window functions
-            ("postgres", Kind::IgnoreNulls) if self.skips_nulls_in_window(id) => {
+            // PostgreSQL 19 has it for window functions, where that version is asked for
+            ("postgres", Kind::IgnoreNulls)
+                if self.given_version_from((19, 0, 0)) && self.skips_nulls_in_window(id) =>
+            {
                 return Some(
                     self.sql_key(id, "this")
                         .map(|this| format!("{this} IGNORE NULLS")),
@@ -279,7 +298,35 @@ impl Generator {
         }
     }
 
+    fn given_version_from(&self, min: (i64, i64, i64)) -> bool {
+        // without one the version is the highest there is
+        self.dialect.version.0 != i64::MAX && self.dialect.version >= min
+    }
+
+    /// Databricks has temporary tables from 18.1 on, and not on dedicated clusters. So a `CTAS`
+    /// is one as the version asked for says, or without one where it was written for Databricks,
+    /// and a view, which runs everywhere, otherwise.
+    pub(crate) fn keeps_temporary_table(&self, id: NodeId) -> bool {
+        self.ast.child(id, "expression").is_none()
+            || match self.dialect.version.0 {
+                i64::MAX => self.marked(id, FROM_SPARK),
+                _ => self.given_version_from((18, 1, 0)),
+            }
+    }
+
+    fn window_over_window(&self, id: NodeId) -> bool {
+        let partitions = self.ast.get(id, "partition_by").items().iter();
+        partitions
+            .filter_map(Value::as_node)
+            .chain(self.ast.child(id, "order"))
+            .any(|key| {
+                let inner = self.ast.find(key, &[Kind::Window, Kind::Query], true);
+                inner.is_some_and(|inner| self.ast.is(inner, Kind::Window))
+            })
+    }
+
     /// Databricks has no `IF NOT EXISTS` or `ON COMMIT` on a temporary table, which keeps its rows.
+    /// The view written instead of one has neither.
     fn fit_temporary_table(&mut self, id: NodeId) -> Result<(), SqlglotError> {
         if !self.ast.text(id, "kind").eq_ignore_ascii_case("TABLE") {
             return Ok(());
@@ -1235,7 +1282,10 @@ impl Generator {
             return Some(PropertiesLocation::PostSchema);
         }
         // Fabric Warehouse clusters inside `WITH (..)`
-        if matches!(self.dialect.data.name, "tsql" | "fabric") && node.kind == Kind::ClusterProperty
+        if matches!(self.dialect.data.name, "tsql" | "fabric")
+            && node.kind == Kind::ClusterProperty
+            // `AUTO` and `NONE` write nothing there, which would leave a comma
+            && !self.ast.expressions(id).is_empty()
         {
             return Some(PropertiesLocation::PostWith);
         }
@@ -1578,7 +1628,9 @@ impl Generator {
         }
     }
 
-    /// Spark's `v:a::STRING` is the string itself, while DuckDB's `->` keeps the JSON quotes.
+    /// Spark's `v:a::STRING` is the string itself, while DuckDB's `->` keeps the JSON quotes. And
+    /// `:` on a string gives a string, so `123` is no BOOLEAN there, as the number of a VARIANT is.
+    /// A column may be either, so that one stays `->`.
     fn unquote_variant_string(&mut self, id: NodeId) {
         let text = [DType::TEXT, DType::VARCHAR, DType::CHAR];
         let Some(to) = self.ast.child(id, "to") else {
@@ -1591,8 +1643,18 @@ impl Generator {
         }) else {
             return;
         };
+        // the operand of `:a:b` is that of `:a`
+        let mut source = self.ast.child(extract, "this");
+        while let Some(inner) = source.filter(|&inner| {
+            self.ast.is(inner, Kind::Paren)
+                || self.ast.is(inner, Kind::JSONExtract) && self.flag(inner, "variant_extract")
+        }) {
+            source = self.ast.child(inner, "this");
+        }
+        let string = source
+            .is_some_and(|source| self.ast.is_string(source) || self.ast.is_type(source, &text));
         // `[*]` gives a list, which `->>` would not write as JSON.
-        if !self.ast.is_type(to, &text)
+        if !(self.ast.is_type(to, &text) || string && self.ast.is_type(to, &[DType::BOOLEAN]))
             || self
                 .ast
                 .find(extract, &[Kind::JSONPathWildcard], true)
