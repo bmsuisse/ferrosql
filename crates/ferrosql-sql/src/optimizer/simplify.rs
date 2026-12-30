@@ -363,9 +363,7 @@ fn positional(number: &str) -> Option<String> {
 /// `a * (b * c)` is not `a * b * c` where floats round by grouping, or where `a * b` has a narrower
 /// type than `c` and may overflow. Unknown types regroup as in sqlglot.
 fn regroups_inexactly(ast: &Ast, parent: NodeId, this: NodeId) -> bool {
-    let operands = [(parent, "this"), (this, "this"), (this, "expression")];
-    let [a, b, c] = operands.map(|(node, key)| {
-        let child = ast.child(node, key);
+    let of = |child: Option<NodeId>| {
         if child.is_some_and(|child| is_float(ast, child)) {
             return Some(DType::DOUBLE);
         }
@@ -375,9 +373,23 @@ fn regroups_inexactly(ast: &Ast, parent: NodeId, this: NodeId) -> bool {
             || UNSIGNED_INTEGER_TYPES.contains(&dtype)
             || REAL_TYPES.contains(&dtype);
         numeric.then_some(dtype)
-    });
+    };
     let float = |t| matches!(t, Some(DType::FLOAT | DType::DOUBLE));
-    [a, b, c].into_iter().any(float) || c.is_some() && a.or(b).is_some() && a != c && b != c
+    // Written flat, `a` first meets the leftmost operand of `this`, and each further one later
+    let kind = ast[this].kind;
+    let (mut leaf, mut rights) = (this, Vec::new());
+    while ast[leaf].kind == kind
+        && let (Some(left), right) = (ast.child(leaf, "this"), ast.child(leaf, "expression"))
+    {
+        rights.push(of(right));
+        leaf = ast.unnest(left);
+    }
+    let (a, b) = (of(ast.child(parent, "this")), of(Some(leaf)));
+    float(a)
+        || float(b)
+        || rights
+            .into_iter()
+            .any(|c| float(c) || c.is_some() && a.or(b).is_some() && a != c && b != c)
 }
 
 /// DuckDB and Postgres read `~a * b` as `~(a * b)`, so under arithmetic `~` stays wrapped.

@@ -765,3 +765,14 @@ def test_a_folded_float_division_stays_a_float(expression: str) -> None:
     out = optimize(sql, dialect="sqlite").sql("sqlite")
 
     assert db.execute(out).fetchall() == db.execute(sql).fetchall(), out
+
+
+@pytest.mark.parametrize("expression", ["a * (b * c * d)", "a + (b + c + d)", "a * (b * d * c * d)"])
+def test_a_wider_type_further_right_keeps_the_parentheses(expression: str) -> None:
+    con = duckdb.connect()
+    con.execute("CREATE TABLE t (a SMALLINT, b SMALLINT, c BIGINT, d SMALLINT)")
+    con.execute("INSERT INTO t VALUES (30000, 30000, -29999, 1), (1000, 1000, 1, 1)")
+    sql = f"SELECT {expression} AS r FROM t"
+    out = optimized(sql, {"t": {"a": "SMALLINT", "b": "SMALLINT", "c": "BIGINT", "d": "SMALLINT"}})
+
+    assert con.execute(out).fetchall() == con.execute(sql).fetchall(), out
