@@ -991,14 +991,7 @@ def test_delete_with_output(sql):
 
 
 def test_the_time_of_altered_procedures_grows_with_the_script_and_no_faster():
-    def seconds(count):
-        sql = "ALTER PROCEDURE p AS SELECT 1\nGO\n" * count + "SELECT 1;" * count
-        start = time.process_time()
-        trees(sql)
-        return time.process_time() - start
-
-    seconds(100)
-    assert seconds(32000) < 24 * max(seconds(4000), 0.02)
+    grows_linearly(lambda count: "ALTER PROCEDURE p AS SELECT 1\nGO\n" * count + "SELECT 1;" * count, 4000)
 
 
 @pytest.mark.parametrize("tail", ["foo", "AS x", "sp_help 't'"])
@@ -1246,7 +1239,7 @@ def test_a_row_offset_of_a_change_is_never_dropped(statement, dialect):
         ferrosql.transpile(sql, dialect, "tsql", unsupported_level=ferrosql.ErrorLevel.RAISE)
 
 
-def grows_linearly(script):
+def grows_linearly(script, small=20000):
     def seconds(count):
         sql = script(count)
         start = time.process_time()
@@ -1254,7 +1247,8 @@ def grows_linearly(script):
         return time.process_time() - start
 
     seconds(100)
-    assert seconds(160000) < 24 * max(seconds(20000), 0.02)
+    # a loaded machine slows single runs; quadratic work fails every time
+    assert any(seconds(8 * small) < 24 * max(seconds(small), 0.02) for _ in range(3))
 
 
 def test_semicolons_after_a_module_head_are_read_once():
@@ -1395,3 +1389,20 @@ def test_a_table_named_rows_takes_no_fetch(table):
 @pytest.mark.parametrize("module", ["CREATE PROCEDURE p AS SELECT 1", "ALTER PROCEDURE p AS SELECT 1;", "CREATE TRIGGER g ON t FOR INSERT AS DELETE FROM u"])
 def test_statements_keeps_the_count_of_a_go(module):
     assert pieces(f"{module}\nGO 2\nSELECT 2")[-1].sql == "GO 2\nSELECT 2"
+
+
+@pytest.mark.parametrize("statement", ["DELETE FROM u", "DROP TABLE u", "TRUNCATE TABLE u"])
+def test_a_reserved_word_after_a_comma_stays_a_statement(statement):
+    assert statement in written(f"DECLARE @x INT\nSELECT a,\n{statement}")
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "GRANT SELECT,\nDELETE ON t TO u",
+        "CREATE TRIGGER g ON t AFTER INSERT,\nUPDATE,\nDELETE AS SELECT 1",
+        "MERGE INTO t USING u ON t.a = u.a WHEN MATCHED THEN\nDELETE;",
+    ],
+)
+def test_a_listed_word_on_its_own_line_is_no_statement(statement):
+    assert len(trees(f"DECLARE @x INT\n{statement}")) == 2

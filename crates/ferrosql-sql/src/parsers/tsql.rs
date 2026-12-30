@@ -550,7 +550,8 @@ pub(crate) fn starter(tokens: &[Token], i: usize) -> Option<&'static str> {
     // Where an operand or a name stands, no statement starts: `SELECT a, copy INTO #t`
     if let Some(last) = i.checked_sub(1)
         && word != "GO"
-        && (expects_operand(tokens, last)
+        // a reserved word on its own line is a statement after a stray comma, not a name
+        && (expects_operand(tokens, last) && (!reserved(word) || tokens[last].line == token.line)
             || tokens[last].token_type == TokenType::ALIAS && !reserved(word))
     {
         return None;
