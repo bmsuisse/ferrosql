@@ -440,6 +440,18 @@ Some things are missing or differ: see
 [known differences](https://github.com/bmsuisse/ferrosql/blob/main/docs/PORTING.md#known-differences-from-sqlglot) and
 [deliberately different output](https://github.com/bmsuisse/ferrosql/blob/main/docs/fixes.md).
 
+A package which imports `sqlglot` itself gets ferrosql after one call, made before anything imports sqlglot:
+
+```python
+import ferrosql
+
+ferrosql.install_as_sqlglot()
+```
+
+All expression classes are there, but not all of sqlglot's other public names: most functions of its `parser`,
+`optimizer.simplify` and `dialects.dialect` modules are missing. Packages which change its parser or use private
+names, such as SQLMesh, do not work. [What works and what does not](https://bmsuisse.github.io/ferrosql/differences.html).
+
 ## Development
 
 With [just](https://just.systems/), `just check` runs style checks and tests. See

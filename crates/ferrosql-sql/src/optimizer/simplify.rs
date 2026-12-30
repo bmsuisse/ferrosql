@@ -2760,7 +2760,7 @@ pub fn generate(ast: &Ast, expression: NodeId, comments: bool) -> Result<String,
                 Value::Node(node) => stack.push(Item::Node(*node)),
                 // A host object in args, written as its text.
                 Value::Host(host) => sql.push_str(&host.text),
-                Value::List(values) => {
+                Value::List(values) | Value::Tuple(values) => {
                     push_list(
                         &mut stack,
                         values.iter().filter(|v| !v.is_none()).map(Item::Value),

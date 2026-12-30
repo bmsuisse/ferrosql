@@ -119,7 +119,7 @@ pub fn dump(ast: &Ast, expression: NodeId) -> Vec<Payload> {
                 let node = &ast[*id];
                 for (key, vs) in node.args.iter().rev() {
                     match vs {
-                        Value::List(vs) => {
+                        Value::List(vs) | Value::Tuple(vs) => {
                             stack.extend(vs.iter().rev().map(|v| (v, i, Some(key), true)));
                         }
                         Value::None => {}

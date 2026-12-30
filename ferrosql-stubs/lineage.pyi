@@ -3,7 +3,10 @@ from collections.abc import Callable, Iterator, Mapping
 from typing import Any, overload
 
 from ferrosql import _DialectType
+from ferrosql import exp as exp
+from ferrosql.errors import SqlglotError as SqlglotError
 from ferrosql.exp import Expr, Expression
+from ferrosql.exp import maybe_parse as maybe_parse
 from ferrosql.schema import Schema
 
 logger: logging.Logger

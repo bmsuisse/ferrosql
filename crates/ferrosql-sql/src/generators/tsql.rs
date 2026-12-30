@@ -310,7 +310,7 @@ fn timestrtotime(g: &mut Generator, id: NodeId) -> Sql {
 fn datetrunc(g: &mut Generator, id: NodeId) -> Sql {
     g.warn_unsupported_arg(id, "zone")?;
     g.warn_unsupported_arg(id, "century_from_zero")?;
-    let expr = g.ast.unit(id);
+    let expr = crate::dialects::helpers::unit_node(&mut g.ast, id);
     let unit = match expr {
         Some(week) if g.ast.is(week, Kind::WeekStart) => {
             let name = match g.ast.name(week).eq_ignore_ascii_case("MONDAY") {

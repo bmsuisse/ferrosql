@@ -6,9 +6,12 @@ implement the `Overrides` trait instead, see [below](#rust).
 
 A `Tokenizer` override that would change how SQL is quoted or escaped is not ported
 (nor is `JSONPathTokenizer`).
-Class attributes work when they are flags, numbers, `NORMALIZATION_STRATEGY`, `NULL_ORDERING` or
-`NORMALIZE_FUNCTIONS`; mappings, sets and the other ones raise `NotImplementedError`, as does `execute`
-with a dialect that overrides anything.
+Class attributes of the dialect work when they are flags, numbers, `NORMALIZATION_STRATEGY`, `NULL_ORDERING` or
+`NORMALIZE_FUNCTIONS`; those of its `Generator` when they are flags, strings, `STRUCT_DELIMITER` or `TYPE_MAPPING`,
+also set on a built in class or on `self` inside a method or `__init__`. Everything else of sqlglot's `Dialect`, `Parser` and
+`Generator` which ferrosql would not see raises `NotImplementedError` as soon as it is set: the parser is Rust and
+calls only `FUNCTIONS`, the generator only `TRANSFORMS` and the `<key>_sql` methods. So does `execute` with a dialect
+that overrides anything.
 In Python, a custom dialect cannot be cached, and batches with one run serially.
 
 ```python

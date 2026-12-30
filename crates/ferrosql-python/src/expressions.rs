@@ -27,7 +27,8 @@ use pyo3::intern;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{
-    PyBool, PyDict, PyInt, PyList, PyString, PyTuple, PyType, PyWeakrefMethods, PyWeakrefReference,
+    PyBool, PyDict, PyInt, PyIterator, PyList, PyString, PyTuple, PyType, PyWeakrefMethods,
+    PyWeakrefReference,
 };
 use pyo3::{PyTraverseError, PyVisit};
 
@@ -471,6 +472,7 @@ enum Input {
     Value(Value),
     Node(usize),
     List(Vec<Input>),
+    Tuple(Vec<Input>),
 }
 
 impl Input {
@@ -483,8 +485,24 @@ impl Input {
             Input::List(items) => {
                 Value::List(items.into_iter().map(|item| item.resolve(ids)).collect())
             }
+            Input::Tuple(items) => {
+                Value::Tuple(items.into_iter().map(|item| item.resolve(ids)).collect())
+            }
         }
     }
+}
+
+/// The member name of a `DType`, which is not always the Rust variant's.
+fn dtype_name(dtype: ast::DType) -> &'static str {
+    let found = DTYPES.iter().find(|(member, ..)| *member == dtype);
+    found.map_or("UNKNOWN", |(_, name, _)| name)
+}
+
+/// The `DType` of a member of Python's `DType`.
+fn dtype_of(value: &Bound<'_, PyAny>) -> Option<ast::DType> {
+    let members = DTYPE_MEMBERS.get(value.py())?;
+    let at = members.iter().position(|member| value.is(member))?;
+    Some(DTYPES[at].0)
 }
 
 /// Converts exactly the types the core distinguishes; anything else is kept as it is.
@@ -515,21 +533,55 @@ fn input(value: &Bound<'_, PyAny>, space: Space, handles: &mut Vec<Handle>) -> P
     {
         return scalar(Value::from(text));
     }
-    if let Some(members) = DTYPE_MEMBERS.get(py)
-        && let Some(at) = members.iter().position(|member| value.is(member))
-    {
-        return scalar(Value::DType(DTYPES[at].0));
+    if let Some(dtype) = dtype_of(value) {
+        return scalar(Value::DType(dtype));
     }
-    // A live view of a list passes `isinstance` but not `cast_exact`
-    if space == Space::Args
-        && (value.is_exact_instance_of::<PyList>()
-            || value.getattr("__class__")?.is(py.get_type::<PyList>()))
-    {
-        let items = value.try_iter()?;
-        let items: PyResult<_> = items.map(|item| input(&item?, space, handles)).collect();
-        return Ok(Input::List(items?));
+    if space == Space::Args {
+        let mut items = || {
+            let items = value.try_iter()?;
+            items
+                .map(|item| input(&item?, space, handles))
+                .collect::<PyResult<Vec<_>>>()
+        };
+        // sqlglot keeps an iterator as it is until it is read; reading it here could not end
+        if value.cast::<PyIterator>().is_ok() {
+            let message = "an iterator as an arg is not ported: pass list(..) of it";
+            return Err(PyTypeError::new_err(message));
+        }
+        // A live view of a list passes `isinstance` but not `cast`
+        if value.cast::<PyList>().is_ok() || value.getattr("__class__")?.is(py.get_type::<PyList>())
+        {
+            return Ok(Input::List(items()?));
+        }
+        // sqlglot keeps these as they are and only iterates them: they read as a tuple
+        if value.cast::<PyTuple>().is_ok() || is_iterated(value)? {
+            return Ok(Input::Tuple(items()?));
+        }
+        // Subclasses, `str` enums too, as their value: a node holds no Python object for text
+        if let Ok(text) = value.cast::<PyString>() {
+            return scalar(Value::from(text.to_cow()?.as_ref()));
+        }
+        if value.cast::<PyInt>().is_ok() {
+            return scalar(match value.extract() {
+                Ok(number) => Value::Int(number),
+                Err(_) => Value::BigInt(value.str()?.to_string()),
+            });
+        }
     }
     scalar(Value::Host(Arc::new(host(value)?)))
+}
+
+/// A set or a view of a dict.
+fn is_iterated(value: &Bound<'_, PyAny>) -> PyResult<bool> {
+    static VIEWS: PyOnceLock<Py<PyTuple>> = PyOnceLock::new();
+    let py = value.py();
+    let views = VIEWS.get_or_try_init(py, || {
+        let abc = py.import("collections.abc")?;
+        let names = ["Set", "MappingView"];
+        let found: PyResult<Vec<_>> = names.iter().map(|name| abc.getattr(*name)).collect();
+        Ok::<_, PyErr>(PyTuple::new(py, found?)?.unbind())
+    })?;
+    value.is_instance(views.bind(py))
 }
 
 /// A Python object the tree only carries.
@@ -547,6 +599,7 @@ enum Output {
     Value(Value),
     Node(Handle),
     List(Vec<Output>),
+    Tuple(Vec<Output>),
 }
 
 #[recursive::recursive]
@@ -554,6 +607,7 @@ fn output(tree: &mut Session, value: &Value) -> Output {
     match value {
         Value::Node(id) => Output::Node(tree.handle(*id)),
         Value::List(values) => Output::List(values.iter().map(|v| output(tree, v)).collect()),
+        Value::Tuple(values) => Output::Tuple(values.iter().map(|v| output(tree, v)).collect()),
         value => Output::Value(value.clone()),
     }
 }
@@ -571,6 +625,10 @@ fn object<'py>(py: Python<'py>, value: Output) -> PyResult<Bound<'py, PyAny>> {
             let values: PyResult<Vec<_>> = values.into_iter().map(|v| object(py, v)).collect();
             PyList::new(py, values?)?.into_any()
         }
+        Output::Tuple(values) => {
+            let values: PyResult<Vec<_>> = values.into_iter().map(|v| object(py, v)).collect();
+            PyTuple::new(py, values?)?.into_any()
+        }
         Output::Value(value) => match value {
             Value::Bool(value) => value.into_pyobject(py)?.to_owned().into_any(),
             Value::Int(value) => value.into_pyobject(py)?.into_any(),
@@ -584,7 +642,9 @@ fn object<'py>(py: Python<'py>, value: Output) -> PyResult<Bound<'py, PyAny>> {
             Value::Host(host) => host_object(&host)
                 .map_or_else(|| py.None(), |object| object.clone_ref(py))
                 .into_bound(py),
-            Value::None | Value::Node(_) | Value::List(_) => py.None().into_bound(py),
+            Value::None | Value::Node(_) | Value::List(_) | Value::Tuple(_) => {
+                py.None().into_bound(py)
+            }
         },
     })
 }
@@ -664,9 +724,9 @@ fn write(
 ) -> PyResult<()> {
     let mut handles = Vec::new();
     let value = input(value, space, &mut handles)?;
-    let written = handles.clone();
-    handle(node)?.with(&handles, |tree, id, ids| {
+    let written = handle(node)?.with(&handles, |tree, id, ids| {
         let value = value.resolve(ids);
+        tree.ast.mark_tupled(&value);
         // `replace` puts the value next to `id`, `set` and `append` under it.
         let parent = match place {
             Place::Under => Some(id),
@@ -681,9 +741,17 @@ fn write(
             return Err(PyRecursionError::new_err("a node cannot contain itself"));
         }
         fun(tree.ast, id, value);
-        Ok(())
+        Ok(parented_or_free(tree.ast, ids, &handles))
     })?;
     hold(node, &written)
+}
+
+/// The inputs which a tree holds: all but the nodes which only a tuple has, which get no parent
+/// and so keep no tree alive, as in sqlglot.
+fn parented_or_free(ast: &Ast, ids: &[NodeId], inputs: &[Handle]) -> Vec<Handle> {
+    let inputs = ids.iter().zip(inputs);
+    let held = inputs.filter(|&(&id, _)| !ast[id].in_tuple || ast[id].parent.is_some());
+    held.map(|(_, input)| input.clone()).collect()
 }
 
 /// The nodes of `inputs` are now part of the tree of `node`.
@@ -781,13 +849,17 @@ impl Node {
             let key = arg_key(key.extract()?);
             found.push((key, input(&value, Space::Args, &mut handles)?));
         }
-        handle(slf)?.with(&handles, |tree, id, ids| {
-            let args = found
+        let held = handle(slf)?.with(&handles, |tree, id, ids| {
+            let args: Vec<_> = found
                 .into_iter()
-                .map(|(key, value)| (key, value.resolve(ids)));
+                .map(|(key, value)| (key, value.resolve(ids)))
+                .collect();
+            args.iter()
+                .for_each(|(_, value)| tree.ast.mark_tupled(value));
             tree.ast.init(id, args);
+            parented_or_free(tree.ast, ids, &handles)
         });
-        hold(slf, &handles)
+        hold(slf, &held)
     }
 
     fn _keys(slf: &Bound<'_, Self>, space: Space) -> PyResult<Vec<String>> {
@@ -1228,6 +1300,19 @@ impl Node {
     }
 
     // py: expressions/core.py::Expression.unnest_operands
+    /// The query whose `selects` a set operation has: the leftmost. A loop, as a long chain of
+    /// unions is nested in `this`.
+    // py: expressions/query.py::SetOperation.selects
+    fn _leftmost<'py>(slf: &Bound<'py, Self>) -> PyResult<Option<Bound<'py, Node>>> {
+        one(slf, |ast, id| {
+            let mut side = ast.unnest(ast.child(id, "this")?);
+            while ast.is(side, Kind::SetOperation) {
+                side = ast.unnest(ast.child(side, "this")?);
+            }
+            Some(side)
+        })
+    }
+
     fn unnest_operands<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyTuple>> {
         let children = related(slf, |ast, id| ast.iter_expressions(id).collect())?;
         let found: PyResult<Vec<_>> = children.iter().map(Node::unnest).collect();
@@ -1956,6 +2041,7 @@ fn _build_data_type<'py>(
             tree.ast[id].subclass = subclass;
             for (key, value) in found {
                 let value = value.resolve(ids);
+                tree.ast.mark_tupled(&value);
                 tree.ast.set(id, key, value);
             }
         }

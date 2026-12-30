@@ -272,15 +272,19 @@ impl Resolver {
         Ok(self.select_aliases.insert(aliases))
     }
 
+    /// The columns of a set operation or of an operand of one.
     // py: optimizer/resolver.py::Resolver.get_source_columns_from_set_op
     #[recursive::recursive]
-    fn source_columns_from_set_op(c: &mut Context<'_>, expression: NodeId) -> Res<Vec<String>> {
+    pub fn get_source_columns_from_set_op(
+        c: &mut Context<'_>,
+        expression: NodeId,
+    ) -> Res<Vec<String>> {
         if c.ast.is(expression, Kind::Select) {
             return c.named_selects(expression);
         }
         if c.ast.is(expression, Kind::Subquery) {
             let inner = c.ast.unnest(expression);
-            return Self::source_columns_from_set_op(c, inner);
+            return Self::get_source_columns_from_set_op(c, inner);
         }
         if !c.ast.is(expression, Kind::SetOperation) {
             let sql = node_sql(c, expression)?;
@@ -303,9 +307,9 @@ impl Resolver {
                 .ok_or_else(|| SqlglotError::Value("set operation without operand".to_owned()))
         };
         let this = operand(c, "this")?;
-        let left = Self::source_columns_from_set_op(c, this)?;
+        let left = Self::get_source_columns_from_set_op(c, this)?;
         let other = operand(c, "expression")?;
-        let right = Self::source_columns_from_set_op(c, other)?;
+        let right = Self::get_source_columns_from_set_op(c, other)?;
         let unique = |names: &mut Vec<String>| {
             let mut seen = HashSet::new();
             names.retain(|name| seen.insert(name.clone()));
@@ -468,7 +472,7 @@ impl Resolver {
             return Ok(columns);
         }
         if c.ast.is(expression, Kind::SetOperation) {
-            return Self::source_columns_from_set_op(c, expression);
+            return Self::get_source_columns_from_set_op(c, expression);
         }
         let selectable = c
             .ast

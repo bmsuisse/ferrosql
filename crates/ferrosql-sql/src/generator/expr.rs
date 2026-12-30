@@ -1268,6 +1268,7 @@ impl Generator {
 
     // py: generator.py::Generator.binary
     pub fn binary(&mut self, expression: NodeId, op: &str) -> Sql {
+        self.text_operands(expression, &["this", "expression"])?;
         let kind = self.ast[expression].kind;
         let is_is = kind == Kind::Is && (op == "IS" || op == "IS NOT");
         let has_op_flag = self.flag(expression, "operator");
@@ -1344,6 +1345,7 @@ impl Generator {
                 sqls.push_str(&self.sql(node)?);
                 continue;
             }
+            self.text_operands(node, &["this", "expression"])?;
             if node != expression
                 && kind == Kind::Div
                 && let Some(sql) = self.prepare_division(node, self.flag(expression, "typed"))?
@@ -1398,6 +1400,7 @@ impl Generator {
                 _ => Cow::Owned(kind.info().key.to_uppercase()),
             }
         };
+        self.text_operands(id, &["this", "expression"])?;
         if !self.options.pretty && self.ast.is(id, Kind::Connector) {
             let left = self.ast.child(id, "this");
             let right = self.ast.child(id, "expression");
@@ -1438,6 +1441,7 @@ impl Generator {
                     }
                     Step::Node(node) if self.ast.is(node, Kind::Connector) => {
                         let mut op = connector_op(self.ast[node].kind);
+                        self.text_operands(node, &["this", "expression"])?;
                         if let Some(right) = self.ast.child(node, "expression") {
                             stack.push(Step::Node(right));
                         }
@@ -1473,6 +1477,7 @@ impl Generator {
                 Step::Op(op) => (true, op.into_owned()),
                 Step::Node(node) if self.ast.is(node, Kind::Connector) => {
                     let mut op = connector_op(self.ast[node].kind);
+                    self.text_operands(node, &["this", "expression"])?;
                     if let Some(right) = self.ast.child(node, "expression") {
                         stack.push(Step::Node(right));
                     }
@@ -2031,6 +2036,7 @@ impl Generator {
     // py: generator.py::Generator.extract_sql
     pub fn extract_sql(&mut self, id: NodeId) -> Sql {
         self.reach("extract_sql");
+        self.text_operands(id, &["this", "expression"])?;
         let this = match self.extract_date_part(id)? {
             None => String::new(),
             Some(part) => match self.flags.extract_allows_quotes {
@@ -2339,6 +2345,7 @@ impl Generator {
     // py: generator.py::Generator.intdiv_sql
     pub fn intdiv_sql(&mut self, id: NodeId) -> Sql {
         self.reach("intdiv_sql");
+        self.text_operands(id, &["this", "expression"])?;
         let Some(operator) = self.flags.int_div_operator else {
             // `None / x` and `x / None` both put a NULL where the operand is missing
             let this = self.child_or_null(id, "this");
@@ -2347,6 +2354,7 @@ impl Generator {
         };
         let mut node = Some(id);
         while let Some(int_div) = node.filter(|&node| self.ast.is(node, Kind::IntDiv)) {
+            self.text_operands(int_div, &["this", "expression"])?;
             let this = self.ast.child(int_div, "this");
             if let Some(this) = this
                 && !self
@@ -2571,11 +2579,11 @@ impl Generator {
         dialect: bool,
     ) -> Result<NodeId, SqlglotError> {
         let to = self.ast.data_type(to);
-        let flags = match dialect {
-            true => self.flags,
-            false => crate::dialects::GeneratorClass::Root.flags(),
+        let mapping = match dialect {
+            true => self.flags.type_mapping,
+            false => crate::dialects::GeneratorClass::Root.flags().type_mapping,
         };
-        Ok(self.ast.cast(node, &to.into(), flags.type_mapping, true)?)
+        Ok(self.ast.cast(node, &to.into(), mapping, true)?)
     }
 
     fn cast_to(&mut self, node: Option<NodeId>, to: DType, dialect: bool) -> Sql {
@@ -2818,6 +2826,7 @@ impl Generator {
 
     // py: generator.py::Generator.safedivide_sql
     pub fn safedivide_sql(&mut self, id: NodeId) -> Sql {
+        self.text_operands(id, &["this", "expression"])?;
         // `None / d` is `NULL / d`
         let n = self.child_or_null(id, "this");
         let n = self.wrapped_binary(n);
@@ -3986,7 +3995,7 @@ impl Generator {
     pub fn datetrunc_sql(&mut self, id: NodeId) -> Sql {
         self.reach("datetrunc_sql");
         self.warn_unsupported_arg(id, "century_from_zero")?;
-        if let Some(unit) = self.ast.unit(id)
+        if let Some(unit) = crate::dialects::helpers::unit_node(&mut self.ast, id)
             && self.ast.is_string(unit)
         {
             let name = self.ast.name(unit).to_owned();

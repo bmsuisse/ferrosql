@@ -39,6 +39,13 @@ impl Ast {
                 }
                 return format!("[{indent}{items}]");
             }
+            // `str(tuple)`: its items by their `repr`
+            Value::Tuple(values) => {
+                let item = |value| self.to_s(value, 0, true, verbose);
+                let items: Vec<_> = values.iter().map(item).collect();
+                let comma = if items.len() == 1 { "," } else { "" };
+                format!("({}{comma})", items.join(", "))
+            }
             Value::Str(value) if repr_str => str_repr(value),
             Value::Str(value) => value.to_string(),
             Value::BigInt(value) => value.clone(),

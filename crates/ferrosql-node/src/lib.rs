@@ -240,7 +240,7 @@ fn plain(value: &Value) -> Json {
         Value::BigInt(text) => json!(text),
         Value::Str(text) => json!(text.as_str()),
         Value::DType(dtype) => json!(dtype.value()),
-        Value::List(values) => values.iter().map(plain).collect(),
+        Value::List(values) | Value::Tuple(values) => values.iter().map(plain).collect(),
         Value::Host(host) => json!(host.text),
     }
 }

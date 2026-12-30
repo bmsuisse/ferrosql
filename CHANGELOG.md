@@ -1,5 +1,39 @@
 # Changelog
 
+## Unreleased
+
+- **As a drop-in for sqlglot:**
+  - Tuples, subclasses of `list`, `str` and `int`, `str` enums, sets and `dict.values()` given to a node or `set`
+    were dropped or refused. They are now taken as sqlglot takes them. An iterator, such as a generator, raises
+    `TypeError`: pass `list(..)` of it.
+  - A custom `Generator`'s flags, strings, `STRUCT_DELIMITER` and `TYPE_MAPPING` are applied, in its body, from a
+    mixin or in `__init__`; so are `<key>_sql` methods and `Tokenizer` tables of a mixin. Any other override of a
+    `Parser` or `Generator` which was silently ignored now raises `NotImplementedError`, a `Parser.__init__` too.
+  - Builders take sqlglot's parameter names: `limit(expression=1)`, `from_(expression=..)`, `offset`,
+    `returning` and `Properties.from_dict(properties_dict=..)`.
+  - Added public names of sqlglot: `optimizer.qualify_columns.Resolver`, `dialects.dialect.rename_func`,
+    `transforms.preprocess`, `MySQL.Generator.UNSIGNED_TYPE_MAPPING`, the step classes of `planner` with their fields, `helper.first`, `ensure_list`,
+    `ensure_collection`, `subclasses` and `AutoName`, the type aliases of `expressions` and what
+    `lineage` re-exports.
+  - A string as an operand (`EQ(this=a, expression="b")`, `AND`, `UNION`, `LIMIT` and the like) was left out of
+    the SQL. It is now written, and a number there raises `ValueError`, as with sqlglot.
+  - A unit given as text (`DateAdd(unit="month")`, `DateDiff`, `TimestampTrunc` and the like) was ignored and
+    `DAY` written, or nothing. It is now written, as is the part of `Extract(this="month")`.
+  - A custom dialect no longer slows the built in ones (`parse`, `.sql()` and `transpile` were 1.2 to 1.5 times
+    slower once one was defined).
+  - A cycle through a tuple now raises `RecursionError` instead of exhausting the memory.
+  - Builders keep the node passed to them, as sqlglot does: `from_`, `select`, `join`, `order_by`, `limit`,
+    `returning` and the like copy only the query they are called on. A later change of the argument shows. An
+    argument which is in a tree already is still copied.
+  - `ferrosql.install_as_sqlglot()` makes `import sqlglot` give ferrosql, for packages which import it themselves.
+  - Assigning into `selects` of a `UNION`, `INTERSECT`, `EXCEPT`, subquery or `CREATE .. AS` changes the tree.
+- **Lineage:**
+  - Columns are followed through `PIVOT` and `UNPIVOT`, DuckDB's statement forms included (#21). A very large product of
+    pivot values is not expanded.
+  - The lineage app and its MCP server read notebooks (`.ipynb`) as consumers of tables (#22). What is built at runtime
+    or can't be read is listed as a gap, and `coverage` counts both.
+  - DuckDB `CREATE TABLE t AS PIVOT ..` and `.. AS UNPIVOT ..` parse.
+
 ## 0.7.0
 
 - **New:**

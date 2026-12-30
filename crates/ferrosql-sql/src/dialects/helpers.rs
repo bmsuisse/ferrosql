@@ -1318,10 +1318,28 @@ pub fn date_delta_to_binary_interval_op(g: &mut Generator, id: NodeId, to_cast: 
     date_delta_to_binary_sql(g, id, binary)
 }
 
+/// Makes a node of text given where sqlglot takes a node. sqlglot writes such text as it is: a
+/// `PseudoType` does, where an `Identifier` would be quoted and a `Var` read as a unit of its own.
+pub(crate) fn text_to_node(ast: &mut Ast, id: NodeId, key: &'static str) {
+    if let Value::Str(text) = ast.get(id, key)
+        && !text.is_empty()
+    {
+        let text = Value::Str(text.clone());
+        let node = ast.create(Kind::PseudoType, [("this", text)]);
+        ast.set(id, key, node);
+    }
+}
+
+/// The `unit` arg, which may be given as text.
+pub(crate) fn unit_node(ast: &mut Ast, id: NodeId) -> Option<NodeId> {
+    text_to_node(ast, id, "unit");
+    ast.child(id, "unit")
+}
+
 /// The unit as a string literal.
 // py: dialects/dialect.py::unit_to_str
 pub fn unit_to_str(ast: &mut Ast, id: NodeId, default: &str) -> Option<NodeId> {
-    let Some(unit) = ast.child(id, "unit") else {
+    let Some(unit) = unit_node(ast, id) else {
         return (!default.is_empty()).then(|| ast.string(default));
     };
     match ast[unit].kind {
@@ -1341,7 +1359,7 @@ pub fn weekstart_unit_to_str(
     default: &str,
     century_from_zero: bool,
 ) -> Res<Option<NodeId>> {
-    if let Some(unit) = g.ast.child(id, "unit") {
+    if let Some(unit) = unit_node(&mut g.ast, id) {
         if g.ast.is(unit, Kind::WeekStart) {
             let name = weekstart_name(g, unit)?;
             return Ok(Some(g.ast.string(name)));
@@ -1370,7 +1388,7 @@ pub fn weekstart_unit_to_str(
 
 // py: dialects/dialect.py::unit_to_var
 pub fn unit_to_var(ast: &mut Ast, id: NodeId, default: &str) -> Option<NodeId> {
-    let unit = ast.child(id, "unit");
+    let unit = unit_node(ast, id);
     if let Some(unit) = unit.filter(|unit| !ast.is(*unit, Kind::Literal)) {
         return Some(unit);
     }

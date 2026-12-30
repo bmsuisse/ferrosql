@@ -47,16 +47,21 @@ pub fn named<'py>(dialect: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     })
 }
 
-/// Set once Python registers a non-builtin dialect or assigns an uppercase class attribute.
+/// Set once a name of the core may mean something else: Python changed a built in class or
+/// registered a dialect under such a name. A custom dialect of its own name costs the others nothing.
 static CUSTOM_DIALECTS: AtomicBool = AtomicBool::new(false);
 
 pub(crate) fn has_custom_dialects() -> bool {
     CUSTOM_DIALECTS.load(Ordering::Acquire)
 }
 
+/// `name` is the one a dialect was registered under; `None` for a change of a built in class.
 #[pyfunction]
-fn _mark_custom_dialect() {
-    CUSTOM_DIALECTS.store(true, Ordering::Release);
+#[pyo3(signature = (name=None))]
+fn _mark_custom_dialect(name: Option<&str>) {
+    if name.is_none_or(|name| Dialect::get_or_raise(name).is_ok()) {
+        CUSTOM_DIALECTS.store(true, Ordering::Release);
+    }
 }
 
 pub fn resolve(dialect: Option<&Bound<'_, PyAny>>) -> PyResult<Dialect> {
@@ -594,6 +599,7 @@ fn install_dialects(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     ] {
         module.add(name, parent.getattr(name)?)?;
     }
+    code::run(py, code::python_file!("sqlglot_names"), &module.dict())?;
     module.add("_BaseTokenizer", parent.getattr("Tokenizer")?)?;
     code::run(py, code::python_file!("dialects"), &module.dict())?;
     let modules = py.import("sys")?.getattr("modules")?;

@@ -23,16 +23,16 @@ class NormalizationStrategy(str, Enum):
 class _TrackedDict(dict):
     """Notifies the Rust fast path when user code mutates a built-in dialect registry or table."""
 
-    def _changed(self):
+    def _changed(self, key=None):
         if "_BUILTIN" in globals():
             _mark_custom_dialect()
 
     def __setitem__(self, key, value):
-        self._changed()
+        self._changed(key)
         super().__setitem__(key, value)
 
     def __delitem__(self, key):
-        self._changed()
+        self._changed(key)
         super().__delitem__(key)
 
     def update(self, *args, **kwargs):
@@ -41,7 +41,7 @@ class _TrackedDict(dict):
 
     def setdefault(self, key, default=None):
         if key not in self:
-            self._changed()
+            self._changed(key)
         return super().setdefault(key, default)
 
     def pop(self, *args):
@@ -61,9 +61,17 @@ class _TrackedDict(dict):
         return super().__ior__(other)
 
 
+class _Registry(_TrackedDict):
+    """The dialects by name: only a name which the core knows changes what that name means."""
+
+    def _changed(self, key=None):
+        if "_BUILTIN" in globals():
+            _mark_custom_dialect(key)
+
+
 # The core prints a strategy as its Rust variant name
 _STRATEGIES = {s.value.replace("_", ""): s for s in NormalizationStrategy}
-_CLASSES = _TrackedDict()
+_CLASSES = _Registry()
 # Whether a class attribute was assigned after its class was made: until then built in classes set none
 _assigned = False
 
@@ -103,6 +111,79 @@ def _flags(dialect):
     }
 
 
+def _user_classes(cls):
+    """A class and what it mixes in, without ferrosql's own, in the order of its MRO."""
+    own = (object, expressions._Generator, _BaseTokenizer)
+    return [c for c in cls.__mro__ if c not in own and not vars(c).get("_builtin")]
+
+
+def _generator_flags(dialect):
+    """The `Generator` class attributes that user code set, a subclass's over its base's."""
+    found = {}
+    spec = dialect._spec or ""
+    base = spec.partition(",")[0]
+    for c in reversed(dialect.generator_class.__mro__):
+        own = vars(c)
+        if own.get("_builtin"):
+            # What user code changed on a built in class reaches the dialects which have it from there,
+            # as far as sqlglot's class of the dialect does not set it itself
+            changed = {**_MAPPINGS.get(c, {}), **{n: own[n] for n in own.get("_patched", ()) if n in own}}
+            changed = {
+                n: v
+                for n, v in changed.items()
+                if not _unchanged(c._spec, n, v) and (c._spec == base or n not in _OWN.get(base, "").split())
+            }
+        else:
+            changed = own
+        found.update((n, v) for n, v in changed.items() if n.isupper() and n in _GENERATOR_NAMES)
+    # sqlglot makes one per generation: what `__init__` sets holds for the built in methods too
+    if any("__init__" in vars(c) for c in _user_classes(dialect.generator_class)):
+        made = vars(dialect.generator_class())
+        found.update((n, v) for n, v in made.items() if n.isupper() and n in _GENERATOR_NAMES)
+    return {name: value for name, value in found.items() if not _unchanged(dialect._spec, name, value)}
+
+
+def _unchanged(spec, name, value):
+    """Whether a generator attribute has this value already, so that setting it changes nothing."""
+    if expressions._generator_flag(spec or "", name) is not None:
+        return _is_core(expressions._generator_flag, spec, name, value)
+    return _is_core(expressions._class_attribute, spec, name, value) or _is_sqlglot(spec, "Generator", name, value)
+
+
+def _is_core(lookup, spec, name, value):
+    """Whether the core has this value already."""
+    core = lookup(spec or "", name)
+    return core is not None and _value(*core) == value
+
+
+def _check(cls, name, value):
+    """Raises for an override which ferrosql's parser or generator would not see."""
+    if isinstance(cls, _GeneratorClass):
+        if name not in _GENERATOR_NAMES or name.isupper() and (
+            expressions._generator_flag(cls._spec or "", name) is not None or _unchanged(cls._spec, name, value)
+        ):
+            return
+    # The core never makes a parser of the class, so its `__init__` never runs
+    elif name != "__init__":
+        if name not in _PARSER_NAMES:
+            return
+        if name.isupper() and (
+            _is_core(expressions._class_attribute, cls._spec, name, value)
+            or _is_sqlglot(cls._spec, "Parser", name, value)
+        ):
+            return
+    raise NotImplementedError(f"{cls.__name__}.{name} is not ported: ferrosql would ignore it")
+
+
+def _is_sqlglot(spec, kind, name, value):
+    """Whether sqlglot's class of the dialect has this scalar already."""
+    for key in ((spec or "", kind), ("", kind)):
+        found = _SCALARS.get(key, {})
+        if name in found:
+            return type(value) is type(found[name]) and value == found[name]
+    return False
+
+
 def _attribute(cls, spec, name):
     """A class attribute that the core holds."""
     found = expressions._class_attribute(spec or "", name) if name.isupper() else None
@@ -114,24 +195,34 @@ def _attribute(cls, spec, name):
 class _Class(type):
     """The metaclass of the parsers and generators: `_spec` names the dialect they belong to."""
 
+    def __init__(cls, *args):
+        super().__init__(*args)
+        if "_BUILTIN" in globals():
+            for c in _user_classes(cls):
+                for name, value in vars(c).items():
+                    _check(cls, name, value)
+
     def __getattr__(cls, name):
         return _attribute(cls, cls._spec, name)
 
     def __setattr__(cls, name, value):
         if "_BUILTIN" in globals():
-            _mark_custom_dialect()
-            if isinstance(cls, _GeneratorClass) and name.endswith("_sql"):
-                patched = vars(cls).get("_patched_sql")
+            _check(cls, name, value)
+            if vars(cls).get("_builtin"):
+                _mark_custom_dialect()
+            if isinstance(cls, _GeneratorClass):
+                patched = vars(cls).get("_patched")
                 if patched is None:
                     patched = set()
-                    super().__setattr__("_patched_sql", patched)
+                    super().__setattr__("_patched", patched)
                 patched.add(name)
         super().__setattr__(name, value)
 
     def __delattr__(cls, name):
         if "_BUILTIN" in globals():
-            _mark_custom_dialect()
-            patched = vars(cls).get("_patched_sql")
+            if vars(cls).get("_builtin"):
+                _mark_custom_dialect()
+            patched = vars(cls).get("_patched")
             if patched is not None:
                 patched.discard(name)
         super().__delattr__(name)
@@ -152,14 +243,53 @@ class Parser(metaclass=_Class):
         return instance
 
 
+# The mappings read so far from built in generators, which user code may change in place
+_MAPPINGS = {}
+
+
 class _GeneratorClass(_Class, type(expressions._Generator)):
-    pass
+    def __getattr__(cls, name):
+        found = expressions._generator_flag(cls._spec or "", name) if name.isupper() else None
+        if found is None:
+            return _attribute(cls, cls._spec, name)
+        if found[0] != "dtypes":
+            return _value(*found)
+        mappings = _MAPPINGS.setdefault(next(c for c in cls.__mro__ if vars(c).get("_builtin")), {})
+        if name not in mappings:
+            mappings[name] = _TrackedDict(_value(*found))
+        return mappings[name]
+
+
+# What sqlglot's `Generator.__init__` sets
+_OPTIONS = frozenset(
+    "pretty identify normalize normalize_functions pad _indent unsupported_level max_unsupported "
+    "leading_comma max_text_width comments dialect".split()
+)
 
 
 class Generator(expressions._Generator, metaclass=_GeneratorClass):
     _spec = ""
     _builtin = True
     TRANSFORMS: dict = _TrackedDict()
+
+    def __getattr__(self, name):
+        if name.isupper():
+            # `None` outside a generation, where the class says it
+            if (found := self._flag(name)) is None:
+                return getattr(type(self), name)
+            # A copy: a change in place would be lost, so it raises
+            return types.MappingProxyType(_value(*found)) if found[0] == "dtypes" else _value(*found)
+        raise AttributeError(f"'{type(self).__name__}' object has no attribute '{name}'")
+
+    def __setattr__(self, name, value):
+        # sqlglot's options of one generation, and its methods: the core would not see them
+        if name in _OPTIONS or name.endswith("_sql") and callable(value) and hasattr(Generator, name):
+            raise NotImplementedError(f"setting {type(self).__name__}.{name} is not ported: ferrosql would ignore it")
+        if name.isupper() and name in _GENERATOR_NAMES:
+            # A flag the core does not read may be given the value it has
+            if expressions._generator_flag(self._spec, name) is not None or not _unchanged(self._spec, name, value):
+                self._set_flag(name, value)
+        super().__setattr__(name, value)
 
 
 def _method(name):
@@ -191,10 +321,11 @@ def _tokenizer_new(cls, dialect=None):
 
 def _tables(cls):
     """The class attributes that user subclasses of a tokenizer set, the nearest class winning."""
+    # What comes after ferrosql's class in the MRO is shadowed by sqlglot's own attributes
+    first = next(i for i, c in enumerate(cls.__mro__) if vars(c).get("_builtin"))
     return {
         name: value
-        for c in reversed(cls.__mro__)
-        if issubclass(c, Tokenizer) and not vars(c).get("_builtin")
+        for c in reversed(cls.__mro__[:first])
         for name, value in vars(c).items()
         if name.isupper()
     }
@@ -208,12 +339,12 @@ class _TokenizerClass(type):
         return found
 
     def __setattr__(cls, name, value):
-        if "_BUILTIN" in globals():
+        if "_BUILTIN" in globals() and vars(cls).get("_builtin"):
             _mark_custom_dialect()
         super().__setattr__(name, value)
 
     def __delattr__(cls, name):
-        if "_BUILTIN" in globals():
+        if "_BUILTIN" in globals() and vars(cls).get("_builtin"):
             _mark_custom_dialect()
         super().__delattr__(name)
 
@@ -250,10 +381,13 @@ def _try_load(key):
             loaded = plugin.load()
             if isinstance(loaded, type) and issubclass(loaded, Dialect):
                 _CLASSES.setdefault(key, loaded)
-                _mark_custom_dialect()
                 return
     except ImportError:
         pass
+
+
+def _is_shipped(cls):
+    return cls is Dialect or cls in _BUILTIN.values()
 
 
 class _Dialect(type):
@@ -281,12 +415,12 @@ class _Dialect(type):
         # `_flags` ignores descriptors
         if name.isupper() and not hasattr(value, "__get__"):
             _assigned = True
-        if "_BUILTIN" in globals():
+        if "_BUILTIN" in globals() and _is_shipped(cls):
             _mark_custom_dialect()
         super().__setattr__(name, value)
 
     def __delattr__(cls, name):
-        if "_BUILTIN" in globals():
+        if "_BUILTIN" in globals() and _is_shipped(cls):
             _mark_custom_dialect()
         super().__delattr__(name)
 
@@ -316,7 +450,7 @@ class Dialect(metaclass=_Dialect):
         """What the core dispatches to Python, or `None` if nothing is overridden."""
         parser, generator = cls.parser_class, cls.generator_class
         classes = [c for c in generator.__mro__ if issubclass(c, Generator)]
-        patched = any(vars(c).get("_patched_sql") for c in classes)
+        patched = any(name.endswith("_sql") for c in classes for name in vars(c).get("_patched", ()))
         # The bases of ferrosql's own classes are its own too, and hold nothing the rest looks for
         own = "_builtin" in vars(generator) and "_builtin" in vars(cls.tokenizer_class)
         if (
@@ -326,13 +460,15 @@ class Dialect(metaclass=_Dialect):
             and not (parser.FUNCTIONS or generator.TRANSFORMS)
         ):
             return None
-        methods = {
-            name[:-4]: value
-            for c in reversed(classes)
-            for name, value in vars(c).items()
-            if name.endswith("_sql")
-            and (not vars(c).get("_builtin") or name in vars(c).get("_patched_sql", ()))
-        }
+        # What user code defines or set, a mixin's too, where no class before it in the MRO has the name
+        methods, mro = {}, generator.__mro__
+        for at, c in enumerate(mro):
+            own = vars(c)
+            if c in (object, expressions._Generator):
+                continue
+            for name in own.get("_patched", ()) if own.get("_builtin") else own:
+                if name.endswith("_sql") and name in own and not any(name in vars(first) for first in mro[:at]):
+                    methods.setdefault(name[:-4], own[name])
         functions, transforms = parser.FUNCTIONS, generator.TRANSFORMS
         tables = _tables(cls.tokenizer_class)
         base = next(c for c in cls.tokenizer_class.__mro__ if vars(c).get("_builtin"))
@@ -360,8 +496,6 @@ class Dialect(metaclass=_Dialect):
             if attribute in own:
                 setattr(cls, holder, own[attribute])
         _CLASSES[cls.__name__.lower()] = cls
-        if "_BUILTIN" in globals():
-            _mark_custom_dialect()
 
     def parser(self, **opts):
         return self.parser_class(**opts)
@@ -439,7 +573,7 @@ class Dialect(metaclass=_Dialect):
             and not self.settings
             and self._spec == cls._spec
             and self._spec != "athena"
-            and cls.tokenizer_class is _BUILTIN.get(cls._spec, cls).tokenizer_class
+            and _BUILTIN.get(cls._spec) is cls
             and (found := _fast_tokenize(sql, self._spec)) is not None
         ):
             return found
