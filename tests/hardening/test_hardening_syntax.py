@@ -759,7 +759,6 @@ def test_a_window_in_a_window_under_a_star_is_reported(sql: str) -> None:
         ferrosql.transpile(sql, read="postgres", write="databricks", unsupported_level=ErrorLevel.RAISE)
 
 
-@pytest.mark.xfail(reason="`output_named` reads a quoted name in any case; corrected on fix/review-15", strict=True)
 def test_distinct_on_a_column_beside_a_quoted_alias() -> None:
     db = duckdb.connect()
     db.execute("CREATE TABLE t AS SELECT * FROM (VALUES (1), (2)) AS v(r)")

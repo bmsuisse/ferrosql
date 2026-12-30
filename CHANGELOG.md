@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.7.0
+
+- **New:**
+  - `ferrosql check` checks files and folders, also as a pre-commit hook, and `ferrosql format` reads stdin. `check`
+    reports only what is certain; `--names` adds unknown tables and columns.
+  - Type stubs for the public Python API.
+  - Databricks: `INSERT .. REPLACE ON`, `WITH SCHEMA EVOLUTION`, materialized views, streaming tables and flows, column
+    masks, `NEAREST BY` joins, `CALL` pipes, `?::` after a JSON path, `DESCRIBE FLOW`, and the pipe operators sqlglot
+    lacks.
+- **Wrong results fixed** (sqlglot shares most of them; details in `docs/fixes.md`):
+  - Pipe operators apply in the order they are written.
+  - `QUALIFY` and `DISTINCT ON`, where the target lacks them: `ORDER BY` and `LIMIT` apply after the filter, and what
+    cannot be moved is reported.
+  - `optimize()`: names captured by a subquery, comma joins next to `RIGHT` or `FULL` joins, `USING` after a comma or a
+    `SEMI` join, and float arithmetic, which is no longer regrouped or folded to another type.
+  - T-SQL: `CURRENT_DATE` is a date, and adding days to it is `DATEADD`.
+  - SQLite: operands which it binds differently get parentheses.
+  - `lineage` follows `UNION BY NAME` by name.
+- **Changed output:**
+  - Databricks keeps `CREATE TEMPORARY TABLE .. AS` where the input is Databricks SQL or `databricks, version=18.1` is
+    asked for. Otherwise it is a temporary view, as before.
+  - Spark's `window(..)` and `session_window(..)` are reported as unsupported elsewhere.
+  - `postgres, version=19` keeps `LAG` and `LEAD .. IGNORE NULLS`.
+- **Faster:** `optimize()` with hundreds of joins or thousands of `AND` conditions.
+
 ## 0.6.2
 
 - **Faster**, measured against 0.6.1: a script of the TPC queries from DuckDB to Databricks takes 65 % less time,

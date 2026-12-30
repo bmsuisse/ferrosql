@@ -334,7 +334,7 @@ the static folder scan covered. Check `unresolved`, `used_by_unknown`, `coverage
 before dropping or renaming a column.
 
 ```sh
-uvx ferrosql@0.6.2 lineage path/to/sql
+uvx ferrosql@0.7.0 lineage path/to/sql
 # from a checkout of this repository (needs Rust):
 cargo run --release -p ferrosql-lineage -- examples/lineage/jaffle_shop
 ```
@@ -365,7 +365,7 @@ codex plugin marketplace add https://github.com/bmsuisse/ferrosql.git && codex p
 agy plugin install https://github.com/bmsuisse/ferrosql.git
 
 # Any other MCP client: a stdio server
-uvx ferrosql@0.6.2 lineage mcp /path/to/sql
+uvx ferrosql@0.7.0 lineage mcp /path/to/sql
 ```
 
 Then ask, for example: "Where does `marts.customers.customer_lifetime_value` come from?" or
