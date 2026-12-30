@@ -443,38 +443,44 @@ reads differently. No `FIXES` entry.
   Their `second` has a fraction, DuckDB's is whole. DuckDB's becomes `CAST(.. AS INT)`, unless an integer cast
   around it truncates anyway. Spark's is read from `microsecond` only where it reaches the result, a comparison
   or an integer cast; under `DIV`, another function, a subquery or a CTE it is DuckDB's
-- `EXTRACT(EPOCH FROM ts)` and `date_part('epoch', ts)`, which Spark lacks, become
-  `UNIX_MICROS(ts + INTERVAL '0' SECOND) / 1000000` where the value is used as it is. A TIME plus seconds is
-  still a TIME, which `UNIX_MICROS` rejects.
+- `EXTRACT(EPOCH FROM x)` and `date_part('epoch', x)`, which Spark lacks, become `UNIX_MICROS(..) / 1000000`
+  where `x` is certainly a date or a timestamp (a cast or a literal) and the value is used as it is; a date and a
+  timestamp without a time zone are read as `TIMESTAMP_NTZ`, so that the session's zone does not move them.
+  Anything else, a column of unknown type too, stays as written and is reported: Spark rejects it.
 - A fraction cast to an integer: Spark and Databricks truncate, DuckDB and PostgreSQL round (a DECIMAL half
   away from zero, a DOUBLE half to even). `CAST`, `TRY_CAST`, `INT(x)` and `x::BIGINT` of a visibly fractional
   value become `CAST(TRUNC(x) AS INT)`, and DuckDB's become `ROUND` or `RINT`; what `ROUND`, `FLOOR`, `CEIL`
-  or `TRUNC` without digits gives is whole. Spark's `rint` is `ROUND_EVEN(CAST(x AS DOUBLE), 0)`.
+  or `TRUNC` without digits gives is whole. Spark's `rint` is `ROUND_EVEN(CAST(x AS DOUBLE), 0)`, and its `DIV`
+  of fractions `CAST(TRUNC(a // b) AS BIGINT)`.
   Limits: a cast of an untyped fractional column (or function of unknown type) is left as it is, without a
   warning, so DuckDB rounds where Spark truncates. A schema solves it: `qualify` the tree and
   `annotate_types` it with the schema before writing it. So is a string such as `'12.75'`, which Spark rejects
-  and DuckDB rounds. DuckDB's decimal combined with an unknown `x`, as in `x * 2.5`, is rounded as a DECIMAL:
-  a DOUBLE `x` differs at an exact half.
+  and DuckDB rounds. Towards Spark a cast of arithmetic with an operand of unknown type (`x * 2.5`) is left too.
   <https://docs.databricks.com/aws/en/sql/language-manual/functions/cast>
   <https://duckdb.org/docs/current/sql/data_types/typecasting>
 - The index of a lambda, `(x, i) -> ..` in `filter` and `transform`, starts at 0 in Spark and Databricks and at 1 in
-  DuckDB: `i` is read as `(i - 1)` or `(i + 1)`, and a subscript of the result is shifted. Where `i` is itself a
-  subscript which is not shifted (`a[i]`), it stays. <https://docs.databricks.com/aws/en/sql/language-manual/functions/transform>
+  DuckDB: `i` is read as `(i - 1)` or `(i + 1)`, and a subscript of the result is shifted. Under a subscript which
+  is to be shifted this happens only for a list or a map known as such (also behind a CTE or subquery), and a
+  direct `list[i]` stays. Of a column of unknown type the subscript stays as written, so a map keyed by the index
+  is one off. <https://docs.databricks.com/aws/en/sql/language-manual/functions/transform>
 - DuckDB `left(s, -n)` and `right(s, -n)` drop `n` characters (Spark: empty), and `substring(s, 0, n)` takes `n - 1`,
-  as position 0 is before the string. Literal arguments only. <https://duckdb.org/docs/current/sql/functions/text>
+  as position 0 is before the string. Literal arguments only; the operand is written once
+  (`REVERSE(SUBSTRING(REVERSE(s), n + 1))`), as these calls nest. <https://duckdb.org/docs/current/sql/functions/text>
 - Smaller ones: `WITH ORDINALITY` towards BigQuery is reported (`WITH OFFSET` counts from 0); PostgreSQL `TO_CHAR`
-  `Day` and `Dy` become `%A` and `%a` towards DuckDB (blank padding and upper case are reported); Databricks
+  `Day` and `Dy`, also after `FM`, become `%A` and `%a` towards DuckDB (blank padding and upper case are reported); Databricks
   `last(x, true)` becomes `LAST(x) FILTER(WHERE NOT x IS NULL)`.
 - Databricks generators read in `FROM` or `LATERAL` name their columns for DuckDB: `explode(a) AS t` is
   `UNNEST(a) AS t(col)` (a map: `key`, `value`); `explode_outer`, `inline`, and `inline_outer` in `FROM` or `LATERAL`
-  are unnested too; `LATERAL VIEW inline_outer(..)` is not.
+  are unnested too; `LATERAL VIEW inline_outer(..)` is not. The outer forms name the list twice, and are left
+  where it holds a query, as is `last(x, true)`.
   <https://docs.databricks.com/aws/en/sql/language-manual/functions/explode>
 - Backslash escapes a `LIKE` pattern by default in Spark, Databricks and PostgreSQL, not in DuckDB: a pattern with a
   literal or raw backslash gets `ESCAPE '\'` towards DuckDB, and DuckDB's own literals which are pattern text (also
   through `||`, `concat`, `CASE` and `coalesce`) have their backslashes doubled. What a column or another function
   gives is not handled. <https://docs.databricks.com/aws/en/sql/language-manual/functions/like>
 - Spark and Databricks bind `<<`/`>>` above `&` above `^` above `|`; DuckDB and PostgreSQL read `&`, `|`, `<<` and `>>`
-  from left to right. The source's grouping is parenthesized for another dialect.
+  from left to right. The source's grouping is parenthesized for another dialect; in chains of hundreds of
+  operators not all of it, which is reported.
   <https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-functions-builtin#operator-precedence>
 
 sqlglot's tests pin the `TRUNC(x, 'DAY')` and the copied lambda index, so `tests/conformance/deviations.json` lists both.
