@@ -668,3 +668,23 @@ def test_rint_is_a_double(sql, value):
 )
 def test_integer_division_of_fractions_is_a_double(sql):
     assert "CAST(RINT(" in spark(f"SELECT {sql} FROM t")
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "CAST(a + b AS INT)",
+        "CAST(a * 2 - -b AS BIGINT)",
+        "CAST((a % 3) + 'x' AS INT)",
+        "CAST(a / b AS INT)",
+        "CAST(a + 1.5 AS INT)",
+        "CAST(a + 1e2 AS INT)",
+        "CAST(COALESCE(a, 0.5) AS INT)",
+    ],
+)
+def test_integer_cast_is_the_same_however_it_is_written(sql):
+    # pretty printing takes the longer way
+    for read, write in (("duckdb", "databricks"), ("databricks", "duckdb")):
+        short = ferrosql.transpile(f"SELECT {sql} FROM t", read=read, write=write)[0]
+        pretty = ferrosql.transpile(f"SELECT {sql} FROM t", read=read, write=write, pretty=True)[0]
+        assert "".join(pretty.split()) == "".join(short.split())

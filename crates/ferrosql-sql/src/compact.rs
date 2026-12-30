@@ -1283,6 +1283,27 @@ impl Parser<'_> {
     }
 
     /// A number without a suffix.
+    /// Whether nothing in `id` shows a fraction: an integer cast of it is written as it is.
+    fn whole(&self, mut id: Id) -> bool {
+        loop {
+            let node = self.nodes[id as usize];
+            match node.kind {
+                N::Column | N::Constant => return true,
+                N::Literal => {
+                    let token = self.tokens[node.tok as usize];
+                    let text = &self.source[token.start as usize..][..usize::from(token.len)];
+                    return token.kind == T::String
+                        || !text.iter().any(|byte| matches!(byte, b'.' | b'e' | b'E'));
+                }
+                // not a tuple
+                N::Paren if self.nodes[node.a as usize].next == NONE => id = node.a,
+                N::Neg => id = node.a,
+                N::Binary if node.at != T::Slash as u8 && self.whole(node.b) => id = node.a,
+                _ => return false,
+            }
+        }
+    }
+
     fn number(&mut self) -> Option<Id> {
         if self.token().at != 0 {
             return None;
@@ -1392,7 +1413,7 @@ impl Parser<'_> {
                     TYPES[usize::from(ty)],
                     "INT" | "INTEGER" | "BIGINT" | "SMALLINT" | "TINYINT"
                 );
-                if integer && self.nodes[value as usize].kind != N::Column {
+                if integer && !self.whole(value) {
                     return None;
                 }
                 let found = self.push(N::Cast, 0, 0, value, args);
