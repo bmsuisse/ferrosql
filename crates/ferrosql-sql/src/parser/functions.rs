@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use super::query::TableArgs;
 use super::{Parser, Res, token_get, upper_buf, upper_is, upper_text, with_upper};
-use crate::ast::{Ast, DType, Kind, NodeId, Value};
+use crate::ast::{Ast, DType, IS_DATE, Kind, NodeId, Value};
 use crate::dialects::{Entry, TokenSet};
 use crate::overrides::Overrides;
 use crate::parsers::{FunctionFn, Key, Table, ported};
@@ -184,7 +184,11 @@ impl Parser {
                 && let Some(kind) = tables.no_paren_functions.get(token_type)
             {
                 self.advance();
-                return node!(self, kind).map(Some);
+                let node = node!(self, kind)?;
+                if kind == Kind::CurrentDate && self.dialect.data.name == "oracle" {
+                    self.ast[node].meta.insert(IS_DATE.into(), false);
+                }
+                return Ok(Some(node));
             }
             return Ok(None);
         }

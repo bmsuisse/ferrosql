@@ -362,7 +362,8 @@ Statements which sqlglot changes without a word, kept by ferrosql:
 - T-SQL `CURRENT_DATE` is `CAST(GETDATE() AS DATE)` where a `date` is certainly accepted: a column of the result,
   a comparison, a cast to text, `DATEADD` / `DATETRUNC` of days or more. There, days added to it or to a
   cast to `DATE` are `DATEADD`, as a `date` has no `+` / `-`, and a difference of two such dates is `DATEDIFF`
-  anywhere. Elsewhere it stays `GETDATE()`, a `datetime`.
+  anywhere. Elsewhere it stays `GETDATE()`, a `datetime`, also where a query groups by it, after `DISTINCT`, and
+  from Oracle, whose `CURRENT_DATE` has a time.
 - Fabric `CLUSTER BY` of a table stays inside `WITH (..)`.
 - Databricks keeps `CREATE TEMPORARY TABLE`, also `AS SELECT`, and adds no `USING`, which it rejects there
   (<https://docs.databricks.com/aws/en/tables/temporary-tables>). `ON COMMIT PRESERVE ROWS` is what it does anyway and

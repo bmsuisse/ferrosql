@@ -566,3 +566,34 @@ def test_analysis_sees_the_query_of_a_replace_and_a_flow(sql: str) -> None:
     ferrosql.query_blocks(sql, dialect="databricks")
     result = ferrosql.partial_lineage(sql, dialect="databricks")
     assert [column.name for column in result.columns] == ["a"]
+
+
+@pytest.mark.parametrize(
+    ("read", "sql", "out"),
+    [
+        (
+            "postgres",
+            "SELECT CURRENT_DATE + n, COUNT(*) FROM t GROUP BY CURRENT_DATE + n",
+            "SELECT GETDATE() + n, COUNT_BIG(*) FROM t GROUP BY GETDATE() + n",
+        ),
+        (
+            "postgres",
+            "SELECT CAST(CURRENT_DATE + n AS VARCHAR(20)) AS a FROM t GROUP BY CURRENT_DATE + n HAVING CURRENT_DATE + n > '2024-01-01'",
+            "SELECT CAST(GETDATE() + n AS VARCHAR(20)) AS a FROM t GROUP BY GETDATE() + n HAVING GETDATE() + n > '2024-01-01'",
+        ),
+        (
+            "postgres",
+            "SELECT n, COUNT(*) FROM t WHERE d >= CURRENT_DATE - 7 GROUP BY n",
+            "SELECT n, COUNT_BIG(*) FROM t WHERE d >= DATEADD(DAY, -7, CAST(GETDATE() AS DATE)) GROUP BY n",
+        ),
+        (
+            "duckdb",
+            "SELECT DISTINCT CURRENT_DATE + n FROM t",
+            "SELECT DISTINCT GETDATE() + n FROM t",
+        ),
+        ("oracle", "SELECT * FROM t WHERE ts <= CURRENT_DATE", "SELECT * FROM t WHERE ts <= GETDATE()"),
+        ("oracle", "SELECT CURRENT_DATE - 1 FROM t", "SELECT GETDATE() - 1 FROM t"),
+    ],
+)
+def test_tsql_keeps_getdate_where_a_date_would_differ(read: str, sql: str, out: str) -> None:
+    assert ferrosql.transpile(sql, read=read, write="tsql")[0] == out

@@ -80,6 +80,8 @@ pub const FROM_DUCKDB: &str = "from_duckdb";
 
 /// The same for a call or type written in Spark or Databricks.
 pub const FROM_SPARK: &str = "from_spark";
+/// Whether T-SQL may write a value as a `date`: not Oracle's `CURRENT_DATE`, which has a time.
+pub const IS_DATE: &str = "is_tsql_date";
 /// A `TABLESAMPLE SYSTEM` which Databricks read, where it means blocks and not rows.
 pub const BLOCK_SAMPLE: &str = "block_sample";
 /// The `MASK f` of a column, which hides what it holds.

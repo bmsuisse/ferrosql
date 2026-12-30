@@ -1,6 +1,6 @@
 use crate::ast::{
-    DType, FROM_DUCKDB, FROM_SPARK, GROUP_SYNTAX, GROUPED, GroupSyntax, Kind, MASK_CLAUSE, NodeId,
-    UNREACHED_TABLE, VALUE_WORD, VALUE_WORDS, Value, nodes,
+    DType, FROM_DUCKDB, FROM_SPARK, GROUP_SYNTAX, GROUPED, GroupSyntax, IS_DATE, Kind, MASK_CLAUSE,
+    NodeId, UNREACHED_TABLE, VALUE_WORD, VALUE_WORDS, Value, nodes,
 };
 use crate::dialects::GeneratorClass;
 
@@ -12,7 +12,6 @@ use crate::tokens::TokenType;
 
 /// Meta keys of T-SQL date arithmetic: `CURRENT_DATE` is below, and the node is a date.
 const HOLDS_DATE: &str = "holds_current_date";
-const IS_DATE: &str = "is_tsql_date";
 const TAKES_DATE: &str = "takes_tsql_date";
 
 /// `pg_get_keywords()` of PostgreSQL 18, categories R and T: no plain name (docs/fixes.md).
@@ -135,9 +134,7 @@ impl Generator {
         }
         match (self.dialect.data.name, self.ast[id].kind) {
             // `CURRENT_DATE` needs SQL Server 2025, and `GETDATE()` is a datetime
-            ("tsql" | "fabric", Kind::CurrentDate)
-                if self.ast.child(id, "this").is_none() && self.takes_a_date(id) =>
-            {
+            ("tsql" | "fabric", Kind::CurrentDate) if self.is_date(id) && self.takes_a_date(id) => {
                 return Some(Ok("CAST(GETDATE() AS DATE)".to_owned()));
             }
             // SQL Server has no `+` or `-` on a date
@@ -418,8 +415,15 @@ impl Generator {
             Some((parent, kind)) => match kind {
                 Kind::Paren | Kind::Alias => self.takes_a_date(parent),
                 // a column of the result; one of a subquery may be computed with
-                Kind::Select => self.ast[parent].parent.is_none(),
-                Kind::Cast | Kind::TryCast => self.ast.is_type(parent, TEXT_TYPES),
+                Kind::Select => {
+                    // `ORDER BY` repeats what `DISTINCT` selects
+                    self.ast[parent].parent.is_none()
+                        && self.ast.child(parent, "distinct").is_none()
+                        && !self.groups_by_today(id)
+                }
+                Kind::Cast | Kind::TryCast => {
+                    self.ast.is_type(parent, TEXT_TYPES) && !self.groups_by_today(id)
+                }
                 Kind::Add | Kind::Sub if self.is_date(parent) => self.takes_a_date(parent),
                 // the other side of a `DATEDIFF`
                 Kind::Sub => ["this", "expression"].iter().all(|key| {
@@ -436,11 +440,26 @@ impl Generator {
                         })
                         && self.takes_a_date(parent)
                 }
-                _ => kind != Kind::Is && self.ast.is(parent, Kind::Predicate),
+                _ => {
+                    kind != Kind::Is
+                        && self.ast.is(parent, Kind::Predicate)
+                        && !self.groups_by_today(id)
+                }
             },
         };
         self.ast[id].meta.insert(TAKES_DATE.into(), known);
         known
+    }
+
+    /// Whether the query of `id` groups by `CURRENT_DATE`: it must be written the same everywhere.
+    fn groups_by_today(&self, id: NodeId) -> bool {
+        self.ast
+            .find_ancestor(id, &[Kind::Select])
+            .and_then(|select| self.ast.child(select, "group"))
+            .is_some_and(|group| {
+                let mut dates = self.ast.find_all(group, &[Kind::CurrentDate], true);
+                dates.next().is_some()
+            })
     }
 
     /// A number of days. A column is one when added, as two dates cannot be.
