@@ -758,7 +758,9 @@ pub(crate) fn modules(tokens: &[Token]) -> (Vec<Range<usize>>, Vec<usize>) {
             {
                 body += 1;
             }
-            is(tokens, i, "AS") && (follows(tokens, body) || is(tokens, body, "BEGIN"))
+            // `AS THROW` is no alias here
+            let starts = follows(tokens, body) || is(tokens, body, "BEGIN");
+            is(tokens, i, "AS") && (starts || is(tokens, body, "THROW"))
         });
         let read = head.filter(|&head| {
             (head..done).any(|i| {

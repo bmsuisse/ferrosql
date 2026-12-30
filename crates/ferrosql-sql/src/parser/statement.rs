@@ -200,7 +200,8 @@ impl Parser {
                 TokenType::DOT | TokenType::EQ | TokenType::L_PAREN
             )
             // `EXPLAIN` and the other command words of the tokenizer
-            && (self.script && token_type == TokenType::COMMAND
+            // `THROW` where a statement stands is none but the statement
+            && (self.script && (token_type == TokenType::COMMAND || upper_is(&self.curr().text, "THROW"))
                 || crate::parsers::tsql::starter(&self.tokens, self.index as usize)
                     .is_some_and(|word| !grammar.contains(&word)))
         {

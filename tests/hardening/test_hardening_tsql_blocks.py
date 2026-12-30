@@ -1025,3 +1025,8 @@ def test_a_word_which_is_not_reserved_is_an_alias(sql, want, word):
     found = trees(sql.format(word))
     assert [shape(tree) for tree in found] == want
     assert [alias.alias for alias in found[0].find_all(exp.Alias)] == [word]
+
+
+@pytest.mark.parametrize("head", ["ALTER PROCEDURE p @z INT WITH RECOMPILE AS", "CREATE PROCEDURE p AS"])
+def test_throw_is_a_module_body(head):
+    assert destructive(f"{head} THROW; DROP TABLE u") == ["Drop"]
