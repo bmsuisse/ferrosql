@@ -580,14 +580,19 @@ pub(crate) fn starter(tokens: &[Token], i: usize) -> Option<&'static str> {
         "FETCH" => {
             is(tokens, i + 2, "FROM") || !(is(tokens, i + 3, "ROWS") || is(tokens, i + 3, "ROW"))
         }
-        // Not reserved: `THROW` alone or before an `END`, unless it is `AS throw`, or with its number
+        // Not reserved: with its number, or alone after a `;`, a block's start or on a line of its
+        // own, as `FROM t throw` names the table
         "THROW" => {
-            let alias = i > 0 && tokens[i - 1].token_type == TokenType::ALIAS;
-            next.is_none_or(|next| match next.token_type {
-                TokenType::SEMICOLON | TokenType::END => !alias,
+            let own = i == 0 || tokens[i - 1].line < token.line || {
+                use TokenType::{BEGIN, END, SEMICOLON};
+                matches!(tokens[i - 1].token_type, SEMICOLON | BEGIN | END)
+                    || is(tokens, i - 1, "CATCH")
+            };
+            next.map_or(own, |next| match next.token_type {
+                TokenType::SEMICOLON | TokenType::END => own,
                 TokenType::NUMBER => true,
                 _ => next.text.as_bytes().first() == Some(&b'@'),
-            }) && !(alias && next.is_none())
+            })
         }
         // A common table, not `WITH (NOLOCK)`
         "WITH" => {

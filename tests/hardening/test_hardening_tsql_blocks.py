@@ -1072,3 +1072,9 @@ def test_one_statement_of_several_queries(sql):
 def test_what_is_left_open_hides_no_later_statement(bad, level):
     pieces = list(ferrosql.iter_statements(f"{bad}\nDROP TABLE u;", "tsql", error_level=level))
     assert [tree.sql("tsql") for tree in pieces[-1].expressions if tree][-1] == "DROP TABLE u"
+
+
+@pytest.mark.parametrize("sql", ["SELECT * FROM t throw", "SELECT * FROM t throw;", "BEGIN SELECT * FROM t throw END"])
+def test_throw_may_name_a_table(sql):
+    [tree] = trees(sql)
+    assert [table.alias for table in tree.find_all(exp.Table)] == ["throw"]
