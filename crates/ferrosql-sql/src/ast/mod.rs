@@ -80,6 +80,8 @@ pub const FROM_DUCKDB: &str = "from_duckdb";
 
 /// The same for a call or type written in Spark or Databricks.
 pub const FROM_SPARK: &str = "from_spark";
+/// On `TimeToStr`: the format is PostgreSQL's `TO_CHAR`, converted.
+pub const FROM_POSTGRES: &str = "from_postgres";
 /// On an `Unnest` written `WITH ORDINALITY`, which counts from 1.
 pub const ORDINALITY: &str = "ordinality";
 /// Whether T-SQL may write a value as a `date`: not Oracle's `CURRENT_DATE`, which has a time.

@@ -4,7 +4,7 @@ use super::{
     from_args,
 };
 use crate::ast::nodes;
-use crate::ast::{DType, Kind, NodeId, Value};
+use crate::ast::{DType, FROM_POSTGRES, Kind, NodeId, Value};
 use crate::dialects::helpers;
 use crate::errors::SqlglotError;
 use crate::expressions::Name;
@@ -207,7 +207,11 @@ fn function(name: &str) -> Option<FunctionFn> {
         "LIKE" => |p, args| Ok(helpers::build_like(&mut p.ast, &args, Kind::Like, false)),
         "MAKE_INTERVAL" => build_make_interval,
         "REGEXP_REPLACE" => build_regexp_replace,
-        "TO_CHAR" => |p, args| Ok(formatted_time(p, &args, Kind::TimeToStr)),
+        "TO_CHAR" => |p, args| {
+            let formatted = formatted_time(p, &args, Kind::TimeToStr);
+            p.ast[formatted].meta.insert(FROM_POSTGRES.into(), true);
+            Ok(formatted)
+        },
         "TO_DATE" => |p, args| Ok(formatted_time(p, &args, Kind::StrToDate)),
         "TO_TIMESTAMP" => |p, args| {
             // TO_TIMESTAMP accepts either a single double argument or (text, text)

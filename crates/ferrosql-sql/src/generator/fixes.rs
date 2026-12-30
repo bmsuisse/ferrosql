@@ -1,6 +1,7 @@
 use crate::ast::{
-    DType, FROM_DUCKDB, FROM_SPARK, GROUP_SYNTAX, GROUPED, GroupSyntax, IS_DATE, KNOWN_UNIT, Kind,
-    LIKE_ESCAPE, MASK_CLAUSE, NodeId, UNREACHED_TABLE, VALUE_WORD, VALUE_WORDS, Value, nodes,
+    DType, FROM_DUCKDB, FROM_POSTGRES, FROM_SPARK, GROUP_SYNTAX, GROUPED, GroupSyntax, IS_DATE,
+    KNOWN_UNIT, Kind, LIKE_ESCAPE, MASK_CLAUSE, NodeId, UNREACHED_TABLE, VALUE_WORD, VALUE_WORDS,
+    Value, nodes,
 };
 use crate::dialects::GeneratorClass;
 
@@ -1821,7 +1822,7 @@ impl Generator {
                 self.spell_unit(id)
             }
             Kind::IgnoreNulls => self.last_value_of_all(id),
-            Kind::TimeToStr if !marked(id) => {
+            Kind::TimeToStr if self.ast[id].meta.get(FROM_POSTGRES).truthy() => {
                 self.day_names(id)?;
                 Ok(None)
             }
@@ -2402,8 +2403,14 @@ impl Generator {
         if !written.contains("%u") {
             return Ok(());
         }
-        // `FM` asks for no padding, `%A` never pads.
-        let mut names = written.replace("FM%uay", "%A").replace("%uy", "%a");
+        // `FM` asks for no padding, `%A` and `%a` never pad.
+        let mut names = written.to_owned();
+        for fm in ["FM", "fm"] {
+            names = names
+                .replace(&format!("{fm}%uay"), "%A")
+                .replace(&format!("{fm}%uy"), "%a");
+        }
+        names = names.replace("%uy", "%a");
         if ["%uay", "%uAY", "%uY"]
             .iter()
             .any(|name| names.contains(name))
