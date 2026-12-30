@@ -5,6 +5,7 @@ pub mod index;
 pub mod mcp;
 pub mod meta;
 pub mod meta_sync;
+pub mod notebook;
 mod shapes;
 mod terminal;
 pub mod trace;

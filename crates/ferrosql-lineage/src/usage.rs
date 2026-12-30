@@ -17,6 +17,7 @@ use serde::Serialize;
 use crate::analyze::{self, ColumnInfo, LineageGraph};
 use crate::mcp::truncate_utf8;
 use crate::meta;
+use crate::notebook::NotebookPlace;
 use crate::trace::{MAX_EXPR_BYTES, lookup_graph_schema};
 use crate::writes::{self, Effect};
 
@@ -29,6 +30,9 @@ pub struct UsedBy {
     pub file: String,
     pub clause: &'static str,
     pub expression: String,
+    /// The cell of a notebook, from 1.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cell: Option<usize>,
 }
 
 /// A place which may read the column, but that cannot be determined.
@@ -39,6 +43,9 @@ pub struct UsedByUnknown {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub expression: String,
     pub reason: String,
+    /// The cell of a notebook, from 1.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cell: Option<usize>,
 }
 
 #[derive(Default)]
@@ -121,6 +128,7 @@ pub(crate) fn all_used_by(
                 && !(*defines && *clause == "select" && in_output)
             {
                 used.push(UsedBy {
+                    cell: None,
                     table: reader.clone(),
                     file: file.clone(),
                     clause,
@@ -136,6 +144,7 @@ pub(crate) fn all_used_by(
             });
         if star {
             unknown.push(UsedByUnknown {
+                cell: None,
                 table: reader.clone(),
                 file: file.clone(),
                 expression: "*".to_owned(),
@@ -145,6 +154,7 @@ pub(crate) fn all_used_by(
         for (source, expression, reason) in &usage.whole {
             if source == table {
                 unknown.push(UsedByUnknown {
+                    cell: None,
                     table: reader.clone(),
                     file: file.clone(),
                     expression: expression.clone(),
@@ -155,6 +165,7 @@ pub(crate) fn all_used_by(
         for (name, expression, reason) in &usage.unknown {
             if name == "*" || name.eq_ignore_ascii_case(column) {
                 unknown.push(UsedByUnknown {
+                    cell: None,
                     table: reader.clone(),
                     file: file.clone(),
                     expression: expression.clone(),
@@ -188,6 +199,7 @@ pub(crate) fn table_unknown(graph: &LineageGraph, table: &str) -> Vec<UsedByUnkn
         if let Some(reason) = &file_usage(graph, reader).failed {
             failed.insert(reader.as_str());
             unknown.push(UsedByUnknown {
+                cell: None,
                 table: reader.clone(),
                 file,
                 expression: String::new(),
@@ -198,6 +210,7 @@ pub(crate) fn table_unknown(graph: &LineageGraph, table: &str) -> Vec<UsedByUnkn
     unknown.extend(unlinked_unknown(graph, table));
     for file in graph.hooks_naming(table) {
         unknown.push(UsedByUnknown {
+            cell: None,
             table: String::new(),
             file: file.clone(),
             expression: String::new(),
@@ -207,6 +220,7 @@ pub(crate) fn table_unknown(graph: &LineageGraph, table: &str) -> Vec<UsedByUnkn
     for (reader, name) in graph.mentioned_as_other(table) {
         if let Some(file) = file_of(reader) {
             unknown.push(UsedByUnknown {
+                cell: None,
                 table: reader.clone(),
                 file,
                 expression: String::new(),
@@ -219,13 +233,32 @@ pub(crate) fn table_unknown(graph: &LineageGraph, table: &str) -> Vec<UsedByUnkn
             continue;
         }
         unknown.push(UsedByUnknown {
+            cell: None,
             table: id.clone(),
             file: file.clone().unwrap_or_default(),
             expression: String::new(),
             reason: why.clone(),
         });
     }
+    unknown.extend(graph.notebooks_reading(table).iter().map(notebook_unknown));
+    unknown.extend(graph.notebook_gaps().iter().map(notebook_unknown));
     unknown
+}
+
+/// A notebook as what may read a column: which columns it reads is not followed. A notebook is
+/// no table, and the entry has no expression, as none of those which hold for every column.
+pub(crate) fn notebook_unknown(place: &NotebookPlace) -> UsedByUnknown {
+    let reason = match place.reason.as_str() {
+        "" => "a notebook reads the table; its columns are not followed",
+        reason => reason,
+    };
+    UsedByUnknown {
+        table: String::new(),
+        file: place.file.clone(),
+        expression: String::new(),
+        reason: reason.to_owned(),
+        cell: place.cell,
+    }
 }
 
 /// The consumers whose reads of `table` cannot be followed by column: those not linked because a
@@ -235,6 +268,7 @@ pub(crate) fn unlinked_unknown(graph: &LineageGraph, table: &str) -> Vec<UsedByU
     let mut push = |id: &str, reason: String| {
         if let Some(file) = graph.table(id).and_then(|t| t.file.clone()) {
             unknown.push(UsedByUnknown {
+                cell: None,
                 table: id.to_owned(),
                 file,
                 expression: String::new(),

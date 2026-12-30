@@ -5,6 +5,7 @@ use serde::Serialize;
 
 use crate::analyze::{self, Coverage, LineageGraph};
 use crate::mcp::truncate_utf8;
+use crate::notebook::NotebookPlace;
 use crate::trace::find_column;
 use crate::usage::{self, UsedBy, UsedByUnknown};
 
@@ -204,8 +205,11 @@ pub struct CodebaseSummary {
     pub error_tables: Vec<ErrorTable>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub ambiguous_names: Vec<AmbiguousName>,
+    /// Notebooks which are not read, and the places of notebooks which may read any table.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notebook_gaps: Vec<NotebookPlace>,
     pub coverage: Coverage,
-    /// Into `error_tables` and `ambiguous_names`.
+    /// Into `error_tables`, `ambiguous_names` and `notebook_gaps`.
     pub offset: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_offset: Option<usize>,
@@ -217,11 +221,13 @@ impl CodebaseSummary {
         self.offset = offset;
         page(&mut self.error_tables, offset, MAX_ERROR_TABLES);
         page(&mut self.ambiguous_names, offset, MAX_ERROR_TABLES);
+        page(&mut self.notebook_gaps, offset, MAX_ERROR_TABLES);
         self.next_offset = next_offset(
             offset,
             &[
                 (self.error_tables.len(), self.errors),
                 (self.ambiguous_names.len(), self.coverage.ambiguous_names),
+                (self.notebook_gaps.len(), self.coverage.notebook_gaps),
             ],
         );
     }
@@ -500,13 +506,33 @@ pub(crate) fn impact(
         (used_by, used_by_unknown) = usage::all_used_by(graph, &info.id, &col);
     }
 
-    let mut listed: HashSet<(String, String)> = used_by_unknown
-        .iter()
-        .map(|u| (u.table.clone(), u.reason.clone()))
-        .collect();
-    for id in std::iter::once(&info.id).chain(affected_tables.iter().map(|t| &t.id)) {
-        for found in usage::unlinked_unknown(graph, id) {
-            if listed.insert((found.table.clone(), found.reason.clone())) {
+    let key = |u: &UsedByUnknown| (u.table.clone(), u.reason.clone(), u.file.clone(), u.cell);
+    let mut listed: HashSet<_> = used_by_unknown.iter().map(key).collect();
+    let mut shown = HashSet::new();
+    let ids = std::iter::once(&info.id).chain(affected_tables.iter().map(|t| &t.id));
+    for id in ids {
+        let mut found = usage::unlinked_unknown(graph, id);
+        for place in graph.notebooks_reading(id) {
+            // a notebook which names a table reads it; of a column that is not known
+            if column.is_none() && place.reason.is_empty() {
+                if shown.insert((&place.file, place.cell, &place.expression)) {
+                    used_by.push(UsedBy {
+                        table: String::new(),
+                        file: place.file.clone(),
+                        clause: "notebook",
+                        expression: place.expression.clone(),
+                        cell: place.cell,
+                    });
+                }
+            } else {
+                found.push(usage::notebook_unknown(place));
+            }
+        }
+        if column.is_none() {
+            found.extend(graph.notebook_gaps().iter().map(usage::notebook_unknown));
+        }
+        for found in found {
+            if listed.insert(key(&found)) {
                 used_by_unknown.push(found);
             }
         }
@@ -638,6 +664,7 @@ pub(crate) fn codebase_summary(graph: &LineageGraph) -> CodebaseSummary {
                 tables: tables.clone(),
             })
             .collect(),
+        notebook_gaps: graph.notebook_gaps().to_vec(),
         coverage: graph.coverage(),
         offset: 0,
         next_offset: None,

@@ -1858,3 +1858,198 @@ fn columns_go_through_pivot_and_unpivot() {
     let found = columns_of(&dir, "duckdb", sql);
     assert!(found.iter().all(|c| c.ends_with('?')), "{found:?}");
 }
+
+/// A notebook with a code cell for each of `cells`.
+fn notebook(cells: &[&str]) -> String {
+    let cells: Vec<_> = cells
+        .iter()
+        .map(|source| {
+            serde_json::json!({
+                "cell_type": "code",
+                "metadata": {},
+                // what a cell printed is not read
+                "outputs": [{"text": "spark.table(\"core.output_only\")"}],
+                "source": source.split_inclusive('\n').collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    serde_json::json!({"cells": cells, "metadata": {}, "nbformat": 4}).to_string()
+}
+
+/// The notebooks `impact` of `table` lists, as `file#cell`, and why others may read it.
+fn notebooks_of(
+    graph: &ferrosql_lineage::analyze::LineageGraph,
+    table: &str,
+) -> (Vec<String>, Vec<String>) {
+    let impact = graph.impact(table, None, 16).expect(table);
+    let at = |file: &str, cell: Option<usize>| format!("{file}#{}", cell.unwrap_or(0));
+    let mut used: Vec<String> = impact.used_by.iter().map(|u| at(&u.file, u.cell)).collect();
+    used.sort();
+    let mut unknown: Vec<String> = impact
+        .used_by_unknown
+        .iter()
+        .map(|u| format!("{} {}", at(&u.file, u.cell), u.reason))
+        .collect();
+    unknown.sort();
+    assert_eq!(impact.coverage.complete, unknown.is_empty(), "{table}");
+    (used, unknown)
+}
+
+#[test]
+fn a_notebook_is_a_consumer() {
+    let cell = "spark.sql(\"select id from core.fact_a\")";
+    let (_dir, graph) = scan(
+        "notebook",
+        &[
+            ("gold/core/fact/a.sql", "select 1 as id"),
+            ("gold/core/fact/n.ipynb", &notebook(&[cell])),
+        ],
+    );
+    let (used, unknown) = notebooks_of(&graph, "core.fact_a");
+    assert_eq!(used, ["gold/core/fact/n.ipynb#1"]);
+    assert_eq!(unknown, [""; 0]);
+    // which columns it reads is not followed
+    let impact = graph.impact("core.fact_a", Some("id"), 16).unwrap();
+    assert!(impact.used_by.is_empty() && !impact.coverage.complete);
+    let found = &impact.used_by_unknown[0];
+    assert_eq!(
+        (found.file.as_str(), found.cell),
+        ("gold/core/fact/n.ipynb", Some(1))
+    );
+}
+
+#[test]
+fn the_tables_a_notebook_reads_are_found() {
+    let reads = [
+        "spark.sql(\"select id from core.a\")",
+        "spark.sql('''\nselect id\nfrom core.a\n''')",
+        "df = spark.sql(\n    \"select id \"  # the columns\n    r\"from core.a\"\n)",
+        "query = \"\"\"select id from core.a\"\"\"\nspark.sql(query)",
+        "spark.table(\"core.a\").show()",
+        "spark.read.table('core.a')",
+        "spark.read.format(\"delta\").option(\"x\", f(1)).table('core.a')",
+        "DeltaTable.forName(spark, \"core.a\")",
+        "%sql\nselect id from core.a",
+        "%%sql\nwith x as (select id from core.a) select * from x",
+        "%sql select id from core.a",
+        "%sql select id\nfrom core.a",
+        "x = 1\n%sql select id from core.a",
+        "rows = %sql select id from core.a",
+        "%%sparksql\nselect id from core.a",
+        "%%time\nspark.table(\"core.a\")",
+        "spark.sql(sqlQuery=\"select id from `core`.`a`\")",
+        "spark.sql(f\"select '{{}}' from core.a\")",
+    ];
+    for source in reads {
+        let dir = TempDir::new("ferrosql-lineage-notebook-reads");
+        dir.write("core.a.sql", "select 1 as id");
+        dir.write("n.ipynb", &notebook(&[source]));
+        let (graph, _) = analyze(&dir.0).unwrap();
+        let found = notebooks_of(&graph, "core.a");
+        assert_eq!(found, (vec!["n.ipynb#1".to_owned()], vec![]), "{source}");
+    }
+    let nothing = [
+        "# spark.sql(query)",
+        "text = \"spark.sql(query)\"\n'''\nspark.table(name)\n'''",
+        "%md\nspark.table(name)",
+        "%pip install sql",
+        "spark.sql(\"select 1\")",
+        "spark.createDataFrame(rows).write.saveAsTable(\"core.b\")",
+    ];
+    for source in nothing {
+        let dir = TempDir::new("ferrosql-lineage-notebook-nothing");
+        dir.write("core.a.sql", "select 1 as id");
+        dir.write("n.ipynb", &notebook(&[source]));
+        let (graph, _) = analyze(&dir.0).unwrap();
+        let found = notebooks_of(&graph, "core.a");
+        assert_eq!(found, (vec![], vec![]), "{source}");
+    }
+}
+
+#[test]
+fn what_a_notebook_builds_at_run_time_is_unknown() {
+    let built = [
+        "spark.sql(f\"select id from {table}\")",
+        "spark.sql(\"select id from \" + table)",
+        "spark.sql(\"select id from {}\".format(table))",
+        "spark.sql(\"select id from {t}\", t=df)",
+        "spark.sql(query)",
+        "query = \"select 1\"\nif full:\n    query = \"select id from core.a\"\nspark.sql(query)",
+        "def run(query):\n    spark.sql(query)\nquery = \"select 1\"",
+        "spark.table(name)",
+        "spark.read.table(f\"core.{name}\")",
+        "run = spark.sql",
+        "spark.sql(\"select id from ${table}\")",
+        "%sql\nselect id from identifier(:name)",
+        "%sql\nthis is not sql (",
+        "%scala\nspark.table(name)",
+        "%%configure\n{\"spark\": 1}",
+        "spark.sql(\"select id from",
+    ];
+    for source in built {
+        let dir = TempDir::new("ferrosql-lineage-notebook-built");
+        dir.write("core.a.sql", "select 1 as id");
+        dir.write("n.ipynb", &notebook(&["x = 1", source]));
+        let (graph, _) = analyze(&dir.0).unwrap();
+        let (used, unknown) = notebooks_of(&graph, "core.a");
+        assert_eq!(used, [""; 0], "{source}");
+        assert!(!unknown.is_empty(), "{source}");
+        assert!(
+            unknown.iter().all(|u| u.starts_with("n.ipynb#2 ")),
+            "{source}: {unknown:?}"
+        );
+        assert!(!graph.coverage().complete, "{source}");
+    }
+}
+
+#[test]
+fn a_notebook_which_cannot_be_read_is_named() {
+    let dir = TempDir::new("ferrosql-lineage-notebook-broken");
+    dir.write("core.a.sql", "select 1 as id");
+    dir.write("broken.ipynb", "{\"cells\": [");
+    dir.write("deep.ipynb", &"[".repeat(100_000));
+    dir.write("old.ipynb", "{\"worksheets\": []}");
+    dir.write("big.ipynb", &notebook(&[&"#".repeat(2 << 20)]));
+    let (graph, _) = analyze(&dir.0).unwrap();
+    assert_eq!(graph.coverage().notebook_gaps, 4);
+    let summary = graph.codebase_summary();
+    let named: Vec<&str> = summary
+        .notebook_gaps
+        .iter()
+        .map(|g| g.file.as_str())
+        .collect();
+    assert_eq!(
+        named,
+        ["big.ipynb", "broken.ipynb", "deep.ipynb", "old.ipynb"]
+    );
+    assert!(
+        summary
+            .notebook_gaps
+            .iter()
+            .all(|g| g.reason.starts_with("the notebook is not read"))
+    );
+    assert_eq!(notebooks_of(&graph, "core.a").1.len(), 4);
+}
+
+#[test]
+fn a_notebook_reads_downstream_and_unlinked_tables() {
+    let (_dir, graph) = scan(
+        "notebook-down",
+        &[
+            ("core.a.sql", "select 1 as id"),
+            ("core.b.sql", "select id from core.a"),
+            (
+                "n.ipynb",
+                &notebook(&["spark.table('core.b')", "%sql\nuse core;\nselect * from a"]),
+            ),
+            ("m.ipynb", &notebook(&["spark.table('raw.only_here')"])),
+        ],
+    );
+    let (used, unknown) = notebooks_of(&graph, "core.a");
+    assert_eq!(used, ["n.ipynb#1"]);
+    assert_eq!(
+        unknown,
+        ["n.ipynb#2 a notebook reads a, which may be this table"]
+    );
+    assert_eq!(notebooks_of(&graph, "raw.only_here").0, ["m.ipynb#1"]);
+}

@@ -191,6 +191,7 @@ export function TracePanel({
                     <li key={`${use.table}.${idx}`} className="trace-step">
                       <div className="trace-file mono" title={use.file}>
                         {use.file}
+                        {use.cell && ` cell ${use.cell}`}
                       </div>
                       {use.expression && (
                         <code className="trace-expr mono">{use.expression}</code>

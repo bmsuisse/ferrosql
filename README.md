@@ -329,8 +329,9 @@ command palette (`Cmd/Ctrl+K`), and a column-level graph per table with the SQL 
 
 Pass `--dialect <name>` (default `databricks`) for DuckDB, Postgres, Snowflake, BigQuery, T-SQL, and
 more. Every `summary` and `impact` response includes a machine-readable `coverage` signal
-(`parse_errors`, `write_gaps`, `hook_files`, `ambiguous_names`, `complete`) so you know exactly what
-the static folder scan covered. Check `unresolved`, `used_by_unknown`, `coverage`, and external non-SQL consumers
+(`parse_errors`, `write_gaps`, `hook_files`, `ambiguous_names`, `notebook_gaps`, `complete`) so you know
+exactly what the static folder scan covered. Notebooks (`.ipynb`) in the folder count as consumers of the
+tables they read. Check `unresolved`, `used_by_unknown`, `coverage`, and consumers outside the folder
 before dropping or renaming a column.
 
 ```sh
@@ -375,7 +376,7 @@ Then ask, for example: "Where does `marts.customers.customer_lifetime_value` com
 
 What cannot be traced is marked `unresolved`, not guessed. But statements the parser keeps as raw
 text, files it cannot parse, `.pre_run.sql` / `.post_run.sql` files and anything outside the folder's
-SQL (notebooks, application code, reports) are not read. Check the source before you rename or drop
+SQL and notebooks (application code, reports) are not read. Check the source before you rename or drop
 a column.
 
 The [guide](https://github.com/bmsuisse/ferrosql/blob/main/book/src/lineage-app.md) covers table

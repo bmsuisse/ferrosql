@@ -117,11 +117,14 @@ export interface UsedBy {
   file: string;
   clause: string;
   expression: string;
+  /** Of a notebook, whose `table` is empty. */
+  cell?: number;
 }
 
 export interface UsedByUnknown {
   table: string;
   file: string;
+  cell?: number;
   expression?: string;
   reason: string;
 }

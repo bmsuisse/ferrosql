@@ -2,9 +2,9 @@
 
 ## Scope & Coverage
 
-Static SQL analysis over the scanned folder only. Always inspect `unresolved`, `used_by_unknown`,
-`coverage` (on `summary` and `impact`), and any external non-SQL consumers (notebooks, BI reports,
-application code, other repositories) before dropping or renaming columns.
+Static analysis of the SQL files and [notebooks](#notebooks) in the scanned folder only. Always
+inspect `unresolved`, `used_by_unknown`, `coverage` (on `summary` and `impact`), and any other
+consumers (BI reports, application code, other repositories) before dropping or renaming columns.
 
 A local web app and MCP server for a folder of SQL files (default dialect: Databricks; configurable
 with `--dialect`): table and column lineage, read from the files alone.
@@ -212,8 +212,8 @@ nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and a compati
 
 - `GET /api/health` returns `{ status, version, files, tables, columns, unresolved, errors }`.
 - `GET /api/summary` and `GET /api/impact` include `coverage`: `{ parse_errors, write_gaps,
-  hook_files, ambiguous_names, complete }`, where `complete` is `true` only when `parse_errors == 0`,
-  `write_gaps == 0`, `hook_files == 0`, `ambiguous_names == 0`, and (on `impact`) the queried item
+  hook_files, ambiguous_names, notebook_gaps, complete }`, where `complete` is `true` only when `parse_errors == 0`,
+  `write_gaps == 0`, `hook_files == 0`, `ambiguous_names == 0`, `notebook_gaps == 0`, and (on `impact`) the queried item
   has no `unresolved` or `used_by_unknown` entries.
 - Query bounds: `/api/neighborhood` clamps `up` and `down` to `0..=16`; `/api/impact` clamps `depth`
   to `1..=32`. `/api/impact` also takes `offset` and `limit` (default and max 500) and answers
@@ -267,6 +267,23 @@ table the same file creates, if another file writes to the table, or if a file w
   back to `db.table` when a `db` is present. Referenced tables with no matching SQL file appear as
   `source` nodes with the columns read from them.
 
+## Notebooks
+
+`.ipynb` files are read as consumers of tables, not as tables of their own, and not for columns or for
+what they write. Read are SQL cells (`%sql`, `%%sql`, or a cell or notebook whose language is SQL),
+`spark.sql(..)` with a string literal or a variable which the notebook assigns one string literal
+once, `spark.table(..)`, `spark.read.table(..)` and `DeltaTable.forName(spark, ..)` with a literal,
+in the SQL dialect of the scan. Outputs are not read and nothing is run.
+
+`impact` of a table lists them in `used_by` (`clause` is `notebook`, with `file` and `cell`), also
+those which read a table downstream of it. For a column they are in `used_by_unknown`, as which
+columns they read is not followed. What is built at run time (an f-string, a concatenation, a
+variable assigned twice), SQL which does not parse, a `%scala`, `%r`, `%sh` or other cell magic
+which mentions `spark`, `sql` or `select`, and a notebook which cannot be read (not JSON, or over 1 MiB with its outputs) may
+read any table: it is in `used_by_unknown` of every table with `file`, `cell` and reason, listed in
+`notebook_gaps` of `summary`, and `coverage.complete` is `false`. Calls under another name
+(`sql(..)`, a second name for `spark`, `dlt.read(..)`) and paths (`.load(..)`) are not seen.
+
 ## What `unresolved` means
 
 Files are analyzed in dependency order (cycles are broken by picking nodes with the fewest
@@ -298,8 +315,8 @@ the error message instead of columns.
 - statements the parser keeps as raw text (what they read is not seen),
 - files which cannot be read or parsed (they show `err`),
 - `.pre_run.sql` and `.post_run.sql` files, skipped folders and symlinks,
-- anything which is not SQL in this folder: notebooks, application code, BI reports, grants, other
-  repositories.
+- anything else which is not SQL in this folder: application code, BI reports, grants, other
+  repositories, and what [notebooks](#notebooks) write or read in ways they are not read for.
 
 So before you rename or drop a column or table, search the source for it. An empty `used_by` or
 downstream list is not proof that nobody reads it.

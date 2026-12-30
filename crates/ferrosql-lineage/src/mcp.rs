@@ -96,7 +96,7 @@ struct DuplicatesParams {
 
 #[derive(Deserialize, JsonSchema)]
 struct SummaryParams {
-    /// Entries of `error_tables` and `ambiguous_names` to skip: pass `next_offset` of the previous
+    /// Entries of `error_tables`, `ambiguous_names` and `notebook_gaps` to skip: pass `next_offset` of the previous
     /// answer.
     #[serde(default)]
     offset: Option<usize>,
@@ -587,7 +587,7 @@ impl LineageMcp {
     }
 
     #[tool(
-        description = "Upstream and downstream table and column lineage. Paths follow values into output columns; `used_by` lists where other files read a column in WHERE, JOIN, GROUP BY, window and other non-output positions, so renaming or unused-column questions need both. `used_by_unknown` lists places which cannot be determined; do not treat them as unused. Without `column`, the `used_by_unknown` next to `columns` applies to every column, and while `next_offset` is present more columns follow: call again with it as `offset`. Where `truncated` cuts `used_by`, `used_by_unknown` or downstream paths, `impact` of the column pages through all of them; for cut upstream paths, `trace` lists the sources of each step. Scope & Coverage: static analysis of the folder's SQL files only; check `unresolved`, `used_by_unknown`, `coverage`, and external non-SQL consumers before dropping or renaming columns.",
+        description = "Upstream and downstream table and column lineage. Paths follow values into output columns; `used_by` lists where other files read a column in WHERE, JOIN, GROUP BY, window and other non-output positions, so renaming or unused-column questions need both. `used_by_unknown` lists places which cannot be determined; do not treat them as unused. Without `column`, the `used_by_unknown` next to `columns` applies to every column, and while `next_offset` is present more columns follow: call again with it as `offset`. Where `truncated` cuts `used_by`, `used_by_unknown` or downstream paths, `impact` of the column pages through all of them; for cut upstream paths, `trace` lists the sources of each step. Scope & Coverage: static analysis of the folder's SQL files and notebooks (read at table level) only; check `unresolved`, `used_by_unknown`, `coverage`, and consumers outside the folder before dropping or renaming columns.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -715,7 +715,7 @@ impl LineageMcp {
     }
 
     #[tool(
-        description = "Explain how a column is computed: each step has transformation SQL, kind (source, copy, rename, calculation, aggregation, unresolved), the JOIN/WHERE/GROUP BY which apply, UNION branches with their source tables, and the tables a COUNT(*) counts. Also direct consumers and `used_by` (reads in filters, joins and other non-output positions) of the start column. `steps` follow values only, not columns used to filter or join. Where `truncated` cuts `consumers`, `used_by` or `used_by_unknown`, `impact` of the column pages through all of them; for cut `steps`, trace a column further upstream. Scope & Coverage: static analysis of the folder's SQL files only; check `unresolved`, `used_by_unknown`, `summary.coverage`, and external non-SQL consumers before dropping or renaming columns.",
+        description = "Explain how a column is computed: each step has transformation SQL, kind (source, copy, rename, calculation, aggregation, unresolved), the JOIN/WHERE/GROUP BY which apply, UNION branches with their source tables, and the tables a COUNT(*) counts. Also direct consumers and `used_by` (reads in filters, joins and other non-output positions) of the start column. `steps` follow values only, not columns used to filter or join. Where `truncated` cuts `consumers`, `used_by` or `used_by_unknown`, `impact` of the column pages through all of them; for cut `steps`, trace a column further upstream. Scope & Coverage: static analysis of the folder's SQL files and notebooks (read at table level) only; check `unresolved`, `used_by_unknown`, `summary.coverage`, and consumers outside the folder before dropping or renaming columns.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -833,7 +833,7 @@ impl LineageMcp {
     }
 
     #[tool(
-        description = "High-level codebase summary: counts by layer, total tables/edges/columns/unresolved/errors, root sources, leaf tables, top upstream/downstream hubs, tables with parse errors, names which may mean several tables (`ambiguous_names`), and static-analysis `coverage` (`parse_errors`, `write_gaps`, `hook_files`, `ambiguous_names`, `complete`). `errors` and `coverage.ambiguous_names` count all of the two lists; while `next_offset` is present, call again with it as `offset`.",
+        description = "High-level codebase summary: counts by layer, total tables/edges/columns/unresolved/errors, root sources, leaf tables, top upstream/downstream hubs, tables with parse errors, names which may mean several tables (`ambiguous_names`), and static-analysis `coverage` (`parse_errors`, `write_gaps`, `hook_files`, `ambiguous_names`, `notebook_gaps`, `complete`). `errors` and `coverage.ambiguous_names` count all of the two lists; while `next_offset` is present, call again with it as `offset`.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -848,7 +848,7 @@ impl LineageMcp {
     }
 
     #[tool(
-        description = "Transitive downstream blast radius for a table (and optionally a column): returns affected tables by hop depth, affected downstream columns, non-output `used_by` / `used_by_unknown` references, and static-analysis `coverage` (`parse_errors`, `write_gaps`, `hook_files`, `ambiguous_names`, `complete`). `total_tables`, `total_columns`, `total_used_by` and `total_used_by_unknown` count all of them; while `next_offset` is present, call again with it as `offset`. `truncated` without `next_offset` on a first page means that the walk stopped at `max_depth` (default 16, max 32) and more may lie beyond: raise it. Scope & Coverage: static analysis of the folder's SQL files only; check `unresolved`, `used_by_unknown`, `coverage`, and external non-SQL consumers before dropping or renaming columns.",
+        description = "Transitive downstream blast radius for a table (and optionally a column): returns affected tables by hop depth, affected downstream columns, non-output `used_by` / `used_by_unknown` references, and static-analysis `coverage` (`parse_errors`, `write_gaps`, `hook_files`, `ambiguous_names`, `notebook_gaps`, `complete`). `total_tables`, `total_columns`, `total_used_by` and `total_used_by_unknown` count all of them; while `next_offset` is present, call again with it as `offset`. `truncated` without `next_offset` on a first page means that the walk stopped at `max_depth` (default 16, max 32) and more may lie beyond: raise it. Scope & Coverage: static analysis of the folder's SQL files and notebooks (read at table level) only; check `unresolved`, `used_by_unknown`, `coverage`, and consumers outside the folder before dropping or renaming columns.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -1048,7 +1048,7 @@ impl LineageMcp {
 #[tool_handler(
     router = self.tool_router,
     name = "ferrosql-lineage",
-    instructions = "Scope & Coverage: static SQL analysis over the scanned folder only. Inspect `unresolved`, `used_by_unknown`, `coverage` (on `summary` and `impact`), and external non-SQL consumers before dropping or renaming columns."
+    instructions = "Scope & Coverage: static analysis of the SQL files and notebooks (table level) of the scanned folder only. Inspect `unresolved`, `used_by_unknown`, `coverage` (on `summary` and `impact`), and consumers outside the folder before dropping or renaming columns."
 )]
 impl ServerHandler for LineageMcp {}
 
