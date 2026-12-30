@@ -13,6 +13,7 @@ import ferrosql
 from ferrosql.errors import OptimizeError
 from ferrosql.lineage import lineage
 from ferrosql.optimizer import optimize
+from ferrosql.optimizer.simplify import simplify
 
 SCHEMA = {"t": {"id": "INT", "a": "INT", "b": "INT", "d": "DOUBLE"}}
 
@@ -776,3 +777,11 @@ def test_a_wider_type_further_right_keeps_the_parentheses(expression: str) -> No
     out = optimized(sql, {"t": {"a": "SMALLINT", "b": "SMALLINT", "c": "BIGINT", "d": "SMALLINT"}})
 
     assert con.execute(out).fetchall() == con.execute(sql).fetchall(), out
+
+
+def test_simplifying_many_unrelated_conditions_is_linear() -> None:
+    def run(n: int) -> None:
+        where = " AND ".join(f"a{i} > b{i}" for i in range(n))
+        simplify(ferrosql.parse_one(f"SELECT * FROM t WHERE {where}"))
+
+    assert growth(run, 250, 2000) < 32

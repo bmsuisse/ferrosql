@@ -1,7 +1,7 @@
 use crate::ast::nodes;
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::fmt::Write as _;
 
 use super::annotate_types::TypeAnnotator;
@@ -2573,12 +2573,8 @@ impl<'a> Simplifier<'a> {
             {
                 return Ok(expression);
             }
-            // The pairwise scan is O(n^2), and connectors of inert operands never combine
-            if ast.is(expression, Kind::Connector)
-                && !queue
-                    .iter()
-                    .any(|op| ast.is_any(*op, &CONNECTOR_COMBINABLE))
-            {
+            // The pairwise scan is O(n^2), and most connectors have nothing to combine
+            if ast.is(expression, Kind::Connector) && !may_combine(ast, &queue) {
                 return Ok(expression);
             }
 
@@ -2616,6 +2612,21 @@ impl<'a> Simplifier<'a> {
         }
         Ok(expression)
     }
+}
+
+/// Whether two of a connector's `operands` can combine: one is a constant, or two comparisons
+/// share a side.
+fn may_combine(ast: &Ast, operands: &VecDeque<NodeId>) -> bool {
+    let mut sides = HashSet::new();
+    operands.iter().any(|&operand| {
+        ast.is_any(operand, &[Kind::Boolean, Kind::Literal, Kind::Null])
+            || ast.is_any(operand, &COMPARISONS)
+                && ["this", "expression"]
+                    .iter()
+                    .filter_map(|key| ast.child(operand, key))
+                    .filter(|&side| !is_constant(ast, side))
+                    .any(|side| !sides.insert(ast.hash(side)))
+    })
 }
 
 /// Whether rebuilding this `||` chain would give it back. Skipping that matters: every link of the
