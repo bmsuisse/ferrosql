@@ -41,6 +41,13 @@
   - `LIKE` with a backslash, `left` and `right` with a negative length, `last(x, true)`, and the grouping of `&`, `|`, `^`,
     `<<` and `>>`.
   - `explode`, `inline` and their outer forms name their columns.
+- **T-SQL scripts** (checked with Microsoft's own parser, ScriptDom):
+  - `IF`, `WHILE`, `TRY` and procedure bodies hold the statements they hold in SQL Server. `IF @x = 1 RETURN; UPDATE ..`
+    put the `UPDATE` into the `IF`; many scripts were cut inside a statement, or refused.
+  - Words which are not reserved stay names. Reserved words as a name without quotes, incomplete blocks and syntax of
+    other dialects are errors, as in SQL Server.
+  - Compound assignments (`SET @a += 1`) and table hints of `INSERT` are parsed. `WITH` options, procedure calls at the start
+    of a batch and `WAITFOR (RECEIVE ..)` are kept as they are written.
 
 ## 0.7.0
 
