@@ -6,7 +6,8 @@ A case passing verifies that case only. `sql` is read in the source dialect, aft
 (a WITH clause) if given. `id` is derived from direction, fixture and sql.
 
 status  same             both engines give the same rows
-        known-different  they do not, or ferrosql's output fails; `reason` says why
+        known-different  they do not: a wrong result; `reason` says why
+        target-error     the target engine rejects ferrosql's output, which is loud
         refused          ferrosql rejects the query
         not-testable     no engine result to compare with; `reason` says why
 """
@@ -22,7 +23,7 @@ LEDGER = DATA / "ledger.jsonl"
 
 DIALECTS = ("duckdb", "databricks")
 DIRECTIONS = tuple(f"{read}->{write}" for read in DIALECTS for write in DIALECTS)
-STATUSES = ("same", "known-different", "refused", "not-testable")
+STATUSES = ("same", "known-different", "target-error", "refused", "not-testable")
 # Spark is not Databricks: its runs are never called Databricks-verified.
 ENGINES = ("duckdb", "spark-verified")
 FIELDS = {
