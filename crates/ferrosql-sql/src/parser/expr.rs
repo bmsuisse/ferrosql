@@ -128,6 +128,10 @@ impl Parser {
         if explicit && self.curr_type() != TokenType::ALIAS {
             return Ok(this);
         }
+        // A T-SQL `IF` is a statement and takes no alias
+        if self.script && this.is_some_and(|this| self.ast.is(this, Kind::IfBlock)) {
+            return Ok(this);
+        }
         if self.tables.default_id_var && !self.tables.alias_start_tokens.contains(self.curr_type())
         {
             return Ok(this);

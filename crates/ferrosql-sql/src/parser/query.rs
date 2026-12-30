@@ -963,7 +963,8 @@ impl Parser {
             self.match_r_paren(None)?;
         } else {
             let flags = self.flags;
-            while self.match_set(&flags.table_index_hint_tokens) {
+            // T-SQL has no `USE INDEX`, its `USE` starts a statement
+            while !self.reserved() && self.match_set(&flags.table_index_hint_tokens) {
                 let name = upper_text(&self.prev().text);
                 let hint = make!(self.ast, Kind::IndexTableHint, this = name);
                 self.match_any(&[TokenType::INDEX, TokenType::KEY]);

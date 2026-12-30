@@ -46,9 +46,13 @@ impl Generator {
         if !tables.is_empty() {
             tables.insert(0, ' ');
         }
-        let body = match self.flags.returning_end {
-            true => format!("{this}{using}{cluster}{where_}{returning}{order}{limit}"),
-            false => format!("{returning}{this}{using}{cluster}{where_}{order}{limit}"),
+        // T-SQL's `OUTPUT` follows the table which is deleted from: `DELETE FROM t OUTPUT ..`, but
+        // `DELETE t OUTPUT .. FROM u`
+        let after_this = self.flags.returning_end || tables.is_empty() && self.dialect.is_tsql();
+        let body = match (self.flags.returning_end, after_this) {
+            (true, _) => format!("{this}{using}{cluster}{where_}{returning}{order}{limit}"),
+            (false, true) => format!("{this}{returning}{using}{cluster}{where_}{order}{limit}"),
+            (false, false) => format!("{returning}{this}{using}{cluster}{where_}{order}{limit}"),
         };
         self.prepend_ctes(id, format!("DELETE{hint}{top}{tables}{body}"))
     }

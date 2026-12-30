@@ -174,14 +174,17 @@ must not lose one.
 - T-SQL needs no `;`: each statement ends where its grammar ends, and the next starts there
   (<https://learn.microsoft.com/en-us/sql/t-sql/language-elements/transact-sql-syntax-conventions-transact-sql>).
   `parse()` and `statements()` read one token stream this way. A word which starts a statement is no alias, argument
-  or name; quoted (`[if]`, `"end"`) it is never a keyword. A query without any such word (`SELECT`, `INSERT`,
+  or name; quoted (`[if]`, `"end"`) it is never a keyword. The words are all of
+  <https://learn.microsoft.com/en-us/sql/t-sql/statements/statements>; those which are not reserved (`COPY`, `GET`,
+  `MOVE`, `RECEIVE`, `SEND`, `THROW`, ..) start one only before what their statement needs. After a `GO` line any
+  statement may follow. A query without any such word (`SELECT`, `INSERT`,
   `UPDATE`) is read as before.
 - What stays `Command` text (`SET` options, `DECLARE .. CURSOR`, `ALTER PROCEDURE`, `DROP USER`, ..) ends at the
   next statement, so it swallows none. What cannot be read is a `ParseError`, never a guess. At `IGNORE` and `WARN`,
   which do not raise, such a script is one `Command` which keeps its text if it has an `IF`, a `WHILE` or a
   statement which changes or removes; any other is read leniently, as sqlglot reads it.
-- `statements()` cuts at `;`, and reads on to the end of the script where a piece is not complete: an open block, an
-  `IF` without its body, or a procedure, function or trigger, whose body ends only at `GO`.
+- `statements()` cuts at a `;` outside any `BEGIN .. END` or `CASE`, so one bad piece hides no later one. A
+  procedure, function or trigger stays one piece up to its `GO`.
 - T-SQL: `BEGIN .. END` is a `Block`; `BEGIN TRY .. END TRY BEGIN CATCH .. END CATCH` is a `Block` of two
   `Block`s. An empty one holds a `Semicolon`. A missing `END` is an error.
 - T-SQL: an `IF` or `WHILE` body is one statement or a `BEGIN .. END` block, is written with `BEGIN` and `END`, and
@@ -194,14 +197,18 @@ must not lose one.
   follow, so none is hidden in text. These then look like statements of the batch: the head says whose they are.
 - T-SQL: a `DELETE`, `DROP`, `TRUNCATE`, `ALTER TABLE` or `MERGE` keyword which ends up neither in its node nor as
   the start of its own `Command` is a `ParseError`. Dynamic SQL in strings stays a string.
-- T-SQL: `label:` and `THROW`, `GOTO`, `CLOSE`, `OPEN`, `DEALLOCATE`, `SAVE`, `ENABLE`, `DISABLE`, `FETCH`,
-  `WAITFOR`, `RETURN`, `BREAK` and `CONTINUE` are commands, not names. `PRINT` takes one expression. `FETCH` belongs to
+- T-SQL: `label:`, `RETURN`, `BREAK`, `CONTINUE` and each statement which has no grammar here (`THROW`, `CLOSE`,
+  `WAITFOR`, `KILL STATS JOB`, `EXECUTE AS`, `SET @x.modify(..)`, `CHECKPOINT`, `REVERT`, ..) are commands, not
+  names. `PRINT` takes one expression. `FETCH` belongs to
   a query only after `OFFSET n ROWS`. `CREATE TABLE t (..)` takes a query only after `AS`.
 - T-SQL: `EXEC ('..')` keeps its string (sqlglot writes `[..]`) and `INSERT INTO t EXEC p` is one statement.
 - T-SQL: `DELETE`, `UPDATE` and `INSERT TOP (n) [PERCENT]` keep their `TOP`, which sqlglot writes `DELETE TOP AS _t0(..)`;
   other dialects get `LIMIT`, or the unsupported message, never nothing
   (<https://learn.microsoft.com/en-us/sql/t-sql/queries/top-transact-sql>). `INSERT .. DEFAULT VALUES` keeps its
   `DEFAULT VALUES`, also in T-SQL and with `OUTPUT`.
+- T-SQL: `DELETE FROM t OUTPUT .. WHERE ..` is read and written in that order
+  (<https://learn.microsoft.com/en-us/sql/t-sql/statements/delete-transact-sql>). sqlglot cannot read the `WHERE`
+  there and writes `DELETE OUTPUT .. FROM t`, which SQL Server rejects.
 - A script whose parse stops early, as at a stray `ELSE`, is a `ParseError` (sqlglot drops the rest). A BigQuery
   script keeps such an `ELSE` as a `Command`.
 - Still as sqlglot: `IF .. END; ELSE` is written with the `;`, and a CTE needs no `;` before its `WITH`, which SQL

@@ -68,21 +68,36 @@ impl Default for SelectArgs {
 impl Parser {
     fn is_kept_as_written(&self) -> bool {
         let at = self.index as usize;
-        let raiserror = upper_is(&self.curr().text, "RAISERROR");
+        let word = |word| upper_is(&self.curr().text, word);
+        let next = |word| upper_is(&self.next_token().text, word);
+        // `KILL STATS JOB` and `EXECUTE AS` have no grammar
+        if word("KILL") && (next("STATS") || next("QUERY"))
+            || (word("EXEC") || word("EXECUTE")) && self.next_type() == TokenType::ALIAS
+        {
+            return true;
+        }
+        let raiserror = word("RAISERROR");
         if self.curr_type() != TokenType::SET && !raiserror {
             return false;
         }
         let end = crate::parsers::tsql::command_end(&self.tokens, at);
-        let mut rest = self.tokens[at..end].windows(2);
-        rest.any(|pair| match raiserror {
-            true => pair[1].token_type == TokenType::WITH,
-            false => {
-                matches!(
-                    pair[0].text.as_bytes(),
-                    [b'+' | b'-' | b'*' | b'/' | b'%' | b'&' | b'|' | b'^']
-                ) && pair[1].token_type == TokenType::EQ
-                    && pair[1].start == pair[0].end + 1
-            }
+        let tokens = &self.tokens[at..end];
+        if raiserror {
+            return tokens
+                .iter()
+                .any(|token| token.token_type == TokenType::WITH);
+        }
+        // XML's `@x.modify(..)` assigns without an `=`
+        tokens.windows(3).any(|three| {
+            three[0].token_type == TokenType::DOT
+                && upper_is(&three[1].text, "MODIFY")
+                && three[2].token_type == TokenType::L_PAREN
+        }) || tokens.windows(2).any(|pair| {
+            matches!(
+                pair[0].text.as_bytes(),
+                [b'+' | b'-' | b'*' | b'/' | b'%' | b'&' | b'|' | b'^']
+            ) && pair[1].token_type == TokenType::EQ
+                && pair[1].start == pair[0].end + 1
         })
     }
 
@@ -167,35 +182,29 @@ impl Parser {
             self.advance();
             return self.parse_as_command(&start).map(Some);
         }
-        if self.is_tsql() && self.has_next() {
-            let text = &self.curr().text;
-            let other = matches!(
+        // A statement with no grammar of its own, whose next word would else be its alias
+        let grammar = [
+            "BREAK",
+            "CONTINUE",
+            "ELSE",
+            "IF",
+            "RAISERROR",
+            "RETURN",
+            "SELECT",
+            "WHILE",
+            "WITH",
+        ];
+        if self.is_tsql()
+            && !matches!(
                 self.next_type(),
                 TokenType::DOT | TokenType::EQ | TokenType::L_PAREN
-            );
-            // Commands of their own after an `IF` condition too
-            if !other
-                && [
-                    "THROW",
-                    "DENY",
-                    "DBCC",
-                    // Else `CLOSE cur` is a column `close` named `cur`
-                    "CLOSE",
-                    "OPEN",
-                    "DEALLOCATE",
-                    "SAVE",
-                    "ENABLE",
-                    "DISABLE",
-                    "WAITFOR",
-                    "GOTO",
-                ]
-                .iter()
-                .any(|word| upper_is(text, word))
-            {
-                let start = self.curr().clone();
-                self.advance();
-                return self.parse_as_command(&start).map(Some);
-            }
+            )
+            && crate::parsers::tsql::starter(&self.tokens, self.index as usize)
+                .is_some_and(|word| !grammar.contains(&word))
+        {
+            let start = self.curr().clone();
+            self.advance();
+            return self.parse_as_command(&start).map(Some);
         }
         // T-SQL control flow, which would else be a name or read the next word as its alias
         if self.is_tsql()
@@ -1312,6 +1321,11 @@ impl Parser {
             self.retreat(index);
             return Ok(None);
         };
+        // A T-SQL `END` closes its block, it is no value
+        if self.script && self.peek(TokenType::END) {
+            self.retreat(index);
+            return Ok(None);
+        }
         let mut right = match self.parse_statement()? {
             Some(right) => Some(right),
             None => self.parse_id_var_default()?,

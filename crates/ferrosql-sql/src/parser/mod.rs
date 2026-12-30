@@ -556,7 +556,6 @@ pub struct Parser {
     next_type: TokenType,
     pub prev_comments: Vec<String>,
     pub(crate) chunks: Vec<Vec<Token>>,
-    /// Reads T-SQL without its statements and blocks (docs/fixes.md).
     /// Statements of a T-SQL script are being read, which no `;` need separate
     pub(crate) script: bool,
     pub(crate) chunk_index: usize,
@@ -1391,7 +1390,11 @@ impl Parser {
                 return Ok(());
             }
             let ends = self.script && sep_first_statement || !self.has_next();
-            if !expressions.is_empty() && ends && self.match_(TokenType::END) {
+            if !expressions.is_empty()
+                && ends
+                && !self.peek_end_conversation()
+                && self.match_(TokenType::END)
+            {
                 expressions.push(Some(self.parse_batch_end()?));
                 continue;
             }
@@ -1528,8 +1531,11 @@ impl Parser {
                 chunks.push(Vec::new());
             }
             let last = chunks.len() - 1;
+            // `kept` is in order, as the tokens are
             if token.token_type == TokenType::SEMICOLON
-                && !kept.iter().any(|module| module.contains(&i))
+                && kept
+                    .get(kept.partition_point(|module| module.end <= i))
+                    .is_none_or(|module| i < module.start)
             {
                 if !token.comments.is_empty() {
                     chunks.push(vec![token]);

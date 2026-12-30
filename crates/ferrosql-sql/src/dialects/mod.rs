@@ -820,53 +820,77 @@ pub(crate) fn is_plain_query(tokens: &[Token]) -> bool {
         })
 }
 
-/// The word of T-SQL which starts a statement, and so names nothing.
+/// The word of T-SQL which starts a statement: every one of Microsoft's reference. Those which are
+/// not reserved start one only where `parsers::tsql::starter` says so.
+// https://learn.microsoft.com/en-us/sql/t-sql/statements/statements and its language elements
 pub(crate) fn statement_word(word: &[u8]) -> Option<&'static str> {
     // It runs for each token of each query
-    let mut upper = [0; 10];
+    let mut upper = [0; 11];
     let upper = upper.get_mut(..word.len())?;
     upper.copy_from_slice(word);
     upper.make_ascii_uppercase();
     Some(match &*upper {
+        b"ADD" => "ADD",
         b"ALTER" => "ALTER",
+        b"BACKUP" => "BACKUP",
         b"BEGIN" => "BEGIN",
         b"BREAK" => "BREAK",
+        b"BULK" => "BULK",
+        b"CHECKPOINT" => "CHECKPOINT",
         b"CLOSE" => "CLOSE",
         b"COMMIT" => "COMMIT",
         b"CONTINUE" => "CONTINUE",
+        b"COPY" => "COPY",
         b"CREATE" => "CREATE",
         b"DBCC" => "DBCC",
         b"DEALLOCATE" => "DEALLOCATE",
         b"DECLARE" => "DECLARE",
         b"DELETE" => "DELETE",
         b"DENY" => "DENY",
+        b"DISABLE" => "DISABLE",
         b"DROP" => "DROP",
         b"ELSE" => "ELSE",
+        b"ENABLE" => "ENABLE",
         b"END" => "END",
         b"EXEC" | b"EXECUTE" => "EXECUTE",
+        b"EXPLAIN" => "EXPLAIN",
         b"FETCH" => "FETCH",
+        b"GET" => "GET",
         b"GO" => "GO",
         b"GOTO" => "GOTO",
         b"GRANT" => "GRANT",
         b"IF" => "IF",
         b"INSERT" => "INSERT",
+        b"KILL" => "KILL",
         b"MERGE" => "MERGE",
+        b"MOVE" => "MOVE",
         b"OPEN" => "OPEN",
         b"PRINT" => "PRINT",
         b"RAISERROR" => "RAISERROR",
+        b"READTEXT" => "READTEXT",
+        b"RECEIVE" => "RECEIVE",
+        b"RECONFIGURE" => "RECONFIGURE",
+        b"RENAME" => "RENAME",
+        b"RESTORE" => "RESTORE",
         b"RETURN" => "RETURN",
+        b"REVERT" => "REVERT",
         b"REVOKE" => "REVOKE",
         b"ROLLBACK" => "ROLLBACK",
         b"SAVE" => "SAVE",
         b"SELECT" => "SELECT",
+        b"SEND" => "SEND",
         b"SET" => "SET",
+        b"SETUSER" => "SETUSER",
+        b"SHUTDOWN" => "SHUTDOWN",
         b"THROW" => "THROW",
         b"TRUNCATE" => "TRUNCATE",
         b"UPDATE" => "UPDATE",
+        b"UPDATETEXT" => "UPDATETEXT",
         b"USE" => "USE",
         b"WAITFOR" => "WAITFOR",
         b"WHILE" => "WHILE",
         b"WITH" => "WITH",
+        b"WRITETEXT" => "WRITETEXT",
         _ => return None,
     })
 }

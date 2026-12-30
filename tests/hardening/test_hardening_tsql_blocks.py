@@ -591,8 +591,7 @@ def test_a_block_is_written_back_the_same(sql, want):
 
 
 def test_a_delete_with_output_in_a_block():
-    # Written as sqlglot writes it, which is not T-SQL's order
-    assert written("BEGIN DELETE FROM t OUTPUT deleted.a END") == ["BEGIN DELETE OUTPUT deleted.a FROM t; END"]
+    assert written("BEGIN DELETE FROM t OUTPUT deleted.a END") == ["BEGIN DELETE FROM t OUTPUT deleted.a; END"]
 
 
 def test_a_column_list_is_no_statement_of_its_own():
@@ -791,3 +790,223 @@ def test_the_time_grows_with_the_script_and_no_faster():
     start = time.process_time()
     assert len(trees(sql)) == 16000
     assert time.process_time() - start < 5
+
+
+# One statement for each word of https://learn.microsoft.com/en-us/sql/t-sql/statements/statements
+# and its cursor, transaction, backup, Service Broker, DBCC and control-of-flow pages
+STATEMENTS = [
+    "ADD SIGNATURE TO dbo.p BY CERTIFICATE c",
+    "ADD SENSITIVITY CLASSIFICATION TO t.c WITH (LABEL = 'x')",
+    "ALTER TABLE t ADD c INT",
+    "BACKUP DATABASE d TO DISK = 'x'",
+    "BEGIN TRAN",
+    "BEGIN DIALOG @h FROM SERVICE a TO SERVICE 'b' ON CONTRACT c",
+    "BEGIN CONVERSATION TIMER (@h) TIMEOUT = 1",
+    "BREAK",
+    "BULK INSERT t FROM 'x'",
+    "CHECKPOINT",
+    "CLOSE c",
+    "CLOSE MASTER KEY",
+    "COMMIT",
+    "CONTINUE",
+    "COPY INTO t FROM 'x'",
+    "CREATE TABLE u (a INT)",
+    "DBCC CHECKDB",
+    "DEALLOCATE c",
+    "DECLARE @x INT",
+    "DELETE FROM t",
+    "DENY SELECT ON t TO u",
+    "DISABLE TRIGGER tr ON t",
+    "DROP TABLE t",
+    "ENABLE TRIGGER tr ON t",
+    "END CONVERSATION @h",
+    "EXEC p",
+    "EXECUTE p 1",
+    "EXECUTE AS USER = 'u'",
+    "EXPLAIN SELECT 1",
+    "FETCH NEXT FROM c INTO @x",
+    "FETCH c INTO @x",
+    "GET CONVERSATION GROUP @g FROM q",
+    "GOTO lbl",
+    "GRANT SELECT ON t TO u",
+    "IF @b = 1 SELECT 2",
+    "INSERT INTO t VALUES (1)",
+    "KILL 5",
+    "KILL STATS JOB 5",
+    "KILL QUERY NOTIFICATION SUBSCRIPTION ALL",
+    "MERGE INTO t USING s ON t.a = s.a WHEN MATCHED THEN DELETE",
+    "MOVE CONVERSATION @h TO @g",
+    "OPEN c",
+    "OPEN SYMMETRIC KEY k DECRYPTION BY CERTIFICATE c",
+    "PRINT 'a'",
+    "RAISERROR('x', 16, 1)",
+    "READTEXT t.c @p 0 10",
+    "RECEIVE TOP (1) * FROM q",
+    "RECONFIGURE",
+    "RECONFIGURE WITH OVERRIDE",
+    "RENAME OBJECT t TO u",
+    "RESTORE DATABASE d FROM DISK = 'x'",
+    "RETURN",
+    "REVERT",
+    "REVOKE SELECT ON t FROM u",
+    "ROLLBACK",
+    "SAVE TRAN s",
+    "SELECT 2",
+    "SEND ON CONVERSATION @h (@b)",
+    "SET NOCOUNT ON",
+    "SETUSER 'u'",
+    "SHUTDOWN WITH NOWAIT",
+    "THROW 50000, 'x', 1",
+    "TRUNCATE TABLE t",
+    "UPDATE t SET a = 1",
+    "UPDATE STATISTICS t",
+    "UPDATETEXT t.c @p 0 NULL 'x'",
+    "USE d",
+    "WAITFOR DELAY '00:00:01'",
+    "WHILE @b = 1 SELECT 2",
+    "WITH c AS (SELECT 1 AS a) SELECT a FROM c",
+    "WRITETEXT t.c @p 'x'",
+]
+
+
+@pytest.mark.parametrize("statement", STATEMENTS)
+@pytest.mark.parametrize(
+    "before, shapes",
+    [
+        ("IF @a = 1 BEGIN SELECT 1 END", ["IF(Select)"]),
+        ("WHILE @a = 1 BEGIN SELECT 1 END", ["WHILE(Select)"]),
+        ("IF @a = 1 SELECT 1", ["IF(Select)"]),
+        ("WHILE @a = 1 FETCH NEXT FROM c", ["WHILE(FETCH)"]),
+        ("SELECT 1", ["Select"]),
+        ("SELECT a FROM t", ["Select"]),
+        ("SELECT 1\nGO", ["Select", "GO"]),
+        ("SELECT 1;", ["Select"]),
+    ],
+)
+def test_every_statement_stands_after_another(before, shapes, statement):
+    # T-SQL wants a `;` before `WITH`, and two queries of no other word are not split
+    if before.startswith("SELECT") and not before.endswith(("GO", ";")) and statement.startswith(("WITH", "SELECT")):
+        pytest.skip("needs a ;")
+    [alone] = trees(statement)
+    sql = f"{before}\n{statement}"
+    found = trees(sql)
+    assert [shape(tree) for tree in found] == [*shapes, shape(alone)]
+    assert found[-1].sql("tsql") == alone.sql("tsql")
+    assert split_written(sql) == written(sql)
+
+
+@pytest.mark.parametrize("statement", STATEMENTS)
+@pytest.mark.parametrize("head", ["IF @a = 1", "WHILE @a = 1"])
+def test_every_statement_is_a_body(head, statement):
+    [alone] = trees(statement)
+    sql = f"{head} {statement}\nSELECT 99"
+    body, after = trees(sql)
+    assert shape(body) == f"{head.split()[0]}({shape(alone)})"
+    assert after.sql("tsql") == "SELECT 99"
+    assert split_written(sql) == written(sql)
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT JSON_OBJECTAGG(c1:c2) FROM t",
+        "SELECT JSON_OBJECT('a':c1, b:c2) FROM t",
+        "SELECT JSON_OBJECTAGG(t.c1:c2), JSON_OBJECTAGG(f(x):y) FROM t",
+        "SELECT a FROM t AS send ON x",
+        "SELECT copy, [get], move, receive, send, explain, enable, disable, rename, throw, go FROM t",
+        "SELECT 1 AS copy, 2 AS send FROM get AS move",
+    ],
+)
+def test_words_that_start_no_statement_here(sql):
+    if " ON x" in sql:
+        sql = "SELECT a FROM u JOIN t AS send ON send.a = u.a"
+    assert len(trees(sql)) == 1
+    assert written(sql) == split_written(sql)
+
+
+@pytest.mark.parametrize(
+    "sql, shapes",
+    [
+        ("IF @a = 1 BEGIN SELECT 1 END REVERT", ["IF(Select)", "REVERT"]),
+        ("WHILE @a = 1 FETCH FROM c INTO @x KILL 5", ["WHILE(FETCH)", "Kill"]),
+        ("SELECT 1\nGO\nCHECKPOINT", ["Select", "GO", "CHECKPOINT"]),
+        ("SELECT 1\nGO\nsp_help", ["Select", "GO", "Column"]),
+        ("SELECT 1\nGO 2\nsp_help", ["Select", "GO", "Column"]),
+        ("IF @a = 1 BEGIN END CONVERSATION @h SELECT 1 END DROP TABLE t", ["IF([END, Select])", "Drop"]),
+        ("lbl: SELECT 1\nGOTO lbl", ["LBL:", "Select", "GOTO"]),
+        ("ALTER RESOURCE GOVERNOR RECONFIGURE", ["ALTER"]),
+        ("EXECUTE AS USER = 'u' WITH NO REVERT", ["EXECUTE"]),
+    ],
+)
+def test_review_of_the_reader(sql, shapes):
+    assert [shape(tree) for tree in trees(sql)] == shapes
+
+
+def test_a_drop_after_a_block_is_not_conditional():
+    sql = "CREATE PROCEDURE p AS BEGIN IF @a = 1 BEGIN SET @x.modify('r') END DROP TABLE t END"
+    try:
+        [procedure] = trees(sql)
+    except ParseError:
+        return
+    assert not [drop for block in procedure.find_all(exp.IfBlock) for drop in block.find_all(exp.Drop)]
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT 1 1;\nDROP TABLE u;",
+        "BEGIN SELECT 1 1; SELECT 2 END;\nDROP TABLE u;",
+        "IF @a = 1 BEGIN SELECT (; END;\nDROP TABLE u;",
+    ],
+)
+def test_statements_reads_on_after_a_bad_one(sql):
+    pieces = list(ferrosql.iter_statements(sql, "tsql"))
+    assert pieces[0].error
+    assert [tree.sql("tsql") for tree in pieces[-1].expressions] == ["DROP TABLE u"]
+
+
+@pytest.mark.parametrize("level", [ferrosql.ErrorLevel.IGNORE, ferrosql.ErrorLevel.WARN])
+def test_one_bad_statement_hides_no_other(level):
+    sql = "DELETE FROM;\nDROP TABLE u;\nIF @a = 1; DELETE FROM v;\nDROP TABLE w;"
+    pieces = list(ferrosql.iter_statements(sql, "tsql", error_level=level))
+    found = [tree.sql("tsql") for piece in pieces for tree in piece.expressions if tree]
+    assert "DROP TABLE u" in found and "DROP TABLE w" in found
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "DELETE FROM t OUTPUT deleted.id WHERE a = 1",
+        "DELETE FROM t OUTPUT deleted.id INTO @x WHERE a = 1",
+        "DELETE t OUTPUT deleted.* FROM t JOIN u ON t.a = u.a WHERE a = 1",
+        "DELETE FROM t OUTPUT deleted.id",
+    ],
+)
+def test_delete_with_output(sql):
+    [tree] = trees(sql)
+    assert isinstance(tree, exp.Delete)
+    assert "OUTPUT deleted." in tree.sql("tsql")
+    assert written(tree.sql("tsql")) == [tree.sql("tsql")]
+
+
+def test_the_time_of_altered_procedures_grows_with_the_script_and_no_faster():
+    def seconds(count):
+        sql = "ALTER PROCEDURE p AS SELECT 1\nGO\n" * count + "SELECT 1;" * count
+        start = time.process_time()
+        trees(sql)
+        return time.process_time() - start
+
+    seconds(100)
+    assert seconds(32000) < 24 * max(seconds(4000), 0.02)
+
+
+@pytest.mark.parametrize("tail", ["foo", "AS x", "sp_help 't'"])
+def test_an_if_takes_no_alias(tail):
+    with pytest.raises(ParseError):
+        trees(f"IF @a = 1 BEGIN SELECT 1 END {tail}")
+
+
+@pytest.mark.parametrize("option", ["SET NOCOUNT", "SET @x", "SET @x.value", "SET a.b"])
+def test_an_end_is_no_value_of_a_set(option):
+    block, drop, *_ = trees(f"BEGIN {option} END DROP TABLE t END")
+    assert shape(drop) == "Drop" and not list(block.find_all(exp.Drop))

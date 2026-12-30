@@ -12,7 +12,8 @@ statement, not the file. A statement that does not parse carries its error, and 
 - A piece's trees are what `parse` of the whole script gives for it. Lines and columns, in trees and
   errors too, are the script's. `start` and `end` are UTF-8 byte offsets into the script. Character
   offsets inside trees, and the context that an error quotes, are the piece's.
-- sqlglot reads some blocks (`CREATE PROCEDURE ... BEGIN`, `WHILE`) to the end of the script. Such
+- In T-SQL a `BEGIN ... END` block is one piece, and a procedure, function or trigger up to its `GO`.
+- Elsewhere sqlglot reads some blocks (`CREATE PROCEDURE ... BEGIN`, `WHILE`) to the end of the script. Such
   a block and all after it are one piece, which is then held in memory whole. So is the rest of a
   script whose tokenizing fails, from the statement that fails. In SQLite a `CREATE TRIGGER` stays
   with what follows it up to its `END`.

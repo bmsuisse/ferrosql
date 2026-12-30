@@ -436,6 +436,11 @@ impl Parser {
             true => self.parse_on_property()?.into(),
             false => Value::Bool(false),
         };
+        // T-SQL's `OUTPUT` comes before `WHERE`
+        let returning = match returning {
+            None if self.is_tsql() => self.parse_returning()?,
+            returning => returning,
+        };
         let where_ = self.parse_where(false)?;
         let returning = match returning {
             Some(returning) => Some(returning),
