@@ -18,6 +18,7 @@
   - T-SQL: `CURRENT_DATE` is a date, and adding days to it is `DATEADD`.
   - SQLite: operands which it binds differently get parentheses.
   - `lineage` follows `UNION BY NAME` by name.
+  - Databricks to DuckDB: casting `:` on a known string to `BOOLEAN` no longer turns numbers into true.
 - **Changed output:**
   - Databricks keeps `CREATE TEMPORARY TABLE .. AS` where the input is Databricks SQL or `databricks, version=18.1` is
     asked for. Otherwise it is a temporary view, as before.
