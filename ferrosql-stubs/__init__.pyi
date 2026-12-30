@@ -707,3 +707,5 @@ def asc(column: str) -> Fragment:
 
 def desc(column: str) -> Fragment:
     """Build a quoted column ordering fragment (`{column:column} DESC`)."""
+
+def install_as_sqlglot() -> None: ...
