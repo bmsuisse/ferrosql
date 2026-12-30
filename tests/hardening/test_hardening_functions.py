@@ -935,3 +935,9 @@ def test_lambda_index_under_a_subscript_behind_a_name(subscript, values, source)
 
 def test_lambda_index_under_a_map_literal():
     assert "[(i + 1)]" in spark("SELECT list_transform([10, 20], lambda x, i: MAP {0: 7}[i])")
+
+
+def test_databricks_weekday_counts_from_monday():
+    sql = "SELECT weekday(d), extract(DAYOFWEEK_ISO FROM d) FROM (SELECT DATE '2009-07-30' AS d) AS t"
+    assert duckdb.sql(duck(sql)).fetchall() == [(3, 4)]
+    assert spark("SELECT weekday(d)", "duckdb") == "SELECT (DAYOFWEEK(d) - 1)"

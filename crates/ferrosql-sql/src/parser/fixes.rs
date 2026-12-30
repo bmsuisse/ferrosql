@@ -373,7 +373,7 @@ impl Parser {
         // the fields of a date are named and counted differently; DuckDB has no `RINT`
         if self.ast.is_any(call, &[Kind::Extract, Kind::Rint])
             || self.ast.is(call, Kind::Anonymous)
-                && ["DATE_PART", "DATEPART"]
+                && ["DATE_PART", "DATEPART", "WEEKDAY"]
                     .iter()
                     .any(|name| self.ast.name(call).eq_ignore_ascii_case(name))
         {

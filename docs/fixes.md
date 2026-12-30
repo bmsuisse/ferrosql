@@ -439,7 +439,8 @@ reads differently. No `FIXES` entry.
 - A DuckDB negative list index counts from the end: `[10, 20][-1]` is `TRY_ELEMENT_AT(ARRAY(10, 20), -1)`
   (`ELEMENT_AT` for Spark 2). Only for a literal index on what is known to be a list, also behind a CTE or
   subquery: `l[-1]` of a column of unknown type stays, and fails in Spark. <https://docs.databricks.com/aws/en/sql/language-manual/functions/try_element_at>
-- Fields of a date. Spark and Databricks `date_part('dow', d)` count from 1 on Sunday, and `dow_iso` is `ISODOW`.
+- Fields of a date. Spark and Databricks `date_part('dow', d)` count from 1 on Sunday, and `dow_iso` is `ISODOW`;
+  their `weekday(d)` counts from 0 on Monday and is `ISODOW(d) - 1`.
   Their `second` has a fraction, DuckDB's is whole. DuckDB's becomes `CAST(.. AS INT)`, unless an integer cast
   around it truncates anyway. Spark's is read from `microsecond` only where it reaches the result, a comparison
   or an integer cast; under `DIV`, another function, a subquery or a CTE it is DuckDB's

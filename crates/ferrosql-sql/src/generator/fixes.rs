@@ -2451,6 +2451,12 @@ impl Generator {
     /// Spark's `date_part` and `EXTRACT` where DuckDB reads the field otherwise or not at all.
     fn spark_date_part(&mut self, id: NodeId) -> Result<Option<String>, super::SqlglotError> {
         let (field, date) = match (self.ast[id].kind, self.ast.expressions(id)) {
+            // Spark counts `weekday` from 0 on Monday, DuckDB from 0 on Sunday
+            (Kind::Anonymous, &[Value::Node(date)])
+                if self.ast.name(id).eq_ignore_ascii_case("WEEKDAY") =>
+            {
+                return Ok(Some(format!("(ISODOW({}) - 1)", self.sql(date)?)));
+            }
             (Kind::Extract, _) => (self.ast.child(id, "this"), self.ast.child(id, "expression")),
             (_, &[Value::Node(field), Value::Node(date)]) if self.ast.is(field, Kind::Literal) => {
                 (Some(field), Some(date))
