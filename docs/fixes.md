@@ -161,7 +161,7 @@ them unless said otherwise. No `FIXES` entry:
 - [#9712](https://github.com/tobymao/sqlglot/issues/9712): `pushdown_predicates` leaves a predicate where it is if a
   subquery in it would capture a name in the source it moves into.
 - [#9006](https://github.com/tobymao/sqlglot/issues/9006): a comma before a `RIGHT` or `FULL` join stays a comma,
-  which binds looser than the join, and `merge_subqueries` does not move one under an outer `RIGHT` or `FULL` join, or merge a filtered source joined by one.
+  which binds looser than the join, and `merge_subqueries` does not merge one into a query with a further join which is no comma, or merge a filtered source joined by one.
   A `USING` after a comma reads the tables after that comma, sqlglot reads the first one which has the column.
 - `optimize_joins` does not move a condition onto a comma join where the tables would then need each other
   (`x, y JOIN w ON y.a = w.a JOIN z ON w.a = z.a AND y.b = z.b`); sqlglot raises `Cycle error`.

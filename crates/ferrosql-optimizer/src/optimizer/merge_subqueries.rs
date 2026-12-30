@@ -472,12 +472,13 @@ fn mergeable(
     {
         return Ok(false);
     }
-    // A comma of the inner FROM would no longer be grouped before an outer RIGHT or FULL join
+    // A comma binds looser than the outer joins: an outer RIGHT or FULL one would regroup the
+    // tables, and the `ON` of any would not see the one before the comma
     if !is_join
         && joins.iter().any(|&join| is_comma(ast, join))
-        && nodes(ast, outer.select, "joins")
+        && !nodes(ast, outer.select, "joins")
             .iter()
-            .any(|&join| ["RIGHT", "FULL"].contains(&ast.side(join).as_str()))
+            .all(|&join| is_comma(ast, join))
     {
         return Ok(false);
     }

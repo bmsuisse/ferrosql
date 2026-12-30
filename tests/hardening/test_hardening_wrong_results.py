@@ -699,3 +699,19 @@ def test_typing_the_keys_of_many_joins_is_linear() -> None:
         assert "JOIN" not in out
 
     assert growth(run, 25, 200) < 24
+
+
+@pytest.mark.parametrize("join", ["JOIN", "LEFT JOIN"])
+def test_a_comma_is_not_merged_before_an_outer_join(join: str) -> None:
+    con = duckdb.connect()
+    for table, values in [("a", "(1), (2)"), ("b", "(2)"), ("c", "(1), (2)"), ("d", "(2), (3)")]:
+        con.execute(f"CREATE TABLE {table} (id INT); INSERT INTO {table} VALUES {values}")
+    sql = (
+        "SELECT s.aid, c.id FROM (SELECT a.id AS aid, d.id AS did FROM a, b RIGHT JOIN d ON b.id = d.id) AS s "
+        f"{join} c ON s.aid = c.id"
+    )
+    out = optimized(sql, {table: {"id": "INT"} for table in "abcd"})
+
+    # DuckDB also reads the merged form, PostgreSQL does not see `a` there
+    assert 'AS "s"' in out, out
+    assert sorted(con.execute(out).fetchall(), key=repr) == sorted(con.execute(sql).fetchall(), key=repr), out
