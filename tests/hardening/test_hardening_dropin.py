@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from ferrosql import exp, from_, parse_one, select
-from ferrosql.dialects import BigQuery, Dialect, Dialects, DuckDB, MySQL, Postgres
+from ferrosql.dialects import BigQuery, Dialect, Dialects, DuckDB, MySQL, Postgres, Snowflake
 from ferrosql.dialects.dialect import rename_func
 from ferrosql.errors import OptimizeError
 from ferrosql.optimizer.qualify_columns import Resolver
@@ -736,6 +736,24 @@ def test_preprocess_which_returns_another_node():
             }
 
     assert parse_one("SELECT a + b").sql(Days) == "SELECT TIMESTAMP_DIFF(a, b, DAY)"
+
+    class Years(Snowflake):
+        class Generator(Snowflake.Generator):
+            TRANSFORMS = {
+                **Snowflake.Generator.TRANSFORMS,
+                exp.Year: preprocess([lambda e: exp.Extract(this=exp.Var(this="YEAR"), expression=e.this)]),
+            }
+
+    # The method of the new node comes before the dialect's transform for it
+    assert parse_one("SELECT YEAR(x)").sql(Years) == "SELECT EXTRACT(YEAR FROM x)"
+
+
+def test_preprocess_of_a_function_without_a_method_of_its_own():
+    class Plain(Postgres):
+        class Generator(Postgres.Generator):
+            TRANSFORMS = {**Postgres.Generator.TRANSFORMS, exp.Lower: preprocess([lambda e: e])}
+
+    assert parse_one("SELECT LOWER(x)").sql(Plain) == "SELECT LOWER(x)"
 
 
 def test_a_mapping_which_the_generator_does_not_read():

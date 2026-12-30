@@ -460,18 +460,15 @@ class Dialect(metaclass=_Dialect):
             and not (parser.FUNCTIONS or generator.TRANSFORMS)
         ):
             return None
-        # The first of the MRO with the name wins, a mixin's too
-        found = {}
-        for c in generator.__mro__:
-            if c not in (object, expressions._Generator):
-                for name, value in vars(c).items():
-                    if name.endswith("_sql"):
-                        found.setdefault(name, (c, value))
-        methods = {
-            name[:-4]: value
-            for name, (c, value) in found.items()
-            if not vars(c).get("_builtin") or name in vars(c).get("_patched", ())
-        }
+        # What user code defines or set, a mixin's too, where no class before it in the MRO has the name
+        methods, mro = {}, generator.__mro__
+        for at, c in enumerate(mro):
+            own = vars(c)
+            if c in (object, expressions._Generator):
+                continue
+            for name in own.get("_patched", ()) if own.get("_builtin") else own:
+                if name.endswith("_sql") and name in own and not any(name in vars(first) for first in mro[:at]):
+                    methods.setdefault(name[:-4], own[name])
         functions, transforms = parser.FUNCTIONS, generator.TRANSFORMS
         tables = _tables(cls.tokenizer_class)
         base = next(c for c in cls.tokenizer_class.__mro__ if vars(c).get("_builtin"))

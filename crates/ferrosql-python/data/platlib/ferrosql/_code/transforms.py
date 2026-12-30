@@ -74,13 +74,17 @@ def preprocess(transforms, generator=None):
             self.unsupported(str(error))
         if generator:
             return generator(self, expression)
-        transformed = self.TRANSFORMS.get(type(expression))
-        if transformed and transformed is not _to_sql:
-            return transformed(self, expression)
-        if type(expression) is kind:
+        # As sqlglot: the method of the node first, then the transform
+        try:
             return getattr(self, f"{expression.key}_sql")(expression)
-        # Another node, which the dialect may write by a transform of its own
-        return self.sql(expression, comment=False)
+        except AttributeError as error:
+            if not str(error).endswith(f"'{expression.key}_sql'"):
+                raise
+        if type(expression) is not kind:
+            return self.sql(expression, comment=False)
+        if isinstance(expression, exp.Func):
+            return self.function_fallback_sql(expression)
+        raise ValueError(f"Expr type {kind.__name__} requires a _sql method in order to be transformed.")
 
     return _to_sql
 
