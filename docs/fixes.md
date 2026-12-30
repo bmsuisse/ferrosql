@@ -212,8 +212,8 @@ must not lose one.
   or name; quoted (`[if]`, `"end"`) it is never a keyword. The words are all of
   <https://learn.microsoft.com/en-us/sql/t-sql/statements/statements>; those which are not reserved (`COPY`, `GET`,
   `MOVE`, `RECEIVE`, `SEND`, `THROW`, ..) start one only before what their statement needs. After a `GO` line any
-  statement may follow. A query without any such word (`SELECT`, `INSERT`,
-  `UPDATE`) is read as before.
+  statement may follow. One query, or `INSERT` or `UPDATE`, without any such word
+  is read as before; two without a `;` are two statements.
 - What stays `Command` text (`SET` options, `DECLARE .. CURSOR`, `ALTER PROCEDURE`, `DROP USER`, ..) ends at the
   next statement, so it swallows none. What cannot be read is a `ParseError`, never a guess. At `IGNORE` and `WARN`,
   which do not raise, such a script is one `Command` which keeps its text if it has an `IF`, a `WHILE` or a
