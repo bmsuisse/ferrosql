@@ -736,3 +736,21 @@ def test_lineage_over_union_by_name_is_linear_in_the_columns() -> None:
         lineage("a1", f"SELECT {left} FROM t UNION ALL BY NAME SELECT {right} FROM u", {}, dialect="duckdb")
 
     assert growth(run, 1000, 8000) < 32
+
+
+@pytest.mark.parametrize(
+    "sql, want",
+    [
+        (
+            "CAST('2024-01-01' AS DATE) + 1 - CURRENT_DATE",
+            "DATEDIFF(DAY, CAST(GETDATE() AS DATE), DATEADD(DAY, 1, CAST('2024-01-01' AS DATE)))",
+        ),
+        (
+            "CURRENT_DATE - (CAST('2024-01-01' AS DATE) - 1)",
+            "DATEDIFF(DAY, (DATEADD(DAY, -1, CAST('2024-01-01' AS DATE))), CAST(GETDATE() AS DATE))",
+        ),
+    ],
+)
+def test_days_on_either_side_of_a_date_difference_are_added_by_tsql(sql: str, want: str) -> None:
+    for write in ("tsql", "fabric"):
+        assert ferrosql.transpile(f"SELECT {sql}", read="postgres", write=write) == [f"SELECT {want}"]

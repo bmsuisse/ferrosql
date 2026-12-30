@@ -400,7 +400,7 @@ Statements which sqlglot changes without a word, kept by ferrosql:
 - PostgreSQL 19 keeps `LAG` / `LEAD .. IGNORE NULLS OVER`.
 - T-SQL `CURRENT_DATE` is `CAST(GETDATE() AS DATE)` where a `date` is certainly accepted: a column of the result,
   a comparison, a cast to text, `DATEADD` / `DATETRUNC` of days or more. There, days added to it or to a
-  cast to `DATE` are `DATEADD`, as a `date` has no `+` / `-`, and a difference of two such dates is `DATEDIFF`
+  cast to `DATE` are `DATEADD`, also inside a difference, as a `date` has no `+` / `-`, and a difference of two such dates is `DATEDIFF`
   anywhere. Elsewhere it stays `GETDATE()`, a `datetime`, also where a query groups by it, after `DISTINCT`, and
   from Oracle, whose `CURRENT_DATE` has a time.
 - Fabric `CLUSTER BY` of a table stays inside `WITH (..)`.

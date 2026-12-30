@@ -323,6 +323,14 @@ impl Generator {
         let add = self.ast.is(id, Kind::Add);
         let (date_left, date_right) = (self.is_date(left), self.is_date(right));
         if !add && date_left && date_right {
+            // T-SQL adds no number to a `date`: the sums on both sides become `DATEADD` too
+            let sums: Vec<NodeId> = [left, right]
+                .iter()
+                .flat_map(|&side| self.ast.find_all(side, &[Kind::Add, Kind::Sub], true))
+                .collect();
+            for sum in sums {
+                self.ast[sum].meta.insert(HOLDS_DATE.into(), true);
+            }
             let (left, right) = (self.sql(left)?, self.sql(right)?);
             return Ok(Some(format!("DATEDIFF(DAY, {right}, {left})")));
         }
