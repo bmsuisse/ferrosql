@@ -1010,3 +1010,18 @@ def test_an_if_takes_no_alias(tail):
 def test_an_end_is_no_value_of_a_set(option):
     block, drop, *_ = trees(f"BEGIN {option} END DROP TABLE t END")
     assert shape(drop) == "Drop" and not list(block.find_all(exp.Drop))
+
+
+@pytest.mark.parametrize("word", ["copy", "get", "move", "send", "receive", "rename", "explain", "disable", "throw"])
+@pytest.mark.parametrize(
+    "sql, want",
+    [
+        ("SELECT 1 AS {0}\nSELECT 2", ["Select", "Select"]),
+        ("SELECT a {0}\nDELETE FROM t", ["Select", "Delete"]),
+        ("BEGIN SELECT a AS {0} END", ["Select"]),
+    ],
+)
+def test_a_word_which_is_not_reserved_is_an_alias(sql, want, word):
+    found = trees(sql.format(word))
+    assert [shape(tree) for tree in found] == want
+    assert [alias.alias for alias in found[0].find_all(exp.Alias)] == [word]

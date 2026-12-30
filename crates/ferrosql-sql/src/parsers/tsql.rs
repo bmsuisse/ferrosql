@@ -550,9 +550,14 @@ pub(crate) fn starter(tokens: &[Token], i: usize) -> Option<&'static str> {
         "BULK" => is(tokens, i + 1, "INSERT"),
         "COPY" => is(tokens, i + 1, "INTO"),
         "DISABLE" | "ENABLE" => is(tokens, i + 1, "TRIGGER"),
+        // Not reserved: only on a line of its own, `SELECT 1 explain` names a column
         "EXPLAIN" => {
-            is(tokens, i + 1, "WITH_RECOMMENDATIONS")
-                || next.is_some_and(|next| statement_word(keyword(next)).is_some())
+            i > 0
+                && tokens[i - 1].line < token.line
+                && tokens[i - 1].token_type != TokenType::ALIAS
+                && ["SELECT", "WITH", "WITH_RECOMMENDATIONS"]
+                    .iter()
+                    .any(|word| is(tokens, i + 1, word))
         }
         "GET" | "MOVE" => is(tokens, i + 1, "CONVERSATION"),
         "RECEIVE" => next.is_some_and(|next| {
@@ -575,14 +580,15 @@ pub(crate) fn starter(tokens: &[Token], i: usize) -> Option<&'static str> {
         "FETCH" => {
             is(tokens, i + 2, "FROM") || !(is(tokens, i + 3, "ROWS") || is(tokens, i + 3, "ROW"))
         }
-        // Not reserved: `THROW` alone before an `END` or a statement, or with its number
-        "THROW" => next.is_none_or(|next| {
-            matches!(
-                next.token_type,
-                TokenType::NUMBER | TokenType::SEMICOLON | TokenType::END
-            ) || next.text.as_bytes().first() == Some(&b'@')
-                || statement_word(keyword(next)).is_some()
-        }),
+        // Not reserved: `THROW` alone or before an `END`, unless it is `AS throw`, or with its number
+        "THROW" => {
+            let alias = i > 0 && tokens[i - 1].token_type == TokenType::ALIAS;
+            next.is_none_or(|next| match next.token_type {
+                TokenType::SEMICOLON | TokenType::END => !alias,
+                TokenType::NUMBER => true,
+                _ => next.text.as_bytes().first() == Some(&b'@'),
+            }) && !(alias && next.is_none())
+        }
         // A common table, not `WITH (NOLOCK)`
         "WITH" => {
             is(tokens, i + 1, "XMLNAMESPACES")

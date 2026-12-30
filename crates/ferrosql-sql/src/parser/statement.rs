@@ -199,8 +199,10 @@ impl Parser {
                 self.next_type(),
                 TokenType::DOT | TokenType::EQ | TokenType::L_PAREN
             )
-            && crate::parsers::tsql::starter(&self.tokens, self.index as usize)
-                .is_some_and(|word| !grammar.contains(&word))
+            // `EXPLAIN` and the other command words of the tokenizer
+            && (self.script && token_type == TokenType::COMMAND
+                || crate::parsers::tsql::starter(&self.tokens, self.index as usize)
+                    .is_some_and(|word| !grammar.contains(&word)))
         {
             let start = self.curr().clone();
             self.advance();
