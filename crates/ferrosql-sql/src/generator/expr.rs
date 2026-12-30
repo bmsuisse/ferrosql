@@ -511,15 +511,11 @@ impl Generator {
             Shape::Typed(_) | Shape::Keyed | Shape::Struct(_) => Ok(None),
             // a list is assumed at every level of a chain or at none
             Shape::Untyped if self.chain_is_shiftable(id, delta) => {
-                log(
-                    Source::GeneratorWarning,
-                    "Assumed a list and shifted its index",
-                );
+                self.warn_once("Assumed a list and shifted its index");
                 Ok(Some(index))
             }
             Shape::Untyped | Shape::Opaque => {
-                let message = "Index left as written: cannot assume a list at every level";
-                log(Source::GeneratorWarning, message);
+                self.warn_once("Index left as written: cannot assume a list at every level");
                 Ok(None)
             }
         }

@@ -84,6 +84,17 @@ WRONG_RESULTS = (
     "SELECT y.x[1] FROM (SELECT [1] AS x) AS s",
     ("1.5 / 0.5", "duckdb"),
     ("6.0 / 2", "duckdb"),
+    # sqlglot writes `c <> a = b` for `c <> (a = b)`, which reads as `(c <> a) = b`
+    "F(1 + 1, a % b, a || b, a = b <> c, -a, +a, ~a, NOT a) + 0",
+    # a `USING` after a comma reads the table after it, sqlglot reads the one before
+    ("qualify_columns", "SELECT zz FROM x, y JOIN unknown USING (b)"),
+)
+
+# test_hardening_wrong_results.py: ORDER BY and LIMIT stay outside the DISTINCT ON emulation
+EMULATED = (
+    "SELECT DISTINCT ON (a) a, b FROM t ORDER BY a, b",
+    "SELECT DISTINCT ON (1) a, b FROM t ORDER BY 2",
+    "SELECT TOP 5 DISTINCT ON (a) a FROM t",
 )
 
 
@@ -216,7 +227,8 @@ def fixed(case):
             if reads is None or any(read in values for read in reads):
                 return True
     return isinstance(case, tuple) and (
-        case[0] in WRONG_RESULTS
+        any(part in EMULATED for part in case)
+        or case[0] in WRONG_RESULTS
         or case[0] in ("tsql", "fabric") and case[-1] in READER
         or case[:2] in WRONG_RESULTS
         or any(case[0] == read and any(part in case[-1] for part in parts) for read, parts in FIXED.values())

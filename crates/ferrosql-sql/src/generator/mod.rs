@@ -213,6 +213,8 @@ pub struct Generator {
     pub options: GeneratorOptions,
     pub ast: Ast,
     pub unsupported_messages: Vec<String>,
+    /// The warnings of this statement already logged by `warn_once`.
+    warned: Vec<&'static str>,
     pub user: Option<Arc<dyn Overrides>>,
     pub(crate) hooks: GeneratorHooks,
     escaped_quote_end: Cow<'static, str>,
@@ -289,6 +291,7 @@ impl Generator {
             ast,
             shown: None,
             unsupported_messages: Vec::new(),
+            warned: Vec::new(),
             escaped_quote_end,
             quote_json_path_keys: true,
             escaped_identifier_end,
@@ -367,6 +370,7 @@ impl Generator {
     fn generate_unchecked(&mut self, root: NodeId) -> Sql {
         let expression = self.preprocess(root)?;
         self.unsupported_messages.clear();
+        self.warned.clear();
         let sql = self.sql(expression)?;
         let trimmed = if self.ast.is(expression, Kind::Command) {
             sql.trim_start_matches(is_space)
@@ -432,6 +436,9 @@ impl Generator {
 
     fn finish_preprocess(&mut self, expression: NodeId) -> Result<NodeId, SqlglotError> {
         self.string_json_for_colon_access(expression);
+        if self.class == GeneratorClass::SQLite {
+            crate::generators::sqlite::parenthesize(&mut self.ast, expression);
+        }
         match self.flags.ensure_bools {
             true => crate::transforms::ensure_bools(&mut self.ast, expression),
             false => Ok(expression),
@@ -595,6 +602,14 @@ impl Generator {
         }
         self.unsupported_messages.push(message.to_owned());
         Ok(())
+    }
+
+    /// Logs a warning which many nodes of a statement share, unless warnings are ignored.
+    pub(crate) fn warn_once(&mut self, message: &'static str) {
+        if self.options.unsupported_level != ErrorLevel::Ignore && !self.warned.contains(&message) {
+            self.warned.push(message);
+            crate::log::log(crate::log::Source::GeneratorWarning, message);
+        }
     }
 
     // py: generator.py::Generator.sep
