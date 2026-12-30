@@ -31,9 +31,12 @@ const PSEUDO_COLUMNS: &[&str] = &[
     "_partitiontime",
     "_rowid_",
     "_table_suffix",
+    "cmax",
+    "cmin",
     "ctid",
     "current_catalog",
     "current_date",
+    "current_role",
     "current_schema",
     "current_time",
     "current_timestamp",
@@ -43,13 +46,18 @@ const PSEUDO_COLUMNS: &[&str] = &[
     "localtime",
     "localtimestamp",
     "oid",
+    "ora_rowscn",
     "rowid",
     "rownum",
+    "session",
     "session_user",
     "sysdate",
     "systimestamp",
     "tableoid",
     "user",
+    "utc_date",
+    "utc_time",
+    "utc_timestamp",
     "xmax",
     "xmin",
 ];
@@ -80,12 +88,40 @@ fn has_in_another_case(names: &[String], name: &str) -> bool {
 
 /// Catalog views and functions every engine brings, which no schema lists.
 fn is_system(catalog: Option<&str>, db: Option<&str>, name: &str) -> bool {
-    let schemas = ["information_schema", "pg_catalog", "system", "global_temp"];
+    let schemas = [
+        "account_usage",
+        "global_temp",
+        "information_schema",
+        "pg_catalog",
+        "sys",
+        "system",
+    ];
     let mut parts = [catalog, db].into_iter().flatten();
     parts.any(|part| schemas.iter().any(|s| s.eq_ignore_ascii_case(part)))
-        || ["duckdb_", "pragma_", "sqlite_"]
+        || ["duckdb_", "pg_", "pragma_", "sqlite_"]
             .iter()
             .any(|prefix| name.starts_with(prefix))
+        || ["dual", "syscolumns", "sysindexes", "sysobjects"]
+            .iter()
+            .any(|view| name.eq_ignore_ascii_case(view))
+        // T-SQL: the system databases
+        || catalog.is_some_and(|c| ["master", "msdb"].iter().any(|d| d.eq_ignore_ascii_case(c)))
+        // BigQuery: a wildcard over many tables
+        || name.ends_with('*')
+}
+
+/// A source which is no table and no query, such as `(PIVOT ..)` or `(DESCRIBE t)`: neither its
+/// name nor its columns are known.
+fn is_other_source(ast: &Ast, node: NodeId) -> bool {
+    let queries = [Kind::Select, Kind::SetOperation, Kind::Subquery];
+    ast.is(node, Kind::Subquery)
+        && ast
+            .child(node, "this")
+            .is_some_and(|body| match ast.is(body, Kind::Table) {
+                // `(SHOW TABLES)` is read as a table with an alias
+                true => ast.name(body).eq_ignore_ascii_case("show"),
+                false => !ast.is_any(body, &queries),
+            })
 }
 
 /// What a [`Diagnostic`] is about.
@@ -368,6 +404,28 @@ fn check_statement(
     schema: &mut Lookup<'_>,
     report: &mut Report,
 ) {
+    if ast.walk(statement, true).any(|n| is_other_source(ast, n)) {
+        return;
+    }
+    // `WITH d AS (DELETE .. RETURNING ..)`, a `PIVOT` or a value: tables of unknown columns
+    let opaque: Vec<String> = ast
+        .walk(statement, true)
+        .filter(|&n| {
+            ast.is(n, Kind::CTE)
+                && ast.child(n, "this").is_some_and(|body| {
+                    !ast.is_any(body, &[Kind::Select, Kind::SetOperation, Kind::Subquery])
+                })
+        })
+        .map(|n| ast.alias(n).to_owned())
+        .collect();
+    let mut schema = |catalog: Option<&str>, db: Option<&str>, name: &str| {
+        let written = opaque.iter().any(|cte| cte.eq_ignore_ascii_case(name));
+        match written && catalog.is_none() && db.is_none() {
+            true => Some(TableSchema::default()),
+            false => schema(catalog, db, name),
+        }
+    };
+    let unsure = !opaque.is_empty() || has_unsure_columns(ast, statement, dialect, report.sql);
     let built = check_size(ast, statement)
         .and_then(|_| inner_query(ast, statement, dialect))
         .and_then(|(query, _)| scopes_of(ast, query, dialect));
@@ -385,7 +443,7 @@ fn check_statement(
     let order = scopes.traverse(root);
     let analysis = Analysis {
         opaque: true,
-        ..Analysis::new(ast, scopes, schema, dialect)
+        ..Analysis::new(ast, scopes, &mut schema, dialect)
     };
     let mut checker = Checker {
         analysis,
@@ -409,6 +467,44 @@ fn check_statement(
         }
         return checker.report.unchecked("the query is too large");
     }
+    if unsure {
+        let found = &mut checker.report.found;
+        // a missing table is still one, a qualifier which names nothing may not be
+        found.retain(|d| d.message.starts_with("unknown table"));
+        checker.report.hints.clear();
+    }
+}
+
+/// Whether the query holds what brings or renames columns in a way which is not followed, so
+/// that no finding about a column is proof.
+fn has_unsure_columns(ast: &Ast, statement: NodeId, dialect: &Dialect, sql: &str) -> bool {
+    // BigQuery reads the fields of an unnested struct as columns
+    let unnest = dialect.data.name.eq_ignore_ascii_case("bigquery");
+    sql.contains("|>")
+        || ast.walk(statement, true).any(|n| {
+            ast.is_any(
+                n,
+                &[
+                    Kind::MatchRecognize,
+                    Kind::RecursiveWithSearch,
+                    Kind::ModelAttribute,
+                    // Snowflake reads `PRIOR a` in a projection as an alias
+                    Kind::Connect,
+                ],
+            ) || unnest && ast.is(n, Kind::Unnest)
+                // `FOR UPDATE OF t` names a table a second time
+                || ast.is(n, Kind::Lock) && !nodes(ast, n, "expressions").is_empty()
+                // the body of a function reads its parameters
+                || ast.is(n, Kind::Create)
+                    && ["FUNCTION", "MACRO"]
+                        .iter()
+                        .any(|kind| ast.text(n, "kind").ends_with(kind))
+                // the columns of `VALUES` without names differ between engines
+                || ast.is(n, Kind::Values)
+                    && ast
+                        .child(n, "alias")
+                        .is_none_or(|alias| nodes(ast, alias, "columns").is_empty())
+        })
 }
 
 struct Checker<'a, 'l, 'r, 's> {
@@ -594,7 +690,11 @@ impl Checker<'_, '_, '_, '_> {
         let mut at = column;
         while let Some(parent) = ast[at].parent.filter(|_| at != query) {
             self.work += 1;
-            if ast.is_any(parent, &[Kind::Star, Kind::Pivot]) {
+            let identifier = ast.is(parent, Kind::Anonymous)
+                && ast.text(parent, "this").eq_ignore_ascii_case("identifier");
+            // `IDENTIFIER(x)` takes a variable or parameter
+            // `NEXT VALUE FOR s.seq` names a sequence
+            if identifier || ast.is_any(parent, &[Kind::Star, Kind::Pivot, Kind::NextValueFor]) {
                 site.skip = true;
             } else if ast.is_any(parent, &[Kind::Lambda, Kind::Comprehension]) {
                 // Its parameters are not columns
@@ -710,9 +810,22 @@ impl Checker<'_, '_, '_, '_> {
         let Some(first) = parts.first() else {
             return;
         };
-        // `t.$1` is a column by position
-        let positional = |part: &String| part.chars().all(|c| c.is_ascii_digit());
-        if parts.iter().any(positional) {
+        // `t.$1` is a column by position, `$identity` and `metadata$row_id` ones the engine knows
+        let positional = |part: &String| {
+            part.starts_with('$')
+                || part.to_ascii_lowercase().starts_with("metadata$")
+                || part.chars().all(|c| c.is_ascii_digit())
+        };
+        // `seq.NEXTVAL` names a sequence
+        let sequence = parts.len() > 1
+            && parts.last().is_some_and(|last| {
+                last.eq_ignore_ascii_case("nextval") || last.eq_ignore_ascii_case("currval")
+            });
+        // the column which `GROUP BY window(..)` and `session_window(..)` make
+        let window = parts.first().is_some_and(|first| {
+            first.eq_ignore_ascii_case("window") || first.eq_ignore_ascii_case("session_window")
+        });
+        if window || sequence || parts.iter().any(positional) {
             return;
         }
         if star
@@ -796,7 +909,14 @@ impl Checker<'_, '_, '_, '_> {
                     return;
                 }
                 let span = self.report.span(self.analysis.ast, &identifiers);
-                let found: Vec<String> = found.iter().map(|r| self.analysis.describe(r)).collect();
+                let tables: Vec<String> = found.iter().map(|r| self.analysis.describe(r)).collect();
+                // One table read twice is told apart by its aliases
+                let twice = |table| tables.iter().filter(|&other| other == table).count() > 1;
+                let found: Vec<String> = tables
+                    .iter()
+                    .zip(&found)
+                    .map(|(table, r)| if twice(table) { &r.name } else { table }.clone())
+                    .collect();
                 let message = format!("column '{first}' is ambiguous between {}", found.join(", "));
                 self.report
                     .suggest(DiagnosticKind::AmbiguousColumn, span, message, found);
@@ -863,10 +983,8 @@ impl Checker<'_, '_, '_, '_> {
         let query = self.analysis.scopes[scope].expression;
         let joins = nodes(self.analysis.ast, query, "joins");
         let ast = &*self.analysis.ast;
-        let mut merging = joins
-            .iter()
-            .filter(|&&join| !ast.is_semi_or_anti_join(join));
-        let merges = merging.any(|&join| {
+        // DuckDB takes a key of a semi or anti join for one column too
+        let merges = joins.iter().any(|&join| {
             ast.join_method(join) == "NATURAL"
                 || nodes(ast, join, "using")
                     .iter()

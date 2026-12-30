@@ -26,6 +26,7 @@ use crate::ast::{Ast, DType, Kind, NodeId};
 use crate::dialects::Dialect;
 use crate::errors::SqlglotError;
 use crate::generator::GeneratorOptions;
+use crate::optimizer::normalize_identifiers::normalize_identifiers;
 use crate::optimizer::schema::{Mapping, MappingSchema};
 use crate::optimizer::{Options, optimize};
 use crate::parser::ParserOptions;
@@ -126,13 +127,51 @@ pub fn execute_expression(
     }
     let mut rules = Options::default();
     rules.leave_tables_isolated = true;
-    let optimized = optimize(ast, copy, &dialect, &mut schema, rules)?;
+    // Without its columns, the optimizer only says that it cannot work with the query
+    let optimized = optimize(ast, copy, &dialect, &mut schema, rules).map_err(|error| {
+        match missing_table(ast, expression, &dialect, &tables) {
+            Ok(Some(name)) => SqlglotError::Optimize(not_in_tables(&name)),
+            _ => error,
+        }
+    })?;
     let plan = Plan::new(ast, optimized)?;
     let mut executor = PythonExecutor::new(ast, tables);
     for (name, function) in options.functions {
         executor.set_function(name, function);
     }
     executor.execute(&plan).map_err(ExecuteError::Step)
+}
+
+/// The first table which the query reads and `tables` does not have.
+fn missing_table(
+    ast: &mut Ast,
+    expression: NodeId,
+    dialect: &Dialect,
+    tables: &Tables,
+) -> Result<Option<String>, SqlglotError> {
+    let copy = ast.copy(expression);
+    let query = normalize_identifiers(ast, copy, dialect, false);
+    let ctes: Vec<&str> = ast
+        .find_all(query, &[Kind::CTE], true)
+        .map(|cte| ast.alias(cte))
+        .collect();
+    for table in ast.find_all(query, &[Kind::Table], true) {
+        let parts = python::table_parts(ast, table);
+        let read = match parts[..] {
+            [] => false,
+            [name] => !ctes.contains(&name),
+            _ => true,
+        };
+        if read && tables.find(&parts)?.is_none() {
+            let name: Vec<&str> = parts.iter().rev().copied().collect();
+            return Ok(Some(name.join(".")));
+        }
+    }
+    Ok(None)
+}
+
+fn not_in_tables(table: &str) -> String {
+    format!("table '{table}' is not in `tables`")
 }
 
 /// The types of the first row of each table. A table without columns has no entry.

@@ -12,6 +12,7 @@ use crate::planner::{JoinStep, Plan, StepId, StepKind};
 
 use super::context::{Context, Scope};
 use super::env::{self, PyError, PyErrorKind, Value, error};
+use super::not_in_tables;
 use super::table::{Row, Table, Tables};
 
 /// A function added to, or replacing one of, those a query can call.
@@ -370,20 +371,14 @@ impl<'a> PythonExecutor<'a> {
 
     // py: executor/python.py::PythonExecutor.scan_table
     fn scan_table(&mut self, source: NodeId) -> Res<Context> {
-        let parts: Vec<&str> = ["this", "db", "catalog"]
-            .iter()
-            .map(|key| self.ast.text(source, key))
-            .filter(|part| !part.is_empty())
-            .collect();
+        let parts = table_parts(self.ast, source);
         let table = self
             .tables
             .find(&parts)
             .map_err(from_sqlglot)?
             .ok_or_else(|| {
-                error(
-                    PyErrorKind::Attribute,
-                    "'NoneType' object has no attribute 'range_reader'",
-                )
+                let name: Vec<&str> = parts.iter().rev().copied().collect();
+                error(PyErrorKind::Attribute, not_in_tables(&name.join(".")))
             })?;
         let name = self.ast.alias_or_name(source).to_owned();
         Ok(self.context(vec![(Some(name), table)]))
@@ -1648,4 +1643,13 @@ fn set_operation_width(ast: &Ast, mut query: NodeId) -> usize {
         query = ast.unnest(left);
     }
     ast.get(query, "expressions").items().len()
+}
+
+/// The name of a table node, the table name first.
+pub(super) fn table_parts(ast: &Ast, table: NodeId) -> Vec<&str> {
+    ["this", "db", "catalog"]
+        .iter()
+        .map(|key| ast.text(table, key))
+        .filter(|part| !part.is_empty())
+        .collect()
 }

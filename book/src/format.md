@@ -20,6 +20,42 @@ The first writes the files in place, the second writes nothing and exits with 1 
 change. An exit code of 2 means that a file could not be read or written. A statement which cannot
 be formatted is reported with its line on stderr, and does not change the exit code.
 
+`-` reads stdin and writes the SQL to stdout, as an editor expects of an external formatter. Here
+the exit code is 1 if a statement could not be formatted (it is written out as it was), so that the
+editor can keep the buffer and show stderr.
+
+```sh
+ferrosql format - --dialect databricks < query.sql
+```
+
+## Pre-commit
+
+```yaml
+repos:
+  - repo: https://github.com/bmsuisse/ferrosql
+    rev: <tag>
+    hooks:
+      - id: ferrosql-format
+        args: [--dialect, databricks]
+      - id: ferrosql-check
+        args: [--dialect, databricks]
+```
+
+pre-commit builds these hooks from source on the first run, which needs Rust and takes minutes. A
+local hook installs the wheel from PyPI instead:
+
+```yaml
+repos:
+  - repo: local
+    hooks:
+      - id: ferrosql-format
+        name: ferrosql format
+        language: python
+        additional_dependencies: [ferrosql]
+        entry: ferrosql format
+        types: [sql]
+```
+
 ## Style
 
 A statement, clause or parenthesis that fits on a line stays on one. Otherwise its clauses, list
@@ -39,7 +75,8 @@ the comma, or before it with `leading`. One blank line is kept between statement
 
 Every formatted statement is parsed again. If its tree, its tokens, a literal or a comment differs
 from the source, or if formatting it again would change it, the statement stays exactly as it was and
-is listed in `unchanged`. The same happens to a statement that
+is listed in `unchanged` with its line and the reason. For a statement which does not parse, they are
+the line, column and message of the parser. The same happens to a statement that
 
 - does not parse. This includes most templated SQL, such as dbt models with Jinja;
 - is only kept as raw text by the parser (`exp.Command`), such as `VACUUM`;
