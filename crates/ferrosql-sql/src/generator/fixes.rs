@@ -551,7 +551,7 @@ impl Generator {
                 return self.integer_cast_sql(id, true);
             }
             Kind::Lateral if !postgres => {
-                self.lateral_inline_outer(id);
+                self.lateral_inline_outer(id)?;
                 self.name_generator_columns(id)?;
             }
             Kind::Select if !postgres => self.star_over_struct(id)?,
@@ -707,16 +707,26 @@ impl Generator {
         Ok(())
     }
 
+    /// Whether `value` may be written twice. One with a query inside may hold the same rewrite,
+    /// and the text would double with each level.
+    fn repeatable(&mut self, value: NodeId) -> Result<bool, SqlglotError> {
+        let nests = [Kind::Query, Kind::AggFunc];
+        Ok(self.ast.find(value, &nests, true).is_none() && !self.volatile(value)?)
+    }
+
     /// `LATERAL inline_outer(x)`: the `inline` of a list which has a row of NULLs when empty.
-    fn lateral_inline_outer(&mut self, lateral: NodeId) {
+    fn lateral_inline_outer(&mut self, lateral: NodeId) -> Result<(), SqlglotError> {
         let call = self.ast.child(lateral, "this");
         let Some(call) = call.filter(|&call| self.is_inline_outer(call)) else {
-            return;
+            return Ok(());
         };
         let value = self.ast.expressions(call).first().and_then(Value::as_node);
         let Some(value) = value.filter(|_| !self.flag(lateral, "view")) else {
-            return;
+            return Ok(());
         };
+        if !self.repeatable(value)? {
+            return Ok(());
+        }
         let again = self.ast.copy(value);
         let length = self.ast.create(
             Kind::Anonymous,
@@ -738,6 +748,7 @@ impl Generator {
         );
         let inline = self.ast.create(Kind::Inline, [("this", rows.into())]);
         self.ast.set(lateral, "this", inline);
+        Ok(())
     }
 
     /// A generator as a source: `FROM EXPLODE(m) AS t(k, v)`.
@@ -761,19 +772,9 @@ impl Generator {
         let names = alias.map_or_else(Vec::new, |alias| self.nodes(alias, "columns"));
         let outer = self.ast.is(call, Kind::ExplodeOuter) && !self.ast.is(call, Kind::Posexplode);
         // what DuckDB reads as written: the fields of a struct and the NULL row of an outer call
-        let columns = if duckdb && inline && names.is_empty() {
-            let value = self.generator_value(call)?;
-            value.map(|value| match inline_outer {
-                true => format!(
-                    "UNNEST(CASE WHEN LEN({value}) > 0 THEN {value} ELSE [NULL] END, max_depth => 2)"
-                ),
-                false => format!("UNNEST({value}, max_depth => 2)"),
-            })
-        } else if duckdb && outer && names.len() == 1 {
-            let name = self.sql(names[0])?;
-            self.generator_value(call)?.map(|value| {
-                format!("UNNEST(CASE WHEN LEN({value}) > 0 THEN {value} ELSE [NULL] END) AS {name}")
-            })
+        let whole = duckdb && (inline && names.len() < 2 || outer && names.len() == 1);
+        let columns = if whole {
+            self.whole_generator_sql(call, &names)?
         } else if names.len() < 2 {
             return Ok(None);
         } else if self.dialect.data.name == "postgres" {
@@ -785,16 +786,47 @@ impl Generator {
         let Some(columns) = columns else {
             return Ok(None);
         };
-        let name = match alias {
+        let mut name = match alias {
             Some(alias) => self.sql_key(alias, "this")?,
             None => String::new(),
         };
-        let name = if name.is_empty() {
-            name
-        } else {
-            format!(" AS {name}")
-        };
+        // the one name of `inline` is that of its field
+        if whole && inline && !names.is_empty() {
+            if name.is_empty() {
+                return Ok(None);
+            }
+            name = format!("{name}({})", self.sql(names[0])?);
+        }
+        if !name.is_empty() {
+            name = format!(" AS {name}");
+        }
         Ok(Some(format!("(SELECT {columns}){name}")))
+    }
+
+    /// `UNNEST` of the whole value: every field of a struct, or a list under one name.
+    fn whole_generator_sql(
+        &mut self,
+        call: NodeId,
+        names: &[NodeId],
+    ) -> Result<Option<String>, SqlglotError> {
+        let Some(value) = self.generator_node(call) else {
+            return Ok(None);
+        };
+        let inline_outer = self.is_inline_outer(call);
+        let outer = inline_outer || self.ast.is(call, Kind::ExplodeOuter);
+        if outer && !self.repeatable(value)? {
+            return Ok(None);
+        }
+        let mut rows = self.sql(value)?;
+        if outer {
+            rows = format!("CASE WHEN LEN({rows}) > 0 THEN {rows} ELSE [NULL] END");
+        }
+        Ok(Some(
+            match inline_outer || self.ast.is(call, Kind::Inline) {
+                true => format!("UNNEST({rows}, max_depth => 2)"),
+                false => format!("UNNEST({rows}) AS {}", self.sql(names[0])?),
+            },
+        ))
     }
 
     fn is_inline_outer(&self, call: NodeId) -> bool {
@@ -805,11 +837,16 @@ impl Generator {
                 .eq_ignore_ascii_case("INLINE_OUTER")
     }
 
-    fn generator_value(&mut self, call: NodeId) -> Result<Option<String>, SqlglotError> {
-        let value = match self.is_inline_outer(call) {
+    /// What a generator unnests.
+    fn generator_node(&self, call: NodeId) -> Option<NodeId> {
+        match self.is_inline_outer(call) {
             true => self.ast.expressions(call).first().and_then(Value::as_node),
             false => self.ast.child(call, "this"),
-        };
+        }
+    }
+
+    fn generator_value(&mut self, call: NodeId) -> Result<Option<String>, SqlglotError> {
+        let value = self.generator_node(call);
         value.map(|value| self.sql(value)).transpose()
     }
 
@@ -1692,7 +1729,9 @@ impl Generator {
             self.rebase_lambda_index(id, Kind::Add);
         }
         if self.ast[id].meta.get(FROM_DUCKDB).truthy() {
-            self.duckdb_string_bounds(id)?;
+            if let Some(sql) = self.duckdb_string_bounds(id)? {
+                return Ok(Some(sql));
+            }
         }
         if self.ast.is(id, Kind::Paren) && self.is_needless_paren(id) {
             return self.sql_key(id, "this").map(Some);
@@ -2106,35 +2145,37 @@ impl Generator {
     /// DuckDB's `left(s, -n)` drops the last `n`, and its `substring(s, 0, n)` counts a position
     /// before the string. Spark gives an empty string and starts at the first character.
     // ponytail: literal arguments only; a negative column value still gives Spark's answer
-    fn duckdb_string_bounds(&mut self, id: NodeId) -> Result<(), super::SqlglotError> {
+    fn duckdb_string_bounds(&mut self, id: NodeId) -> Result<Option<String>, super::SqlglotError> {
         match self.ast[id].kind {
             Kind::Left | Kind::Right => {
                 let (Some(this), Some(count)) =
                     (self.ast.child(id, "this"), self.ast.child(id, "expression"))
                 else {
-                    return Ok(());
+                    return Ok(None);
                 };
                 let Some(dropped @ ..0) = int_value(&self.ast, count) else {
-                    return Ok(());
+                    return Ok(None);
                 };
-                if self.volatile(this)? {
-                    return Ok(());
-                }
-                let this = self.ast.copy(this);
-                let length = self.ast.create(Kind::Length, [("this", this.into())]);
-                let dropped = self.ast.number(&dropped.unsigned_abs().to_string());
-                let dropped = Convert::Node(dropped);
-                let kept = self.ast.binop(length, Kind::Sub, &dropped, false);
-                self.ast.set(id, "expression", kept);
+                // a position is an INT in Spark
+                let Some(start @ ..0x8000_0000) = dropped.unsigned_abs().checked_add(1) else {
+                    return Ok(None);
+                };
+                // the operand is named once: these nest
+                let right = self.ast[id].kind == Kind::Right;
+                let this = self.sql(this)?;
+                return Ok(Some(match right {
+                    true => format!("SUBSTRING({this}, {start})"),
+                    false => format!("REVERSE(SUBSTRING(REVERSE({this}), {start}))"),
+                }));
             }
             Kind::Substring => {
                 let (Some(start), Some(length)) =
                     (self.ast.child(id, "start"), self.ast.child(id, "length"))
                 else {
-                    return Ok(());
+                    return Ok(None);
                 };
                 if int_value(&self.ast, start) != Some(0) {
-                    return Ok(());
+                    return Ok(None);
                 }
                 let length = match int_value(&self.ast, length) {
                     Some(length) => self
@@ -2151,7 +2192,7 @@ impl Generator {
             }
             _ => {}
         }
-        Ok(())
+        Ok(None)
     }
 
     /// Spark counts the index of `(x, i) -> ..` from 0, DuckDB from 1.
@@ -2337,7 +2378,7 @@ impl Generator {
         let Some(value) = self.ast.child(last, "this") else {
             return Ok(None);
         };
-        if self.volatile(value)? {
+        if !self.repeatable(value)? {
             return Ok(None);
         }
         let (all, value) = (self.sql(last)?, self.operand(value)?);
