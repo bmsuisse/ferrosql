@@ -14,6 +14,7 @@ use super::{
 use crate::ast::{Ast, Kind, NodeId, Value};
 use crate::blocks::all_joins;
 use crate::dialects::{Dialect, NormalizationStrategy};
+use crate::lineage::pivot_column_mapping;
 use crate::optimizer::normalize_identifiers::normalize_identifiers;
 use crate::optimizer::scope::{
     ScopeId, ScopeType, Scopes, Source, find_all_in_scope, is_derived_table,
@@ -130,6 +131,7 @@ pub(crate) struct JoinKey {
 }
 
 /// The columns a relation is known to have, and whether it may have more.
+#[derive(Clone)]
 pub(crate) struct Columns {
     pub(crate) names: Vec<String>,
     pub(crate) open: bool,
@@ -321,6 +323,8 @@ pub(crate) struct Analysis<'a, 'l> {
     pub(crate) work: usize,
     /// The tables `lookup` answered `None` for.
     pub(crate) unknown: FastSet<TableName>,
+    /// The columns of the pivoted relations before their pivots.
+    pub(crate) base: FastMap<NodeId, Rc<Columns>>,
     /// The `SEMI` and `ANTI` joins of each scope.
     pub(crate) filtering: FastMap<ScopeId, Rc<Vec<NodeId>>>,
     /// What [`Analysis::relations_at`] found, by scope and the join around the place.
@@ -363,6 +367,7 @@ impl<'a, 'l> Analysis<'a, 'l> {
             outputs: FastMap::default(),
             columns: FastMap::default(),
             unknown: FastSet::default(),
+            base: FastMap::default(),
             filtering: FastMap::default(),
             seen: FastMap::default(),
             views: FastMap::default(),
@@ -1053,6 +1058,9 @@ impl<'a, 'l> Analysis<'a, 'l> {
         };
         let placed = placed.min(names.len());
         let mut columns = Columns::new(names, open, placed);
+        if !pivots.is_empty() {
+            self.base.insert(relation.whole, Rc::new(columns.clone()));
+        }
         for &pivot in &pivots {
             columns = self.pivoted(relation, pivot, columns);
         }
@@ -1064,6 +1072,129 @@ impl<'a, 'l> Analysis<'a, 'l> {
         columns
     }
 
+    /// The columns of `relation` before its pivots.
+    pub(crate) fn base_columns(&mut self, relation: &Relation) -> Rc<Columns> {
+        let columns = self.columns(relation);
+        self.base.get(&relation.whole).map_or(columns, Rc::clone)
+    }
+
+    /// The columns before the pivots of `relation` which the column `name` after them is computed
+    /// from.
+    pub(crate) fn pivot_sources(
+        &mut self,
+        relation: &Relation,
+        name: &str,
+    ) -> Result<Vec<String>, &'static str> {
+        let pivots = nodes(self.ast, relation.node, "pivots");
+        let mut stages = vec![(*self.base_columns(relation)).clone()];
+        for &pivot in &pivots[..pivots.len().saturating_sub(1)] {
+            let before = stages[stages.len() - 1].clone();
+            stages.push(self.pivoted(relation, pivot, before));
+        }
+        let mut wanted = vec![name.to_owned()];
+        for (&pivot, before) in pivots.iter().zip(&stages).rev() {
+            let mut found: Vec<String> = Vec::new();
+            for name in &wanted {
+                for source in self.pivot_step(relation, pivot, before, name)? {
+                    if !found.contains(&source) {
+                        found.push(source);
+                    }
+                }
+            }
+            wanted = found;
+        }
+        Ok(wanted)
+    }
+
+    /// [`Self::pivot_sources`] through one operator.
+    fn pivot_step(
+        &mut self,
+        relation: &Relation,
+        pivot: NodeId,
+        before: &Columns,
+        name: &str,
+    ) -> Result<Vec<String>, &'static str> {
+        const UNKNOWN: &str = "a PIVOT column whose source is not known";
+        if name == "*" {
+            return Err("columns of a PIVOT which depend on the data or an unknown schema");
+        }
+        self.work += nodes(self.ast, pivot, "columns").len() + before.names.len();
+        // Whether the operator itself leaves no doubt about the names it adds
+        let empty = Columns::new(Vec::new(), false, 0);
+        let certain = !self.pivoted(relation, pivot, empty).open;
+        let ast = &*self.ast;
+        let named = |column: NodeId| {
+            let parts = self.column_parts(column);
+            let mut parts: Vec<&str> = parts.into_iter().map(|part| ast.name(part)).collect();
+            if parts.len() == 2 && parts[0] == ast.alias_or_name(relation.node) {
+                parts.remove(0);
+            }
+            match parts[..] {
+                [only] => Ok(only.to_owned()),
+                _ => Err(UNKNOWN),
+            }
+        };
+        let columns_of = |node| ast.find_all(node, &[Kind::Column], true);
+        let used: Vec<String> = columns_of(pivot).map(named).collect::<Result<_, _>>()?;
+        let (_, added) = ast.pivot_columns(pivot);
+        let unpivot = ast.unpivot(pivot);
+        let fields = nodes(ast, pivot, "fields");
+        let star = takes_star(ast, pivot);
+        let mut name = name.to_owned();
+        let renamed = ast.alias_column_names(pivot);
+        if !renamed.is_empty() {
+            if before.open || !certain || star {
+                return Err("a column list over a PIVOT whose columns are not all known");
+            }
+            let kept = before.names.iter().filter(|n| !used.contains(n));
+            let old: Vec<&str> = (kept.map(String::as_str))
+                .chain(added.iter().copied())
+                .collect();
+            match renamed.iter().position(|&new| new == name) {
+                Some(i) => name = (*old.get(i).ok_or(UNKNOWN)?).to_owned(),
+                // The list gives this one another name
+                None if old.iter().take(renamed.len()).any(|&o| o == name) => return Err(UNKNOWN),
+                None => {}
+            }
+        }
+        let name = name.as_str();
+        // A name of the operator's own tells which value and aggregate it is made of
+        if added.contains(&name) {
+            let names = |f: &NodeId| ast.child(*f, "this").is_some_and(|t| ast.name(t) == name);
+            // The column which names the unpivoted ones reads none of them
+            if unpivot && fields.iter().any(names) {
+                return Ok(Vec::new());
+            }
+            if star {
+                if before.open || added.len() != 2 {
+                    return Err("the columns of UNPIVOT COLUMNS(..) are not all known");
+                }
+                let taken = before.names.iter().filter(|n| !used.contains(n));
+                return Ok(taken.cloned().collect());
+            }
+            let mapping = pivot_column_mapping(ast, pivot).map_err(|_| UNKNOWN)?;
+            let found = mapping.iter().find(|(output, _)| output == name);
+            let mut sources = found.ok_or(UNKNOWN)?.1.clone();
+            if !unpivot {
+                // The pivoted column decides which rows a value takes
+                for &field in &fields {
+                    if let Some(this) = ast.child(field, "this") {
+                        sources.extend(columns_of(this));
+                    }
+                }
+            }
+            return sources.into_iter().map(named).collect();
+        }
+        // What `COLUMNS(*)` excludes passes, and else what the operator does not read
+        if used.iter().any(|u| u == name) != star {
+            return Err(UNKNOWN);
+        }
+        match before.has(name) || certain || star {
+            true => Ok(vec![name.to_owned()]),
+            false => Err("an output name of a PIVOT which depends on the data"),
+        }
+    }
+
     /// The columns of `relation` after its `pivot`, by those before it.
     fn pivoted(&self, relation: &Relation, pivot: NodeId, before: Columns) -> Columns {
         let ast = &*self.ast;
@@ -1071,6 +1202,7 @@ impl<'a, 'l> Analysis<'a, 'l> {
         if ast.get(pivot, "group").truthy() {
             return Columns::new(Vec::new(), true, 0);
         }
+        let taken: Vec<String>;
         let mut used = FastSet::default();
         for column in ast.find_all(pivot, &[Kind::Column], true) {
             let parts = self.column_parts(column);
@@ -1083,6 +1215,17 @@ impl<'a, 'l> Analysis<'a, 'l> {
                 (open, placed) = (true, 0);
             }
             used.extend(parts);
+        }
+        // `ON COLUMNS(* EXCLUDE (id))` takes all but the excluded ones
+        if takes_star(ast, pivot) {
+            if open {
+                let kept = used.iter().map(|&name| name.to_owned()).collect();
+                return Columns::new(kept, true, 0);
+            }
+            taken = (names.iter().filter(|n| !used.contains(n.as_str())))
+                .cloned()
+                .collect();
+            used = taken.iter().map(String::as_str).collect();
         }
         // Which of two of a name it uses up is not known
         let mut seen = FastSet::default();
@@ -1118,7 +1261,12 @@ impl<'a, 'l> Analysis<'a, 'l> {
                 || !values.iter().all(sure)
                 || aggregates.len() > 1 && !aggregates.iter().all(named);
             if !nodes(ast, pivot, "columns").is_empty() {
-                names.extend(added.iter().enumerate().map(|(i, name)| {
+                // A value without any name of its own is not one which can be asked for
+                let named = added
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, name)| !name.is_empty());
+                names.extend(named.map(|(i, name)| {
                     let stripped = one
                         && minus(values[i])
                         && ast
@@ -2685,4 +2833,13 @@ fn sees(ast: &Ast, filters: &[Filter], relation: NodeId) -> bool {
         };
         !(filters && !filter.sees_filtered || filter.condition && of > filter.own + 1)
     })
+}
+
+/// Whether an `UNPIVOT` takes its columns by a `*`, as `COLUMNS(* EXCLUDE (id))` does.
+fn takes_star(ast: &Ast, pivot: NodeId) -> bool {
+    let fields = nodes(ast, pivot, "fields");
+    ast.unpivot(pivot)
+        && fields
+            .iter()
+            .any(|&f| ast.find(f, &[Kind::Star], true).is_some())
 }

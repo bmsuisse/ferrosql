@@ -154,7 +154,7 @@ fn a_star_that_is_not_plain_is_unresolved_downstream() {
         "SELECT a.* EXCEPT (zz), b.* FROM raw.t a, raw.u b",
         "SELECT * REPLACE (1 AS zz) FROM raw.t",
         "SELECT * RENAME (a AS zz) FROM raw.t",
-        "SELECT * FROM raw.t PIVOT (sum(v) FOR k IN ('zz'))",
+        "SELECT * FROM raw.t PIVOT (sum(v) FOR k IN ('yy'))",
         "SELECT * FROM raw.t UNION ALL SELECT aa, bb FROM raw.u",
         "WITH c(p, q) AS (SELECT * FROM raw.t) SELECT * FROM c",
         "not sql at all (",
@@ -1722,4 +1722,139 @@ fn what_runs_sql_from_a_string_makes_the_answer_incomplete() {
     ] {
         assert!(!covered(&dir, dialect, &query), "{dialect}: {query}");
     }
+}
+
+/// Each column of the query `sql` with what it comes from, and `?` if that is not all of it. The
+/// query reads `s (id, year, amount)` and `u (id, a, b, c, d)`.
+fn columns_of(dir: &TempDir, dialect: &str, sql: &str) -> Vec<String> {
+    dir.write("s.sql", "select id, year, amount from raw.s");
+    dir.write("u.sql", "select id, a, b, c, d from raw.u");
+    dir.write("p.sql", sql);
+    let (graph, _) = ferrosql_lineage::analyze::analyze_with_dialect(&dir.0, dialect).unwrap();
+    let found = graph.neighborhood("p", 0, 0).unwrap();
+    let columns = found.tables[0].columns.iter().map(|column| {
+        let sources = column.sources.iter();
+        let mut sources: Vec<String> = sources
+            .map(|s| format!("{}.{}", s.table, s.column))
+            .collect();
+        sources.sort();
+        let unknown = if column.unresolved.is_empty() {
+            ""
+        } else {
+            "?"
+        };
+        format!("{}:{}{unknown}", column.name, sources.join(","))
+    });
+    columns.collect()
+}
+
+#[test]
+fn columns_go_through_pivot_and_unpivot() {
+    let dir = TempDir::new("ferrosql-lineage-pivot-columns");
+    let cases: &[(&str, &str, &[&str])] = &[
+        (
+            "databricks",
+            "select * from s pivot (sum(amount) for year in (2025 as y25, 2026))",
+            &["id:s.id", "y25:s.amount,s.year", "2026:s.amount,s.year"],
+        ),
+        (
+            "databricks",
+            "select * from s pivot (sum(amount) as t, count(id) as n for year in (2025 as y25))",
+            &["y25_t:s.amount,s.year", "y25_n:s.id,s.year"],
+        ),
+        (
+            "databricks",
+            "with c as (select id, year, amount as v from s) \
+             select y25 as total, id from c pivot (max(v) for year in (2025 as y25))",
+            &["total:s.amount,s.year", "id:s.id"],
+        ),
+        (
+            "databricks",
+            "select y25, id from (select id, year, amount from s) \
+             pivot (sum(amount) for year in (2025 as y25))",
+            &["y25:s.amount,s.year", "id:s.id"],
+        ),
+        (
+            "databricks",
+            "select * from s pivot (sum(amount) for (year, id) in ((2025, 1) as one))",
+            &["one:s.amount,s.id,s.year"],
+        ),
+        (
+            "databricks",
+            "select * from s unpivot include nulls (v for k in (year, amount))",
+            &["id:s.id", "k:", "v:s.amount,s.year"],
+        ),
+        (
+            "databricks",
+            "select * from u unpivot ((v1, v2) for k in ((a, b) as x, (c, d) as y))",
+            &["id:u.id", "k:", "v1:u.a,u.c", "v2:u.b,u.d"],
+        ),
+        (
+            "databricks",
+            "select * from s pivot (sum(amount) for year in (2025 as y25)) \
+             unpivot (v for k in (y25))",
+            &["id:s.id", "k:", "v:s.amount,s.year"],
+        ),
+        (
+            "duckdb",
+            "PIVOT s ON year IN (2025) USING sum(amount) AS t GROUP BY id",
+            &["id:s.id", "2025_t:s.amount,s.year"],
+        ),
+        // the values depend on the data
+        (
+            "duckdb",
+            "PIVOT s ON year USING sum(amount)",
+            &["id:s.id", "*:?"],
+        ),
+        (
+            "duckdb",
+            "create table p as pivot s on year in (2025) using sum(amount)",
+            &["id:s.id", "2025:s.amount,s.year"],
+        ),
+        (
+            "duckdb",
+            "with x as (pivot s on year in (2025) using first(amount)) select id, \"2025\" from x",
+            &["id:s.id", "2025:s.amount,s.year"],
+        ),
+        (
+            "duckdb",
+            "UNPIVOT u ON COLUMNS(* EXCLUDE (id)) INTO NAME k VALUE v",
+            &["id:u.id", "k:", "v:u.a,u.b,u.c,u.d"],
+        ),
+        (
+            "duckdb",
+            "UNPIVOT u ON a, b INTO NAME k VALUE v",
+            &["id:u.id", "c:u.c", "d:u.d", "k:", "v:u.a,u.b"],
+        ),
+        (
+            "snowflake",
+            "select * from s pivot (sum(amount) for year in (2025, 2026)) as p (id, a, b)",
+            &["ID:s.ID", "A:s.AMOUNT,s.YEAR", "B:s.AMOUNT,s.YEAR"],
+        ),
+        (
+            "bigquery",
+            "select * from s pivot (sum(amount) as total for year in (2025, 2026 as b))",
+            &[
+                "id:s.id",
+                "total_2025:s.amount,s.year",
+                "total_b:s.amount,s.year",
+            ],
+        ),
+        (
+            "tsql",
+            "select id, [2025] from s pivot (sum(amount) for year in ([2025], [2026])) as p",
+            &["id:s.id", "2025:s.amount,s.year"],
+        ),
+    ];
+    for (dialect, sql, expected) in cases {
+        assert_eq!(
+            columns_of(&dir, dialect, sql),
+            *expected,
+            "{dialect}: {sql}"
+        );
+    }
+    // a source whose columns are not known gives nothing away which may be a value
+    let sql = "select id, x from raw.nope pivot (sum(amount) for year in (select 1))";
+    let found = columns_of(&dir, "duckdb", sql);
+    assert!(found.iter().all(|c| c.ends_with('?')), "{found:?}");
 }

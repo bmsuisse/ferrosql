@@ -929,11 +929,17 @@ impl Parser {
     // py: parser.py::Parser._parse_ddl_select
     pub fn parse_ddl_select_base(&mut self) -> Res {
         self.reach("_parse_ddl_select");
-        let select = self.parse_select(SelectArgs {
-            nested: true,
-            parse_subquery_alias: false,
-            ..Default::default()
-        })?;
+        // sqlglot leaves `CREATE TABLE t AS PIVOT ..`, which DuckDB runs, a command
+        let select = if self.match_any(&[TokenType::PIVOT, TokenType::UNPIVOT]) {
+            let unpivot = self.prev_type() == TokenType::UNPIVOT;
+            self.parse_simplified_pivot(unpivot.then_some(true))?
+        } else {
+            self.parse_select(SelectArgs {
+                nested: true,
+                parse_subquery_alias: false,
+                ..Default::default()
+            })?
+        };
         let this = self.parse_set_operations(select)?;
         self.parse_query_modifiers(this)
     }

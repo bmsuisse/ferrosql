@@ -11,7 +11,7 @@ use ferrosql::ast::{Ast, Kind, NodeId, nodes};
 use ferrosql::check::{Diagnostic, check as run_check};
 use ferrosql::dialects::Dialect;
 use ferrosql::parser::ParserOptions;
-use ferrosql::partial_lineage::{OutputColumn, TableSchema, partial_lineage_of};
+use ferrosql::partial_lineage::{OutputColumn, TableSchema, partial_lineage_of, select_of_pivots};
 use ferrosql::tokens::TokenType;
 use serde::Serialize;
 
@@ -1735,6 +1735,7 @@ fn parse_one(file: &SqlFile, dialect: &Dialect, max_bytes: u64) -> ParsedFile {
             true => Err("over the size limit".to_owned()),
             false => dialect
                 .parse(&sql, ParserOptions::default())
+                .map(|parsed| with_selects(parsed, dialect))
                 .map_err(|e| e.to_string()),
         };
         let (ast, statements) = match parsed {
@@ -2210,6 +2211,17 @@ pub(crate) struct Defining {
 }
 
 /// The statement which defines the table of a file; `id` names the table if no CREATE does.
+/// The statements with `PIVOT t ON ..` and `UNPIVOT t ON ..` read as the `SELECT` each stands for.
+pub(crate) fn with_selects(
+    (mut ast, mut statements): (Ast, Vec<Option<NodeId>>),
+    dialect: &Dialect,
+) -> (Ast, Vec<Option<NodeId>>) {
+    for statement in statements.iter_mut().flatten() {
+        *statement = select_of_pivots(&mut ast, *statement, dialect);
+    }
+    (ast, statements)
+}
+
 pub(crate) fn defining(
     ast: &Ast,
     statements: &[Option<NodeId>],

@@ -368,6 +368,7 @@ fn analyze_usage(graph: &LineageGraph, id: &str) -> Result<FileUsage, String> {
     let dialect = Dialect::get_or_raise(graph.dialect()).map_err(|e| e.to_string())?;
     let (mut ast, statements) = dialect
         .parse(&sql, ParserOptions::default())
+        .map(|parsed| analyze::with_selects(parsed, &dialect))
         .map_err(|e| e.to_string())?;
     // a file without a defining query is reported as failed, unless it only creates functions
     let defining = if graph.is_function_file(id) {
