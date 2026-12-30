@@ -1689,20 +1689,28 @@ impl Generator {
     }
 
     /// `5 | 2 & 4` of DuckDB is `(5 | 2) & 4`, which Spark reads otherwise without parentheses.
-    fn group_looser_bitwise(&mut self, mut node: NodeId, mut level: u8) {
+    fn group_looser_bitwise(
+        &mut self,
+        mut node: NodeId,
+        mut level: u8,
+    ) -> Result<(), super::SqlglotError> {
         // down the left side, as a chain of one operator is written in one go
         while let Some(left) = self.ast.child(node, "this") {
             let Some(below @ ..3) = self.ast[left].kind.spark_bitwise_level() else {
-                return;
+                break;
             };
             if below < level {
-                let left = self.ast.copy(left);
+                // each pair of parentheses is a level of recursion, and there is a limit to those
+                if self.depth > 500 {
+                    return self.unsupported("Too many bitwise operators to group");
+                }
                 let grouped = self.ast.create(Kind::Paren, [("this", left.into())]);
                 self.ast.set(node, "this", grouped);
-                return;
+                break;
             }
             (node, level) = (left, below);
         }
+        Ok(())
     }
 
     /// Parentheses the parser added around what Spark reads that way without them.
@@ -1738,7 +1746,7 @@ impl Generator {
         }
         // not for a shift, which Spark writes as a call
         if let Some(level @ ..3) = self.ast[id].kind.spark_bitwise_level() {
-            self.group_looser_bitwise(id, level);
+            self.group_looser_bitwise(id, level)?;
         }
         if !self.ast[id].meta.get(FROM_SPARK).truthy() {
             match self.ast[id].kind {
