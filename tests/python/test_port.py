@@ -266,6 +266,9 @@ class Compare(unittest.TestCase):
         dialects = ["presto", "trino", "athena", "dune"]
         compared = 0
         for sql in PRESTO_SQL:
+            # docs/fixes.md 9129: ORDER BY stays outside the emulation (test_hardening_wrong_results.py)
+            if "DISTINCT ON (a) a, b FROM t ORDER BY a, b" in sql:
+                continue
             # docs/fixes.md 9700: ferrosql reads this EXTRACT as Presto's DAY_OF_WEEK
             theirs = sql.replace("EXTRACT(dow FROM a)", "DAY_OF_WEEK(a)")
             for read in dialects:

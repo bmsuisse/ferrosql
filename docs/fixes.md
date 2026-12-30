@@ -136,21 +136,56 @@ them unless said otherwise. No `FIXES` entry:
 - A constant moves across a comparison only for exact types: `f + 0.2 = 0.3` is not `f = 0.1`. With an integer or
   decimal type any constant moves; with an unknown type only integer constants do (sqlglot's tests pin `x + 1 = 3`),
   so an untyped float column can still be rounded differently. A float never moves, also in `WHERE`
-  (`pushdown_predicates` moves nothing: it runs before types are known). `dc / 3` of a decimal is a `DOUBLE`, so
+  (`pushdown_predicates` moves nothing: it runs before types are known). A literal with an exponent (`1e-2`) is a
+  float there as well. `dc / 3` of a decimal is a `DOUBLE`, so
   no decimal is trusted in a statement that divides.
 - Constants of a chain are not regrouped over a float (`d + 0.1 + 0.2`), or over an unknown type when one is not
-  an integer.
+  an integer. sqlglot types `DOUBLE * DECIMAL` as `DECIMAL`, engines as `DOUBLE`: a decimal in a statement with a
+  float counts as one.
+- A literal with an exponent is not folded (`1e0 * 2`): sqlglot folds it in decimal arithmetic into the integer `2`.
+- `a * (b * c)` and `a + (b + c)` keep their parentheses where an operand is a float, which rounds by grouping,
+  or `c` has a wider type than `a` and `b`, so that `a * b` can overflow. sqlglot drops them for every product and
+  every numeric sum. Where no type is known they are dropped as there.
+- A folded decimal has no exponent: engines read sqlglot's `1E-7` for `0.000001 * 0.1` as a float.
 - `canonicalize` keeps the cast of a number literal: sqlglot types `0.3` as `DOUBLE` and drops
   `CAST(0.3 AS DOUBLE)`, engines read a decimal; `ti + CAST(3 AS INT)` widens a `TINYINT` where `ti + 3` overflows.
 - DuckDB reads `~a + b` as `~(a + b)`: the optimizer keeps the parentheses of `(~a) + b`. The parser still reads a
   written `~a + b` as `(~a) + b` and writes it back unchanged.
 - A sort key that simplifies to a constant keeps its written form (`ORDER BY 1 + 1` is not the position `2`), and a
-  subquery or CTE whose constant column the outer `ORDER BY` reads is not merged.
+  subquery or CTE whose constant column the outer `ORDER BY` reads, also negated (`-s.p`), is not merged.
 - DuckDB: `SELECT * FROM range(3)` (and `generate_series`) optimizes, keeping the column name; sqlglot raises
   `OptimizeError`. Any other star that cannot be expanded raises as in sqlglot, also over `range` next to a
   subquery or CTE.
 - DuckDB: `1.5 / -0.2` is not folded. `/` of two decimals is a `DOUBLE`, the folded literal a `DECIMAL`, which
   rounds differently.
+- [#9712](https://github.com/tobymao/sqlglot/issues/9712): `pushdown_predicates` leaves a predicate where it is if a
+  subquery in it would capture a name in the source it moves into.
+- [#9006](https://github.com/tobymao/sqlglot/issues/9006): a comma before a `RIGHT` or `FULL` join stays a comma,
+  which binds looser than the join, and `merge_subqueries` does not move one under an outer `RIGHT` or `FULL` join, or merge a filtered source joined by one.
+  A `USING` after a comma reads the tables after that comma, sqlglot reads the first one which has the column.
+- `optimize_joins` does not move a condition onto a comma join where the tables would then need each other
+  (`x, y JOIN w ON y.a = w.a JOIN z ON w.a = z.a AND y.b = z.b`); sqlglot raises `Cycle error`.
+- [#8910](https://github.com/tobymao/sqlglot/issues/8910): `optimize` keeps an unused `LEFT JOIN` on unique keys
+  whose types the engine casts apart (`'1'` and `'01'` both equal `1`). Without a schema the types are unknown and
+  the join goes, as in sqlglot.
+- [#9129](https://github.com/tobymao/sqlglot/issues/9129): where `DISTINCT ON` or `QUALIFY` is emulated with a
+  subquery, `ORDER BY`, `LIMIT`, `OFFSET` and the `DISTINCT` of a `QUALIFY` query apply outside it, and a
+  `DISTINCT ON` key naming an output column or a position reads that column inside the window. A sort key which is
+  not an output column (an aggregate, a window, a column an alias hides) is computed inside as a helper column and
+  sorted by outside, and `DISTINCT ON` with `QUALIFY` filters before it picks the first rows. Without a limit the
+  order is only repeated outside if every key is an output column; sqlglot's tests pin the other outputs.
+  With a limit the order goes outside also under `SELECT *`: a key which cannot be written there (a column of one
+  side of a join, an aggregate, a window) is a helper column. T-SQL rejects an `ORDER BY` left inside.
+  Where alias column names move into a query (SQLite), a sort or `DISTINCT ON` key naming an old column follows.
+- [#9605](https://github.com/tobymao/sqlglot/issues/9605): `lineage` follows a column of `UNION BY NAME` by its
+  name, and knows the columns only the right operand has, also below other set operations. It still raises, as
+  sqlglot's tests pin, where the query asked about has a narrower right operand which lacks a column of the left one.
+- [#9717](https://github.com/tobymao/sqlglot/issues/9717): SQLite binds `||` tighter than arithmetic, so its output
+  parenthesizes the operands it would take apart.
+- SQLite binds `<` and `>` tighter than `=`, `IS`, `IN`, `LIKE`, `GLOB`, `MATCH`, `REGEXP` and `BETWEEN`, which
+  group left to right ([lang_expr](https://www.sqlite.org/lang_expr.html)). sqlglot reads the predicates tighter:
+  `5 < 3 LIKE 0` became `5 < (3 LIKE 0)`. SQLite text is grouped as SQLite groups it, with parentheses, so other
+  dialects and SQLite itself read the same. Comparisons right after `ESCAPE` belong to the escape character.
 
 A literal index between 0-based and 1-based dialects (`x[1]` of DuckDB, Postgres or Presto to Spark or Databricks,
 and `x[0]` of Spark or Databricks back), where sqlglot shifts only what it sees to be a list:
