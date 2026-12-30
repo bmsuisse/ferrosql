@@ -2225,7 +2225,7 @@ impl Generator {
                 Kind::Column => !ast.get(node, "table").truthy(),
                 // not a part of a column, a field or a key
                 Kind::Identifier => match ast[parent].kind {
-                    Kind::Column | Kind::TableAlias => false,
+                    Kind::Column | Kind::TableAlias | Kind::ColumnDef | Kind::DataType => false,
                     Kind::Lambda | Kind::Dot | Kind::Alias => {
                         ast.child(parent, "this") == Some(node)
                     }
