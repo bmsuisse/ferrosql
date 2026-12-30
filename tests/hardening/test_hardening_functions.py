@@ -954,3 +954,10 @@ def test_an_aggregate_under_an_unknown_unit_stays():
 def test_a_column_named_like_a_number_is_no_divisor():
     out = spark('SELECT CAST(EXTRACT(MICROSECOND FROM t) / "1000000" AS DECIMAL(8, 6)) FROM x')
     assert "`1000000`" in out
+
+
+def test_the_seconds_of_a_union_read_as_one_value_stay_whole():
+    """DuckDB would round the 1.9 to 2 where Spark's cast gives 1."""
+    second = "SELECT EXTRACT(SECOND FROM TIMESTAMP '2020-01-01 00:00:01.9')"
+    assert "MICROSECOND" not in duck(f"SELECT CAST(({second} UNION {second}) AS INT)")
+    assert duck(f"({second}) UNION ({second})").count("MICROSECOND") == 2

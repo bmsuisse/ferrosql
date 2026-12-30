@@ -2652,6 +2652,15 @@ impl Generator {
                         return false;
                     }
                 }
+                // `number` doesn't see through a set operation read as one value
+                Kind::Subquery
+                    if self.ast.is_any(node, &[Kind::Union, Kind::Intersect, Kind::Except])
+                        && self.ast[above]
+                            .parent
+                            .is_some_and(|parent| !self.ast.is_any(parent, &[Kind::Union, Kind::Intersect, Kind::Except])) =>
+                {
+                    return false;
+                }
                 // up to the result, also as a scalar subquery; what a CTE or a source of rows
                 // gives may be cast anywhere
                 Kind::Select | Kind::Union | Kind::Intersect | Kind::Except | Kind::Subquery => {}
