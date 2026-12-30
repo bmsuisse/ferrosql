@@ -7,6 +7,7 @@ import time
 
 import duckdb
 import pytest
+from ferrosql.errors import UnsupportedError
 
 import ferrosql
 from ferrosql.errors import OptimizeError
@@ -393,7 +394,6 @@ SORTED_OUTSIDE = [
     "SELECT id FROM t QUALIFY row_number() OVER (PARTITION BY j ORDER BY id) = 1 ORDER BY row_number() OVER (ORDER BY i) LIMIT 2",
     "SELECT id, -i AS i FROM t QUALIFY row_number() OVER (PARTITION BY j ORDER BY id) = 1 ORDER BY i + 0",
     "SELECT id, -i AS i FROM t QUALIFY row_number() OVER (PARTITION BY j ORDER BY id) = 1 ORDER BY i + 0 LIMIT 2",
-    "SELECT id, j AS i FROM t QUALIFY row_number() OVER (PARTITION BY j ORDER BY id) = 1 ORDER BY i + 0, id LIMIT 2",
     "SELECT id AS k FROM t QUALIFY row_number() OVER (PARTITION BY j ORDER BY id) = 1 ORDER BY k + 0 DESC LIMIT 2",
     "SELECT * FROM t JOIN u ON t.j = u.j QUALIFY row_number() OVER (PARTITION BY t.j ORDER BY t.id) = 1 ORDER BY u.id LIMIT 9",
     "SELECT t.id FROM t JOIN u ON t.j = u.j QUALIFY row_number() OVER (PARTITION BY t.j ORDER BY t.id) = 1 ORDER BY u.id LIMIT 9",
@@ -592,3 +592,79 @@ def test_window_as_a_group(sql):
 def test_group_by_all_before_a_window_clause_without_parentheses():
     sql = "SELECT SUM(b) OVER v FROM t GROUP BY ALL WINDOW v AS {}, w AS (PARTITION BY a)"
     assert ferrosql.transpile(sql.format("w"), read="bigquery", write="bigquery") == [sql.format("(w)")]
+
+
+@pytest.mark.parametrize(
+    "sql, read, write, parts",
+    [
+        # `"K"` is not `k` in PostgreSQL, nor `"a"` the name `"A"`
+        ('SELECT DISTINCT ON (k) v AS "K" FROM t ORDER BY k LIMIT 1', "postgres", "redshift", ["PARTITION BY k "]),
+        (
+            'SELECT DISTINCT ON ("a") x AS "A", "a" AS "a" FROM t ORDER BY "a"',
+            "postgres",
+            "snowflake",
+            ['PARTITION BY "a" ORDER BY "a"', 'WHERE _row_number = 1 ORDER BY "a"'],
+        ),
+        (
+            'SELECT "A", "a" FROM t QUALIFY ROW_NUMBER() OVER (ORDER BY "a") = 1 ORDER BY "a"',
+            "snowflake",
+            "postgres",
+            ['WHERE _w = 1 ORDER BY "a"'],
+        ),
+        ('SELECT * FROM (SELECT "A", "a" FROM t ORDER BY "a") AS s(x, y)', "postgres", "sqlite", ["ORDER BY y"]),
+    ],
+)
+def test_quoted_names_stay_apart(sql: str, read: str, write: str, parts: list[str]) -> None:
+    [out] = ferrosql.transpile(sql, read=read, write=write)
+
+    assert all(part in out for part in parts), out
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT a AS x FROM t QUALIFY ROW_NUMBER() OVER (ORDER BY b) = 1 ORDER BY x + 1 LIMIT 5",
+        "SELECT DISTINCT ON (a) a, b AS x FROM t ORDER BY a, x + 1 LIMIT 5",
+        "SELECT DISTINCT a FROM t QUALIFY ROW_NUMBER() OVER (ORDER BY b) = 1 ORDER BY b LIMIT 2",
+        # a column `i` of the table, or the alias
+        "SELECT id, j AS i FROM t QUALIFY row_number() OVER (PARTITION BY j ORDER BY id) = 1 ORDER BY i + 0 LIMIT 2",
+    ],
+)
+def test_a_limit_stays_with_an_order_which_cannot_move(sql: str) -> None:
+    [out] = ferrosql.transpile(sql, read="duckdb", write="tsql", unsupported_level=ferrosql.ErrorLevel.IGNORE)
+    inside, outside = out.split("FROM (", 1)[1].rsplit(") AS _t ", 1)
+
+    assert " TOP " in inside and " TOP " not in out.split("FROM (", 1)[0], out
+    assert "ORDER BY" not in outside, out
+    with pytest.raises(UnsupportedError):
+        ferrosql.transpile(sql, read="duckdb", write="tsql", unsupported_level=ferrosql.ErrorLevel.RAISE)
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT DISTINCT ON (a) * FROM t QUALIFY ROW_NUMBER() OVER (PARTITION BY a ORDER BY b) = 1 ORDER BY a, b",
+        "SELECT DISTINCT a FROM t QUALIFY ROW_NUMBER() OVER (PARTITION BY a ORDER BY b) <= 2 ORDER BY -a",
+        "SELECT DISTINCT a FROM t QUALIFY ROW_NUMBER() OVER (PARTITION BY a ORDER BY b) <= 2 ORDER BY b",
+        'SELECT a FROM t QUALIFY ROW_NUMBER() OVER (PARTITION BY a ORDER BY b) = 1 ORDER BY "all" LIMIT 2',
+        "SELECT DISTINCT ON (a) b FROM t ORDER BY a DESC, b",
+        "SELECT DISTINCT ON (a) b FROM t ORDER BY a DESC",
+    ],
+)
+@pytest.mark.parametrize("write", ["postgres", "sqlite"])
+def test_emulation_reads_each_sort_key(sql: str, write: str) -> None:
+    rows = (
+        'CREATE TABLE t (a INT, b INT, "all" INT)',
+        "INSERT INTO t VALUES (1, 5, 3), (1, 6, 1), (2, 7, 2), (3, 4, 0)",
+    )
+    duck, lite = duckdb.connect(), sqlite3.connect(":memory:")
+    for statement in rows:
+        duck.execute(statement)
+        lite.execute(statement)
+    want = duck.execute(sql).fetchall()
+    [out] = ferrosql.transpile(sql, read="duckdb", write=write)
+    got = (lite if write == "sqlite" else duck).execute(out).fetchall()
+    if "ORDER BY b" in sql and "DISTINCT a" in sql:  # `b` is not selected: any order
+        got, want = sorted(got), sorted(want)
+
+    assert [tuple(row[: len(want[0])]) for row in got] == want, out
