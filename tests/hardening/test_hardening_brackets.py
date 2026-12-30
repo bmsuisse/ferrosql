@@ -242,8 +242,9 @@ X = "WITH x AS (SELECT k AS id FROM s.a) "
         ("SELECT y.id FROM s.a a JOIN (SELECT b.id, z.* FROM s.b b JOIN s.z z ON true) y USING (id)", [None]),
         ("SELECT y.id FROM (SELECT b.id, z.* FROM s.b b JOIN s.z z ON true) y JOIN s.a a USING (id)", [{"b.id"}]),
         # A `PIVOT` behind a join is of the whole join
-        ("SELECT k FROM s.a a JOIN s.h h ON true PIVOT (max(pay) FOR k IN ('1' AS k))", [None]),
-        ("SELECT k FROM (SELECT k FROM s.a a JOIN s.h h ON true PIVOT (max(pay) FOR k IN ('1' AS k)))", [None]),
+        ("SELECT k FROM s.a a JOIN s.h h ON true PIVOT (max(pay) FOR k IN ('1' AS k))", [{"a.k", "h.pay"}]),
+        ("SELECT k FROM (SELECT k FROM s.a a JOIN s.h h ON true PIVOT (max(pay) FOR k IN ('1' AS k)))", [{"a.k", "h.pay"}]),
+        ("SELECT * FROM s.a JOIN s.h ON true UNPIVOT (v FOR n IN (pay, y))", [{"a.id"}, {"a.k"}, set(), {"h.pay", "h.y"}]),
         ("SELECT a.k FROM s.a a CROSS JOIN s.h h UNPIVOT (v FOR n IN (pay, y))", [None]),
         # A column of the inner query comes before an outer relation
         ("SELECT (SELECT max(h.pay) FROM (SELECT id AS h FROM s.b) i) FROM s.h h", [{"b.id"}]),
@@ -261,7 +262,7 @@ K = "PIVOT (max(pay) FOR k IN ('K' AS p)) x"
     "sql, source, reads",
     [
         # The alias of a `PIVOT` is the name of the relation, not a column of another
-        (f"SELECT x.p FROM hr.sal {K} JOIN (SELECT a AS x FROM s.c) c ON true", None, {"x": {"sal"}, "c": {"c"}}),
+        (f"SELECT x.p FROM hr.sal {K} JOIN (SELECT a AS x FROM s.c) c ON true", {"sal.k", "sal.pay"}, {"x": {"sal"}, "c": {"c"}}),
         (f"SELECT x.p FROM hr.sal NATURAL JOIN s.d {K} JOIN (SELECT a AS x FROM s.c) c ON true", None, {"x": {"sal", "d"}, "c": {"c"}}),
         (f"SELECT h.pay FROM hr.sal h {K} JOIN s.p h ON true", {"p.pay"}, {"x": {"sal"}, "h": {"p"}}),
         # A generator does not read its own columns, nor those after it
@@ -324,7 +325,6 @@ def test_two_relations_of_one_alias_are_listed(sql, tables):
 @pytest.mark.parametrize(
     "joins",
     [
-        "s.a JOIN s.h ON true UNPIVOT (v FOR n IN (pay, y))",
         # Spark merges the first `id` of a side and keeps the other
         "s.a JOIN s.b ON true NATURAL JOIN s1.x",
         "s.a JOIN s.b ON true JOIN s1.x USING (id)",
@@ -380,7 +380,7 @@ def test_a_pivot_has_the_names_of_spark(known):
     # Without a schema where a query names the columns
     for seed in range(300):
         make = Brackets(seed)
-        found = [Column(name, frozenset()) for name in ["id", "k", "p", "q", "r", "s"]]
+        found = [Column(name, frozenset({f"w.{name}"})) for name in ["id", "k", "p", "q", "r", "s"]]
         sql = f"(SELECT {'*' if known else 'id, k, p, q, r, s'} FROM s.w)"
         for kind in make.r.choices(["pivot", "unpivot"], k=2):
             pivoted = make.pivot(sql, kind, From(sql, frozenset(), found, frozenset()))
@@ -389,7 +389,7 @@ def test_a_pivot_has_the_names_of_spark(known):
         for query in (f"SELECT * FROM {pivoted.sql}", f"SELECT {alias}.* FROM {pivoted.sql}", f"WITH c AS {sql} SELECT * FROM c"):
             columns = ferrosql.partial_lineage(query, {"s.w": ["id", "k", "p", "q", "r", "s"]} if known else None, "databricks").columns
             assert [c.name for c in columns] == [c.name for c in found], query
-            assert not any(c.complete for c in columns)
+            assert [names(c.sources) for c in columns if c.complete] == [set(c.sources) for c in found], query
 
 
 @pytest.mark.parametrize(
@@ -424,7 +424,9 @@ def test_the_names_of_a_pivot(pivot, columns):
 @pytest.mark.parametrize("pivot", ["PIVOT (max(m) FOR n IN ('u' AS x)) p", "UNPIVOT (v FOR u IN (m, n)) p"])
 def test_a_pivot_may_have_a_column_of_what_is_in_its_brackets(pivot, of, column, schema):
     sql = f"SELECT count({column}) AS o FROM s.t t JOIN {of} {pivot} ON true"
-    assert not ferrosql.partial_lineage(sql, schema, "databricks").columns[0].complete
+    found = ferrosql.partial_lineage(sql, schema, "databricks").columns[0]
+    # `k` is `s.b.b` under the alias list where the columns are known; `n` is there twice
+    assert not found.complete or (column == "k" and names(found.sources) == {"b.b"})
 
 
 def test_a_star_whose_order_is_not_known_keeps_its_names():
@@ -498,7 +500,10 @@ def test_stacked_unions_of_double_columns_are_not_too_large():
 def test_pivot_and_unpivot_dialects_and_bare_tables(sql, schema, dialect, want):
     columns = ferrosql.partial_lineage(sql, schema, dialect).columns
     assert [c.name for c in columns] == want
-    assert not any(c.complete for c in columns)
+    expected = {"id": {"id"}, "col": set(), "val": {"a", "b"}, "*": None}
+    for column in columns:
+        got = {n.split(".")[-1].lower() for n in names(column.sources)} if column.complete else None
+        assert got == expected.get(column.name.lower(), {"k", "pay"}), column.name
 
 
 @pytest.mark.parametrize("depth, fanout", [(6, 5), (3, 20)])

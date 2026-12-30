@@ -101,23 +101,54 @@ export function ImpactPanel({
                 <div className="impact-chips">
                   {impact.used_by_unknown.map((use) => (
                     <button
-                      key={`${use.table}:${use.reason}`}
+                      key={`${use.table}:${use.file}:${use.cell}:${use.reason}`}
                       type="button"
                       className="impact-chip mono"
                       title={use.reason}
+                      disabled={!use.table}
                       onClick={() => onSelectTable(use.table)}
                     >
-                      {use.table}
+                      {use.table || `${use.file}${use.cell ? ` cell ${use.cell}` : ''}`}
                     </button>
                   ))}
                 </div>
               </>
             )}
+            {impact.used_by?.some((use) => use.clause === 'notebook') && (
+              <>
+                <div className="trace-section-label">Read by notebooks</div>
+                <ul className="trace-list">
+                  {impact.used_by
+                    .filter((use) => use.clause === 'notebook')
+                    .map((use, idx) => (
+                      <li key={`${use.file}:${use.cell}:${idx}`} className="trace-step">
+                        <div className="trace-file mono" title={use.file}>
+                          {use.file} cell {use.cell}
+                        </div>
+                        <code className="trace-expr mono">{use.expression}</code>
+                      </li>
+                    ))}
+                </ul>
+              </>
+            )}
+            {impact.coverage.notebooks_unresolved > 0 && (
+              <div className="pane-state">
+                SQL is built at runtime, or not followed, in {impact.coverage.notebooks_unresolved}{' '}
+                notebook(s).
+              </div>
+            )}
+            {impact.coverage.notebooks_not_read > 0 && (
+              <div className="pane-state">
+                {impact.coverage.notebooks_not_read} notebook(s) could not be read.
+              </div>
+            )}
             {impact.total_tables === 0 ? (
               <div className="pane-state">
-                {impact.coverage.complete
+                {impact.coverage.complete && impact.total_used_by === 0
                   ? 'Leaf table — no downstream dependents.'
-                  : 'No linked downstream tables, but the scan is incomplete: something may still read it.'}
+                  : impact.total_used_by
+                    ? 'No linked downstream tables, but it is read elsewhere.'
+                    : 'No linked downstream tables, but the scan is incomplete: something may still read it.'}
               </div>
             ) : (
               <>

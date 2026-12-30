@@ -86,6 +86,9 @@ struct PipeSources {
     listed: FastSet<(String, String)>,
 }
 
+/// The most names a `PIVOT` of several lists of values is expanded to.
+const MAX_PIVOT_COLUMNS: usize = 4096;
+
 impl Parser {
     // py: parser.py::Parser._parse_query_modifiers
     pub fn parse_query_modifiers_base(&mut self, this: Option<NodeId>) -> Res {
@@ -2028,6 +2031,15 @@ impl Parser {
             if !names.is_empty() {
                 all_fields.push(names);
             }
+            // A product of values grows past any memory: past this the names are not expanded, as
+            // for `IN (ANY)`. One list of values alone is as long as the text.
+            let widest = all_fields.iter().map(Vec::len).max().unwrap_or_default();
+            let size = (all_fields.iter()).try_fold(1_usize, |n, f| n.checked_mul(f.len()));
+            if all_fields.len() > 64 || size.is_none_or(|n| n > MAX_PIVOT_COLUMNS.max(widest)) {
+                all_fields.clear();
+            }
+        }
+        if !all_fields.is_empty() {
             let mut product: Vec<Vec<String>> = vec![Vec::new()];
             for field in &all_fields {
                 product = product

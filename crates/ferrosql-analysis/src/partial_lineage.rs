@@ -12,6 +12,7 @@ use ferrosql_sql::trie::{FastMap, FastSet};
 use crate::ast::{Ast, Kind, NodeId, Value};
 use crate::dialects::{Dialect, single_statement};
 use crate::errors::SqlglotError;
+use crate::generator::GeneratorOptions;
 use crate::lineage::{Lineage, Node};
 use crate::optimizer::normalize_identifiers::normalize_identifiers;
 use crate::optimizer::qualify_tables::{self, qualify_tables};
@@ -353,6 +354,82 @@ pub fn partial_lineage_of_with(
     lineage_within(ast, statement, dialect, &mut schema, &mut 0, options)
 }
 
+/// Rewrites each statement form `PIVOT t ON ..` and `UNPIVOT t ON ..` below `statement` into the
+/// `SELECT` which lineage reads, and gives the statement to read in place of `statement`.
+pub fn select_of_pivots(ast: &mut Ast, statement: NodeId, dialect: &Dialect) -> NodeId {
+    let written = |&n: &NodeId| ast.is(n, Kind::Pivot) && ast.child(n, "this").is_some();
+    let pivots: Vec<NodeId> = ast.walk(statement, true).filter(written).collect();
+    let mut statement = statement;
+    // Inner ones first: the text of an outer one holds them
+    for pivot in pivots.into_iter().rev() {
+        let Some(select) = select_of_pivot(ast, pivot, dialect) else {
+            continue;
+        };
+        if pivot == statement {
+            statement = select;
+        } else {
+            ast.replace(pivot, select);
+        }
+    }
+    statement
+}
+
+fn select_of_pivot(ast: &mut Ast, pivot: NodeId, dialect: &Dialect) -> Option<NodeId> {
+    let sql = |ast: &mut Ast, found: &[NodeId]| -> Option<Vec<String>> {
+        let one = |&n: &NodeId| dialect.generate(ast, n, GeneratorOptions::default()).ok();
+        found.iter().map(one).collect()
+    };
+    let this = ast.child(pivot, "this")?;
+    let source = sql(ast, &[this])?.concat();
+    let expressions = nodes(ast, pivot, "expressions");
+    let text = if ast.unpivot(pivot) {
+        let (name, values) = match ast.child(pivot, "into") {
+            Some(into) => {
+                let name = ast.child(into, "this")?;
+                let values = nodes(ast, into, "expressions");
+                (sql(ast, &[name])?.concat(), sql(ast, &values)?.join(", "))
+            }
+            None => ("name".to_owned(), "value".to_owned()),
+        };
+        let values = match values.contains(", ") {
+            true => format!("({values})"),
+            false => values,
+        };
+        let on = sql(ast, &expressions)?.join(", ");
+        format!("SELECT * FROM {source} UNPIVOT ({values} FOR {name} IN ({on}))")
+    } else {
+        let mut fields = String::new();
+        for field in expressions {
+            let (of, values) = match ast.is(field, Kind::In) {
+                true => (ast.child(field, "this")?, nodes(ast, field, "expressions")),
+                false => (field, Vec::new()),
+            };
+            if !ast.is(of, Kind::Column) {
+                return None;
+            }
+            let of_sql = sql(ast, &[of])?.concat();
+            let values = sql(ast, &values)?.join(", ");
+            fields.push_str(&format!(" {of_sql} IN ({values})"));
+        }
+        let using = nodes(ast, pivot, "using");
+        let aggregates = match using.is_empty() {
+            true => "COUNT(*)".to_owned(),
+            false => sql(ast, &using)?.join(", "),
+        };
+        if let Some(group) = ast.child(pivot, "group") {
+            let group = nodes(ast, group, "expressions");
+            fields.push_str(&format!(" GROUP BY {}", sql(ast, &group)?.join(", ")));
+        }
+        format!("SELECT * FROM {source} PIVOT ({aggregates} FOR{fields})")
+    };
+    let (parsed, statements) = dialect.parse(&text, ParserOptions::default()).ok()?;
+    let select = ast.copy_from(&parsed, statements.into_iter().flatten().next()?);
+    if let Some(with) = ast.child(pivot, "with_") {
+        ast.set(select, "with_", with);
+    }
+    Some(select)
+}
+
 /// [`partial_lineage_of`] which adds what it took to `total`.
 pub(crate) fn lineage_within(
     mut ast: Ast,
@@ -363,6 +440,7 @@ pub(crate) fn lineage_within(
     options: LineageOptions,
 ) -> Result<PartialLineage, SqlglotError> {
     *total += check_size(&ast, statement)?;
+    let statement = select_of_pivots(&mut ast, statement, dialect);
     let (query, view_columns) = inner_query(&mut ast, statement, dialect)?;
     let (mut columns, graph) = match scopes_of(&mut ast, query, dialect) {
         Ok(Some((scopes, root))) => {
@@ -1459,16 +1537,39 @@ impl<'a, 'l> Graph<'a, 'l> {
         fields: &[String],
     ) {
         let name = format!("{}.{column}", relation.name);
-        if !nodes(self.analysis.ast, relation.node, "pivots").is_empty() {
-            let what = "PIVOT and UNPIVOT".to_owned();
-            self.gap(node, name, Unresolved::Unsupported { what });
-            return;
-        }
         if self.analysis.rewraps(relation) {
             let what = "joins or a PIVOT around parentheses".to_owned();
             self.gap(node, name, Unresolved::Unsupported { what });
             return;
         }
+        if nodes(self.analysis.ast, relation.node, "pivots").is_empty() {
+            return self.unpivoted(node, scope, relation, column, fields);
+        }
+        match self.analysis.pivot_sources(relation, column) {
+            Ok(sources) => {
+                // A path into a struct holds only for a column which passes through
+                let through = matches!(&sources[..], [only] if only == column);
+                let fields = if through { fields } else { &[] };
+                for source in sources {
+                    self.unpivoted(node, scope, relation, &source, fields);
+                }
+            }
+            Err(what) => {
+                let what = what.to_owned();
+                self.gap(node, name, Unresolved::Unsupported { what });
+            }
+        }
+    }
+
+    /// [`Self::relation`] before any `PIVOT` of it.
+    fn unpivoted(
+        &mut self,
+        node: usize,
+        scope: ScopeId,
+        relation: &Relation,
+        column: &str,
+        fields: &[String],
+    ) {
         let child = match relation.source {
             Source::Table(table) => return self.table(node, relation, table, column, fields),
             Source::Scope(child) => child,
@@ -1508,7 +1609,7 @@ impl<'a, 'l> Graph<'a, 'l> {
         let (catalog, db, base) = table_name(self.analysis.ast, table);
         let mut column = column.to_owned();
 
-        let known = self.analysis.columns(relation);
+        let known = self.analysis.base_columns(relation);
         let physical = self.analysis.table_schema(table);
         let aliases = self.analysis.ast.alias_column_names(relation.node);
         self.analysis.work += aliases.len() / SCAN;
@@ -1618,7 +1719,7 @@ impl<'a, 'l> Graph<'a, 'l> {
             return;
         }
         // The names after a column list; those of closed outputs line up with them
-        let columns = self.analysis.columns(relation);
+        let columns = self.analysis.base_columns(relation);
         let label = format!("{}.{column}", relation.name);
         let wanted = Wanted {
             found: columns.find(&column),

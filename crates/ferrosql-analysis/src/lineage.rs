@@ -862,7 +862,7 @@ impl Builder<'_> {
                 true => self.ast.output_columns(pivot, &names),
                 false => Vec::new(),
             };
-            let mut step_mapping = self.pivot_column_mapping(pivot)?;
+            let mut step_mapping = pivot_column_mapping(self.ast, pivot)?;
             if !step_renames.is_empty() {
                 step_mapping = step_renames
                     .iter()
@@ -922,64 +922,63 @@ impl Builder<'_> {
         }
         Ok((renames, mapping))
     }
+}
 
-    /// The source columns of each (UN)PIVOT output column.
-    // py: lineage.py::_pivot_column_mapping
-    fn pivot_column_mapping(&mut self, pivot: NodeId) -> Res<Mapping> {
-        let ast = &*self.ast;
-        let mut mapping: Mapping = Vec::new();
-        let expressions = nodes(ast, pivot, "expressions");
+/// The source columns of each (UN)PIVOT output column.
+// py: lineage.py::_pivot_column_mapping
+pub(crate) fn pivot_column_mapping(ast: &Ast, pivot: NodeId) -> Res<Mapping> {
+    let mut mapping: Mapping = Vec::new();
+    let expressions = nodes(ast, pivot, "expressions");
 
-        if ast.unpivot(pivot) {
-            // Each value column derives positionally from the IN entries, the name column
-            // from all of them
-            let values: Vec<String> = expressions
-                .iter()
-                .flat_map(|&e| ast.find_all(e, &[Kind::Identifier], true))
-                .map(|identifier| ast.name(identifier).to_owned())
-                .collect();
-            for value in &values {
-                entry(&mut mapping, value).clear();
+    if ast.unpivot(pivot) {
+        // Each value column derives positionally from the IN entries, the name column
+        // from all of them
+        let values: Vec<String> = expressions
+            .iter()
+            .flat_map(|&e| ast.find_all(e, &[Kind::Identifier], true))
+            .map(|identifier| ast.name(identifier).to_owned())
+            .collect();
+        for value in &values {
+            entry(&mut mapping, value).clear();
+        }
+        for field in nodes(ast, pivot, "fields") {
+            if !ast.is(field, Kind::In) {
+                continue;
             }
-            for field in nodes(ast, pivot, "fields") {
-                if !ast.is(field, Kind::In) {
-                    continue;
-                }
-                let this = ast.child(field, "this");
-                let name = this.map_or("", |this| ast.name(this));
-                entry(&mut mapping, name);
-                for part in nodes(ast, field, "expressions") {
-                    let columns: Vec<NodeId> = ast.find_all(part, &[Kind::Column], true).collect();
-                    entry(&mut mapping, name).extend(&columns);
-                    if columns.len() == values.len() {
-                        for (value, &column) in values.iter().zip(&columns) {
-                            entry(&mut mapping, value).push(column);
-                        }
-                    } else {
-                        for value in &values {
-                            entry(&mut mapping, value).extend(&columns);
-                        }
+            let this = ast.child(field, "this");
+            let name = this.map_or("", |this| ast.name(this));
+            entry(&mut mapping, name);
+            for part in nodes(ast, field, "expressions") {
+                let columns: Vec<NodeId> = ast.find_all(part, &[Kind::Column], true).collect();
+                entry(&mut mapping, name).extend(&columns);
+                if columns.len() == values.len() {
+                    for (value, &column) in values.iter().zip(&columns) {
+                        entry(&mut mapping, value).push(column);
+                    }
+                } else {
+                    for value in &values {
+                        entry(&mut mapping, value).extend(&columns);
                     }
                 }
             }
-            return Ok(mapping);
         }
-
-        // One output column per aggregation and category: `SUM(v) AS s, MAX(p)` over 'a', 'b'
-        // makes a_s, a, b_s, b
-        if ast.get(pivot, "columns").is_none() && !expressions.is_empty() {
-            return Err(SqlglotError::Value("'columns'".to_owned()));
-        }
-        let outputs = nodes(ast, pivot, "columns");
-        let count = expressions.len().max(1);
-        for (i, &aggregate) in expressions.iter().enumerate() {
-            let columns: Vec<NodeId> = ast.find_all(aggregate, &[Kind::Column], true).collect();
-            for &output in outputs.iter().skip(i).step_by(count) {
-                *entry(&mut mapping, ast.name(output)) = columns.clone();
-            }
-        }
-        Ok(mapping)
+        return Ok(mapping);
     }
+
+    // One output column per aggregation and category: `SUM(v) AS s, MAX(p)` over 'a', 'b'
+    // makes a_s, a, b_s, b
+    if ast.get(pivot, "columns").is_none() && !expressions.is_empty() {
+        return Err(SqlglotError::Value("'columns'".to_owned()));
+    }
+    let outputs = nodes(ast, pivot, "columns");
+    let count = expressions.len().max(1);
+    for (i, &aggregate) in expressions.iter().enumerate() {
+        let columns: Vec<NodeId> = ast.find_all(aggregate, &[Kind::Column], true).collect();
+        for &output in outputs.iter().skip(i).step_by(count) {
+            *entry(&mut mapping, ast.name(output)) = columns.clone();
+        }
+    }
+    Ok(mapping)
 }
 
 /// The projections which name the columns of `query`: those of the leftmost operand of a set

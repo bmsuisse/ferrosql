@@ -11,12 +11,13 @@ use ferrosql::ast::{Ast, Kind, NodeId, nodes};
 use ferrosql::check::{Diagnostic, check as run_check};
 use ferrosql::dialects::Dialect;
 use ferrosql::parser::ParserOptions;
-use ferrosql::partial_lineage::{OutputColumn, TableSchema, partial_lineage_of};
+use ferrosql::partial_lineage::{OutputColumn, TableSchema, partial_lineage_of, select_of_pivots};
 use ferrosql::tokens::TokenType;
 use serde::Serialize;
 
 use crate::mcp::truncate_utf8;
 use crate::meta::{self, MetaValue};
+use crate::notebook::{self, NotebookPlace};
 use crate::shapes::{Shape, shapes};
 use crate::usage::{FileUsage, cte_of};
 use crate::writes::{self, Effect, same_table, table_name};
@@ -105,6 +106,12 @@ pub struct Coverage {
     pub hook_files: usize,
     /// Referenced names which may be the table of a file, so the two are not linked.
     pub ambiguous_names: usize,
+    /// Places of notebooks which may read a table that is not seen.
+    pub notebook_gaps: usize,
+    /// Notebooks which could not be read at all.
+    pub notebooks_not_read: usize,
+    /// Notebooks which are read, and build SQL at run time or use `spark` in a way not followed.
+    pub notebooks_unresolved: usize,
     pub complete: bool,
 }
 
@@ -130,6 +137,9 @@ pub struct LineageGraph {
     /// A table, and the files which name it in another statement than the one which defines
     /// their table.
     named: HashMap<String, BTreeSet<String>>,
+    /// A table, and the places of notebooks which name it; with a reason if they may mean another.
+    notebook_reads: HashMap<String, Vec<NotebookPlace>>,
+    notebook_gaps: Vec<NotebookPlace>,
     /// A table, and the files whose functions read it.
     function_readers: HashMap<String, BTreeSet<String>>,
     /// A file whose functions read or may read, and the files which call them.
@@ -184,11 +194,12 @@ impl SqlFile {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct RawRead {
-    catalog: Option<String>,
-    db: Option<String>,
+    pub(crate) catalog: Option<String>,
+    pub(crate) db: Option<String>,
     pub(crate) table: String,
-    cte: bool,
+    pub(crate) cte: bool,
 }
 
 impl RawRead {
@@ -264,12 +275,22 @@ impl LineageGraph {
         let write_gaps = self.write_gaps.len();
         let hook_files = self.hook_file_count;
         let ambiguous_names = self.ambiguous.len();
+        let notebook_gaps = self.notebook_gaps.len();
+        let gaps = parse_errors + write_gaps + hook_files + ambiguous_names + notebook_gaps;
+        let notebooks = |read: bool| {
+            let found = self.notebook_gaps.iter();
+            let found = found.filter(|gap| gap.cell.is_some() == read);
+            found.map(|gap| &gap.file).collect::<HashSet<_>>().len()
+        };
         Coverage {
             parse_errors,
             write_gaps,
             hook_files,
             ambiguous_names,
-            complete: parse_errors + write_gaps + hook_files + ambiguous_names == 0,
+            notebook_gaps,
+            notebooks_not_read: notebooks(false),
+            notebooks_unresolved: notebooks(true),
+            complete: gaps == 0,
         }
     }
 
@@ -379,6 +400,14 @@ impl LineageGraph {
 
     pub(crate) fn named_by(&self, table: &str) -> impl Iterator<Item = &String> {
         self.named.get(table).into_iter().flatten()
+    }
+
+    pub(crate) fn notebooks_reading(&self, table: &str) -> &[NotebookPlace] {
+        self.notebook_reads.get(table).map_or(&[], Vec::as_slice)
+    }
+
+    pub fn notebook_gaps(&self) -> &[NotebookPlace] {
+        &self.notebook_gaps
     }
 
     pub(crate) fn function_readers(&self, table: &str) -> impl Iterator<Item = &String> {
@@ -635,8 +664,10 @@ pub(crate) fn analyze_capped(
     let dialect = Dialect::get_or_raise(dialect_name).map_err(|e| e.to_string())?;
 
     let mut files = Vec::new();
-    discover_files(root, &mut Vec::new(), &mut files)?;
+    let mut notebooks = Vec::new();
+    discover_files(root, &mut Vec::new(), &mut files, &mut notebooks)?;
     files.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
+    notebooks.sort();
     // pre and post run files define no table, but they can write and read any
     let (hooks, mut files): (Vec<SqlFile>, Vec<SqlFile>) =
         files.into_iter().partition(|f| is_hook(&f.rel_path));
@@ -645,6 +676,11 @@ pub(crate) fn analyze_capped(
     let parsed = parse_all(&files, &dialect, max_bytes);
 
     let hook_parsed = parse_all(&hooks, &dialect, max_bytes);
+
+    let notebooks = par_map(&notebooks, WORKER_STACK_BYTES, |(rel, abs)| {
+        catch_unwind(AssertUnwindSafe(|| notebook::read(rel, abs, &dialect)))
+            .unwrap_or_else(|_| notebook::Notebook::crashed(rel))
+    });
 
     let mut base_names: Vec<String> = files
         .iter()
@@ -1028,6 +1064,19 @@ pub(crate) fn analyze_capped(
     });
 
     pass_through_stars(&mut tables, &mut source_cols, &star_except);
+    let mut notebook_gaps = Vec::new();
+    let mut notebook_names = Vec::new();
+    for notebook in notebooks {
+        notebook_gaps.extend(notebook.gaps);
+        for (read, place) in notebook.reads {
+            let name = read.resolve(|id| file_ids.contains(id));
+            // an unqualified name may be a temporary view of the notebook
+            if name.contains('.') && !file_ids.contains(&name) {
+                source_cols.entry(name.clone()).or_default();
+            }
+            notebook_names.push((name, place));
+        }
+    }
     for (src_id, cols) in source_cols {
         if tables.contains_key(&src_id) {
             continue;
@@ -1158,6 +1207,8 @@ pub(crate) fn analyze_capped(
         }
     }
 
+    let notebook_reads = match_notebooks(&tables, notebook_names);
+
     let summary = Summary {
         files: file_count,
         tables: tables.len(),
@@ -1223,6 +1274,8 @@ pub(crate) fn analyze_capped(
             mentions,
             mentions_by_last,
             write_gaps,
+            notebook_reads,
+            notebook_gaps,
             hook_words,
             hook_file_count,
             hooks_by_last,
@@ -1581,7 +1634,7 @@ fn star_except(ast: &Ast, stmt: NodeId) -> Option<BTreeSet<String>> {
 /// The `.sql` files of a folder, as the scan finds them.
 pub(crate) fn sql_files(dir: &Path) -> Result<Vec<PathBuf>, String> {
     let mut found = Vec::new();
-    discover_files(dir, &mut Vec::new(), &mut found)?;
+    discover_files(dir, &mut Vec::new(), &mut found, &mut Vec::new())?;
     let mut paths: Vec<PathBuf> = found.into_iter().map(|file| file.abs_path).collect();
     paths.sort();
     Ok(paths)
@@ -1591,6 +1644,7 @@ fn discover_files(
     dir: &Path,
     parts: &mut Vec<String>,
     out: &mut Vec<SqlFile>,
+    notebooks: &mut Vec<(String, PathBuf)>,
 ) -> Result<(), String> {
     let entries =
         std::fs::read_dir(dir).map_err(|e| format!("failed to read {}: {e}", dir.display()))?;
@@ -1608,10 +1662,15 @@ fn discover_files(
                 continue;
             }
             parts.push(name);
-            if let Err(err) = discover_files(&path, parts, out) {
+            if let Err(err) = discover_files(&path, parts, out, notebooks) {
                 eprintln!("warning: skipped: {}", meta::printable(&err));
             }
             parts.pop();
+            continue;
+        }
+        if file_type.is_file() && name.to_ascii_lowercase().ends_with(".ipynb") {
+            let rel = [parts.as_slice(), &[name]].concat().join("/");
+            notebooks.push((rel, path));
             continue;
         }
         if !file_type.is_file() || !is_sql_file(&name) {
@@ -1644,6 +1703,34 @@ fn discover_files(
         });
     }
     Ok(())
+}
+
+/// Each table with the places of notebooks which name it, or which name what may be it.
+fn match_notebooks(
+    tables: &BTreeMap<String, TableInfo>,
+    names: Vec<(String, NotebookPlace)>,
+) -> HashMap<String, Vec<NotebookPlace>> {
+    let last = |name: &str| name.rsplit('.').next().unwrap_or(name).to_ascii_lowercase();
+    let mut by_last: HashMap<String, Vec<&String>> = HashMap::new();
+    if !names.is_empty() {
+        for id in tables.keys() {
+            by_last.entry(last(id)).or_default().push(id);
+        }
+    }
+    let mut found: HashMap<String, Vec<NotebookPlace>> = HashMap::new();
+    for (name, place) in names {
+        for &id in by_last.get(&last(&name)).into_iter().flatten() {
+            if *id != name && !same_table(&name, id) {
+                continue;
+            }
+            let mut place = place.clone();
+            if *id != name {
+                place.reason = format!("a notebook reads {name}, which may be this table");
+            }
+            found.entry(id.clone()).or_default().push(place);
+        }
+    }
+    found
 }
 
 fn is_sql_file(name: &str) -> bool {
@@ -1735,6 +1822,7 @@ fn parse_one(file: &SqlFile, dialect: &Dialect, max_bytes: u64) -> ParsedFile {
             true => Err("over the size limit".to_owned()),
             false => dialect
                 .parse(&sql, ParserOptions::default())
+                .map(|parsed| with_selects(parsed, dialect))
                 .map_err(|e| e.to_string()),
         };
         let (ast, statements) = match parsed {
@@ -1933,7 +2021,7 @@ fn is_string_literal(ast: &Ast, node: NodeId) -> bool {
 }
 
 /// Whether a statement calls what reads a table a string names, or runs SQL from a string.
-fn reads_by_string(ast: &Ast, stmt: NodeId) -> bool {
+pub(crate) fn reads_by_string(ast: &Ast, stmt: NodeId) -> bool {
     const CALLS: [&str; 8] = [
         "identifier",
         "table_changes",
@@ -2210,6 +2298,17 @@ pub(crate) struct Defining {
 }
 
 /// The statement which defines the table of a file; `id` names the table if no CREATE does.
+/// The statements with `PIVOT t ON ..` and `UNPIVOT t ON ..` read as the `SELECT` each stands for.
+pub(crate) fn with_selects(
+    (mut ast, mut statements): (Ast, Vec<Option<NodeId>>),
+    dialect: &Dialect,
+) -> (Ast, Vec<Option<NodeId>>) {
+    for statement in statements.iter_mut().flatten() {
+        *statement = select_of_pivots(&mut ast, *statement, dialect);
+    }
+    (ast, statements)
+}
+
 pub(crate) fn defining(
     ast: &Ast,
     statements: &[Option<NodeId>],
@@ -2283,7 +2382,7 @@ pub(crate) fn defining(
 }
 
 /// The tables named by any statement, except the ones a CREATE makes.
-fn mentioned_tables(ast: &Ast, statements: &[Option<NodeId>]) -> Vec<RawRead> {
+pub(crate) fn mentioned_tables(ast: &Ast, statements: &[Option<NodeId>]) -> Vec<RawRead> {
     let mut out = Vec::new();
     for &stmt in statements.iter().flatten() {
         let mut created = ast

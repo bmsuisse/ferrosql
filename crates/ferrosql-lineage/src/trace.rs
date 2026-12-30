@@ -505,6 +505,7 @@ fn analyze_file_trace(
     match catch_unwind(AssertUnwindSafe(|| {
         let (ast, statements) = dialect
             .parse(&sql, ParserOptions::default())
+            .map(|parsed| analyze::with_selects(parsed, dialect))
             .map_err(|e| e.to_string())?;
         let stmt = analyze::defining(&ast, &statements, table_id)?.stmt;
         // lineage lower cases names to match them; the expressions show them as written
