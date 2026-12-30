@@ -103,6 +103,7 @@ EMULATED = (
 # (test_hardening_pipe.py); T-SQL's CURRENT_DATE is a date (test_hardening_syntax.py).
 HUGE = "999999999999999999999999999999999999999999"
 DIFFERENT = {
+    "1e30 / 1e30": None,  # stays a float division, not the integer 1 (test_hardening_wrong_results.py)
     "FROM t |> OFFSET 1": None,
     "FROM t |> OFFSET 1 |> OFFSET 2": None,
     "FROM t |> OFFSET 1 |> OFFSET 1.25": None,
