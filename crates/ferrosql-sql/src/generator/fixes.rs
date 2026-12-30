@@ -2616,7 +2616,9 @@ impl Generator {
                 let of = part("this");
                 Number::WHOLE.in_double(of.double || of.fraction == Fraction::Whole)
             }
-            Kind::Round | Kind::Trunc | Kind::Floor | Kind::Ceil => part("this"),
+            Kind::Round | Kind::Trunc => part("this"),
+            // to some digits, which DuckDB gets by a division
+            Kind::Floor | Kind::Ceil => Number::DECIMAL,
             Kind::Div
             | Kind::Avg
             | Kind::Sqrt
@@ -2630,7 +2632,22 @@ impl Generator {
             | Kind::StddevPop
             | Kind::StddevSamp
             | Kind::Variance
-            | Kind::VariancePop => Number::DOUBLE,
+            | Kind::VariancePop
+            | Kind::Kurtosis
+            | Kind::Skewness
+            | Kind::Corr
+            | Kind::CovarPop
+            | Kind::CovarSamp
+            | Kind::RegrSlope
+            | Kind::RegrR2
+            | Kind::CumeDist
+            | Kind::PercentRank
+            | Kind::Normal
+            | Kind::ApproximateSimilarity
+            | Kind::MonthsBetween
+            | Kind::SafeDivide
+            | Kind::ToDouble
+            | Kind::ToNumber => Number::DOUBLE,
             Kind::Add | Kind::Sub | Kind::Mul | Kind::Mod => part("this").with(part("expression")),
             // `DIV` becomes DuckDB's `//`, which keeps the fraction of fractions, in a DOUBLE
             Kind::IntDiv => {

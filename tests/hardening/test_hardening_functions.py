@@ -688,3 +688,25 @@ def test_integer_cast_is_the_same_however_it_is_written(sql):
         short = ferrosql.transpile(f"SELECT {sql} FROM t", read=read, write=write)[0]
         pretty = ferrosql.transpile(f"SELECT {sql} FROM t", read=read, write=write, pretty=True)[0]
         assert "".join(pretty.split()) == "".join(short.split())
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "months_between(DATE '2024-03-30', d)",
+        "try_divide(a, b)",
+        "ceil(a, 2)",
+        "to_double(a)",
+        "corr(a, b)",
+    ],
+)
+def test_integer_cast_of_a_function_which_gives_a_fraction(value):
+    # DuckDB's spelling of these shows the fraction, which the way back reads
+    there = duck(f"SELECT CAST({value} AS INT) FROM t")
+    assert there.startswith("SELECT CAST(TRUNC(")
+    assert "RINT(" not in spark(there)
+
+
+@pytest.mark.parametrize("value", ["corr(a, b)", "covar_pop(a, b)", "regr_slope(a, b)"])
+def test_integer_cast_of_duckdb_statistics_rounds(value):
+    assert spark(f"SELECT CAST({value} AS INT) FROM t").startswith("SELECT CAST(RINT(")
