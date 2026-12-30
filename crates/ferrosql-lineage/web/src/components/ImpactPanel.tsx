@@ -131,6 +131,17 @@ export function ImpactPanel({
                 </ul>
               </>
             )}
+            {impact.coverage.notebooks_unresolved > 0 && (
+              <div className="pane-state">
+                SQL is built at runtime, or not followed, in {impact.coverage.notebooks_unresolved}{' '}
+                notebook(s).
+              </div>
+            )}
+            {impact.coverage.notebooks_not_read > 0 && (
+              <div className="pane-state">
+                {impact.coverage.notebooks_not_read} notebook(s) could not be read.
+              </div>
+            )}
             {impact.total_tables === 0 ? (
               <div className="pane-state">
                 {impact.coverage.complete && impact.total_used_by === 0

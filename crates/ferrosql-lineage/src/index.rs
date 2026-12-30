@@ -509,6 +509,14 @@ pub(crate) fn impact(
     let key = |u: &UsedByUnknown| (u.table.clone(), u.reason.clone(), u.file.clone(), u.cell);
     let mut listed: HashSet<_> = used_by_unknown.iter().map(key).collect();
     let mut shown = HashSet::new();
+    // what may read any table, once; a column has it already
+    if column.is_none() {
+        for found in graph.notebook_gaps().iter().map(usage::notebook_unknown) {
+            if listed.insert(key(&found)) {
+                used_by_unknown.push(found);
+            }
+        }
+    }
     let ids = std::iter::once(&info.id).chain(affected_tables.iter().map(|t| &t.id));
     for id in ids {
         let mut found = usage::unlinked_unknown(graph, id);
@@ -527,9 +535,6 @@ pub(crate) fn impact(
             } else {
                 found.push(usage::notebook_unknown(place));
             }
-        }
-        if column.is_none() {
-            found.extend(graph.notebook_gaps().iter().map(usage::notebook_unknown));
         }
         for found in found {
             if listed.insert(key(&found)) {

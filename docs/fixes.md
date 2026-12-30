@@ -427,3 +427,5 @@ Statements which sqlglot changes without a word, kept by ferrosql:
   <https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-syntax-qry-select-pipeop>
 - DuckDB `CREATE TABLE t AS PIVOT ..` and `.. AS UNPIVOT ..` parse (sqlglot keeps them as a `Command`; DuckDB runs
   them). <https://duckdb.org/docs/current/sql/statements/pivot>
+- A `PIVOT` whose lists of values make more than 4096 column names is parsed without them, as one with `IN (ANY)`:
+  the names are a product of the lists, so 30 short lists took all memory (sqlglot expands them).

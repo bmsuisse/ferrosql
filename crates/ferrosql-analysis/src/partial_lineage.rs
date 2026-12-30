@@ -380,7 +380,7 @@ fn select_of_pivot(ast: &mut Ast, pivot: NodeId, dialect: &Dialect) -> Option<No
         found.iter().map(one).collect()
     };
     let this = ast.child(pivot, "this")?;
-    let mut source = sql(ast, &[this])?.concat();
+    let source = sql(ast, &[this])?.concat();
     let expressions = nodes(ast, pivot, "expressions");
     let text = if ast.unpivot(pivot) {
         let (name, values) = match ast.child(pivot, "into") {
@@ -398,7 +398,7 @@ fn select_of_pivot(ast: &mut Ast, pivot: NodeId, dialect: &Dialect) -> Option<No
         let on = sql(ast, &expressions)?.join(", ");
         format!("SELECT * FROM {source} UNPIVOT ({values} FOR {name} IN ({on}))")
     } else {
-        let (mut fields, mut on) = (String::new(), Vec::new());
+        let mut fields = String::new();
         for field in expressions {
             let (of, values) = match ast.is(field, Kind::In) {
                 true => (ast.child(field, "this")?, nodes(ast, field, "expressions")),
@@ -410,24 +410,15 @@ fn select_of_pivot(ast: &mut Ast, pivot: NodeId, dialect: &Dialect) -> Option<No
             let of_sql = sql(ast, &[of])?.concat();
             let values = sql(ast, &values)?.join(", ");
             fields.push_str(&format!(" {of_sql} IN ({values})"));
-            on.push(of);
         }
         let using = nodes(ast, pivot, "using");
         let aggregates = match using.is_empty() {
             true => "COUNT(*)".to_owned(),
             false => sql(ast, &using)?.join(", "),
         };
-        // `GROUP BY` keeps only what it names, what is pivoted and what is aggregated
         if let Some(group) = ast.child(pivot, "group") {
-            let mut kept = nodes(ast, group, "expressions");
-            kept.extend(on);
-            for aggregate in using {
-                kept.extend(ast.find_all(aggregate, &[Kind::Column], true));
-            }
-            let mut kept = sql(ast, &kept)?;
-            let mut seen = FastSet::default();
-            kept.retain(|column| seen.insert(column.clone()));
-            source = format!("(SELECT {} FROM {source}) AS _pivoted", kept.join(", "));
+            let group = nodes(ast, group, "expressions");
+            fields.push_str(&format!(" GROUP BY {}", sql(ast, &group)?.join(", ")));
         }
         format!("SELECT * FROM {source} PIVOT ({aggregates} FOR{fields})")
     };

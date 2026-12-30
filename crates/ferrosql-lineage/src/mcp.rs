@@ -833,7 +833,7 @@ impl LineageMcp {
     }
 
     #[tool(
-        description = "High-level codebase summary: counts by layer, total tables/edges/columns/unresolved/errors, root sources, leaf tables, top upstream/downstream hubs, tables with parse errors, names which may mean several tables (`ambiguous_names`), and static-analysis `coverage` (`parse_errors`, `write_gaps`, `hook_files`, `ambiguous_names`, `notebook_gaps`, `complete`). `errors` and `coverage.ambiguous_names` count all of the two lists; while `next_offset` is present, call again with it as `offset`.",
+        description = "High-level codebase summary: counts by layer, total tables/edges/columns/unresolved/errors, root sources, leaf tables, top upstream/downstream hubs, tables with parse errors, names which may mean several tables (`ambiguous_names`), and static-analysis `coverage` (`parse_errors`, `write_gaps`, `hook_files`, `ambiguous_names`, `notebook_gaps`, `notebooks_not_read`, `notebooks_unresolved`, `complete`). `errors` and `coverage.ambiguous_names` count all of the two lists; while `next_offset` is present, call again with it as `offset`.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -848,7 +848,7 @@ impl LineageMcp {
     }
 
     #[tool(
-        description = "Transitive downstream blast radius for a table (and optionally a column): returns affected tables by hop depth, affected downstream columns, non-output `used_by` / `used_by_unknown` references, and static-analysis `coverage` (`parse_errors`, `write_gaps`, `hook_files`, `ambiguous_names`, `notebook_gaps`, `complete`). `total_tables`, `total_columns`, `total_used_by` and `total_used_by_unknown` count all of them; while `next_offset` is present, call again with it as `offset`. `truncated` without `next_offset` on a first page means that the walk stopped at `max_depth` (default 16, max 32) and more may lie beyond: raise it. Scope & Coverage: static analysis of the folder's SQL files and notebooks (read at table level) only; check `unresolved`, `used_by_unknown`, `coverage`, and consumers outside the folder before dropping or renaming columns.",
+        description = "Transitive downstream blast radius for a table (and optionally a column): returns affected tables by hop depth, affected downstream columns, non-output `used_by` / `used_by_unknown` references, and static-analysis `coverage` (`parse_errors`, `write_gaps`, `hook_files`, `ambiguous_names`, `notebook_gaps`, `notebooks_not_read`, `notebooks_unresolved`, `complete`). `total_tables`, `total_columns`, `total_used_by` and `total_used_by_unknown` count all of them; while `next_offset` is present, call again with it as `offset`. `truncated` without `next_offset` on a first page means that the walk stopped at `max_depth` (default 16, max 32) and more may lie beyond: raise it. Scope & Coverage: static analysis of the folder's SQL files and notebooks (read at table level) only; check `unresolved`, `used_by_unknown`, `coverage`, and consumers outside the folder before dropping or renaming columns.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,

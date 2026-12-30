@@ -108,6 +108,10 @@ pub struct Coverage {
     pub ambiguous_names: usize,
     /// Places of notebooks which may read a table that is not seen.
     pub notebook_gaps: usize,
+    /// Notebooks which could not be read at all.
+    pub notebooks_not_read: usize,
+    /// Notebooks which are read, and build SQL at run time or use `spark` in a way not followed.
+    pub notebooks_unresolved: usize,
     pub complete: bool,
 }
 
@@ -190,6 +194,7 @@ impl SqlFile {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct RawRead {
     pub(crate) catalog: Option<String>,
     pub(crate) db: Option<String>,
@@ -272,12 +277,19 @@ impl LineageGraph {
         let ambiguous_names = self.ambiguous.len();
         let notebook_gaps = self.notebook_gaps.len();
         let gaps = parse_errors + write_gaps + hook_files + ambiguous_names + notebook_gaps;
+        let notebooks = |read: bool| {
+            let found = self.notebook_gaps.iter();
+            let found = found.filter(|gap| gap.cell.is_some() == read);
+            found.map(|gap| &gap.file).collect::<HashSet<_>>().len()
+        };
         Coverage {
             parse_errors,
             write_gaps,
             hook_files,
             ambiguous_names,
             notebook_gaps,
+            notebooks_not_read: notebooks(false),
+            notebooks_unresolved: notebooks(true),
             complete: gaps == 0,
         }
     }

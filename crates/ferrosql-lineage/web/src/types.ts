@@ -209,7 +209,7 @@ export interface ImpactResponse {
   used_by?: UsedBy[];
   used_by_unknown?: UsedByUnknown[];
   truncated: boolean;
-  coverage: { complete: boolean };
+  coverage: { complete: boolean; notebooks_not_read: number; notebooks_unresolved: number };
 }
 
 export interface TranspileResponse {

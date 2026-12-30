@@ -212,7 +212,7 @@ nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and a compati
 
 - `GET /api/health` returns `{ status, version, files, tables, columns, unresolved, errors }`.
 - `GET /api/summary` and `GET /api/impact` include `coverage`: `{ parse_errors, write_gaps,
-  hook_files, ambiguous_names, notebook_gaps, complete }`, where `complete` is `true` only when `parse_errors == 0`,
+  hook_files, ambiguous_names, notebook_gaps, notebooks_not_read, notebooks_unresolved, complete }`, where `complete` is `true` only when `parse_errors == 0`,
   `write_gaps == 0`, `hook_files == 0`, `ambiguous_names == 0`, `notebook_gaps == 0`, and (on `impact`) the queried item
   has no `unresolved` or `used_by_unknown` entries.
 - Query bounds: `/api/neighborhood` clamps `up` and `down` to `0..=16`; `/api/impact` clamps `depth`
@@ -270,19 +270,24 @@ table the same file creates, if another file writes to the table, or if a file w
 ## Notebooks
 
 `.ipynb` files are read as consumers of tables, not as tables of their own, and not for columns or for
-what they write. Read are SQL cells (`%sql`, `%%sql`, or a cell or notebook whose language is SQL),
-`spark.sql(..)` with a string literal or a variable which the notebook assigns one string literal
-once, `spark.table(..)`, `spark.read.table(..)` and `DeltaTable.forName(spark, ..)` with a literal,
-in the SQL dialect of the scan. Outputs are not read and nothing is run.
+what they write. Read are SQL cells (a cell which starts with `%sql` or `%%sql` as a whole, or one
+whose language is SQL), `spark.sql(..)` with a string literal or a variable which is assigned one
+string literal and nothing else, `spark.table(..)`, `spark.read.table(..)` and
+`DeltaTable.forName(spark, ..)` with a literal, in the SQL dialect of the scan. Outputs are not read
+and nothing is run. A file may be up to 50 MiB, its code up to 1 MiB.
 
 `impact` of a table lists them in `used_by` (`clause` is `notebook`, with `file` and `cell`), also
 those which read a table downstream of it. For a column they are in `used_by_unknown`, as which
-columns they read is not followed. What is built at run time (an f-string, a concatenation, a
-variable assigned twice), SQL which does not parse, a `%scala`, `%r`, `%sh` or other cell magic
-which mentions `spark`, `sql` or `select`, and a notebook which cannot be read (not JSON, or over 1 MiB with its outputs) may
-read any table: it is in `used_by_unknown` of every table with `file`, `cell` and reason, listed in
-`notebook_gaps` of `summary`, and `coverage.complete` is `false`. Calls under another name
-(`sql(..)`, a second name for `spark`, `dlt.read(..)`) and paths (`.load(..)`) are not seen.
+columns they read is not followed.
+
+A notebook counts as read completely only if every `spark`, `sql(`, `.table(`, `DeltaTable`,
+`dlt.read`, `saveAsTable`, `exec(` and the like in its Python code is one of the reads above, a
+comment, a plain string or an import. Everything else is a gap: it is in `used_by_unknown` of every
+table with `file`, `cell` and reason, listed in `notebook_gaps` of `summary`, and
+`coverage.complete` is `false`. So are SQL which does not parse, and a `%scala`, `%r`, `%sh` or other
+cell which mentions `spark`, `sql` or `select`. `coverage.notebooks_unresolved` counts the notebooks
+with such a place, `coverage.notebooks_not_read` those which could not be read (not JSON, too
+large).
 
 ## What `unresolved` means
 
