@@ -320,6 +320,15 @@ impl Generator {
         ] {
             let list = self.expressions(id, Expressions::flat(key))?;
             if !list.is_empty() {
+                // These have no `* RENAME`, and only BigQuery of them has `* REPLACE`
+                let lacking = match self.dialect.data.name {
+                    "databricks" | "spark" | "spark2" | "hive" | "postgres" => key != "except_",
+                    "bigquery" => key == "rename",
+                    _ => false,
+                };
+                if lacking {
+                    self.unsupported(&format!("`* {keyword}` is not supported"))?;
+                }
                 sql.push_str(&format!("{} ({list})", self.seg(keyword, " ")));
             }
         }

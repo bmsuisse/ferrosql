@@ -29,6 +29,12 @@ impl Parser {
 
     // py: parser.py::Parser._parse_type_size
     pub fn parse_type_size(&mut self) -> Res {
+        // Databricks' `GEOMETRY(ANY)`: any SRID, not the aggregate
+        if self.curr_type() == TokenType::ANY && self.next_type() == TokenType::R_PAREN {
+            self.advance_by(1);
+            let this = self.ast.var(Name::Str("ANY"))?;
+            return node!(self, Kind::DataTypeParam, this).map(Some);
+        }
         let Some(mut this) = self.parse_type(true, false)? else {
             return Ok(None);
         };

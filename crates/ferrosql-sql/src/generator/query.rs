@@ -87,6 +87,16 @@ impl Generator {
         let keys = self.expressions(id, Expressions::flat("key_expressions"))?;
         let query = self.wrap(id)?;
         let mut out = alias;
+        let level = self.sql_key(id, "recursion_level")?;
+        if !level.is_empty() {
+            // Exceeding it is an error, so a query which succeeds gives the same rows without it
+            if self.dialect.data.name == "databricks" {
+                out.push_str(" MAX RECURSION LEVEL ");
+                out.push_str(&level);
+            } else {
+                self.unsupported("MAX RECURSION LEVEL is not supported")?;
+            }
+        }
         if !keys.is_empty() {
             out.push_str(" USING KEY (");
             out.push_str(&keys);
@@ -1937,7 +1947,12 @@ impl Generator {
             return Ok(String::new());
         }
         let mut method = self.sql_key(id, "method")?;
-        method = match !method.is_empty() && self.flags.tablesample_with_method {
+        // Databricks samples blocks with `SYSTEM`, rows without. Elsewhere it is the default
+        // method, and Spark rejects the word in many places
+        let written = self.flags.tablesample_with_method
+            || self.dialect.data.name == "databricks"
+                && self.ast[id].meta.get(crate::ast::BLOCK_SAMPLE).truthy();
+        method = match !method.is_empty() && written {
             true => format!("{method} "),
             false => String::new(),
         };
@@ -2166,11 +2181,22 @@ impl Generator {
 
     // py: generator.py::Generator.nearest_sql
     pub fn nearest_sql(&mut self, id: NodeId) -> Sql {
-        if !self.flags.supports_nearest_join {
+        let databricks = self.dialect.data.name == "databricks";
+        if !self.flags.supports_nearest_join && !databricks {
             self.unsupported("NEAREST joins are not supported")?;
         }
+        if databricks
+            && let Some(join) = self.ast[id].parent
+            && !(matches!(self.ast.text(join, "side"), "" | "LEFT")
+                && matches!(self.ast.text(join, "kind"), "" | "INNER" | "OUTER"))
+        {
+            self.unsupported("NEAREST joins are only INNER or LEFT")?;
+        }
+        // Databricks requires one of the two
         let approximate = if self.flag(id, "approximate") {
             "APPROX "
+        } else if databricks {
+            "EXACT "
         } else {
             ""
         };

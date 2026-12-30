@@ -492,7 +492,7 @@ impl Parser {
                 "expressions",
                 Value::List(vec![self.parse_assignment()?.into()]),
             )
-        } else if self.match_texts(&["LOGGED", "UNLOGGED"]) {
+        } else if self.match_texts(&["LOGGED", "UNLOGGED", "EXTERNAL"]) {
             let text = self.prev_upper();
             ("option", self.var_of(&text)?.into())
         } else if self.match_text_seq(&["WITHOUT"]) && self.match_texts(&["CLUSTER", "OIDS"]) {

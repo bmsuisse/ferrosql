@@ -517,6 +517,12 @@ impl Parser {
             {
                 let values = self.parse_wrapped_options()?;
                 self.ast.set(param, "expressions", values);
+            } else if prev == "ORDER_BY" && self.peek(TokenType::L_PAREN) {
+                // DuckDB's sort keys: sqlglot reads `a DESC` as `a AS DESC`
+                let keys = self.parse_wrapped_csv(false, |p| p.parse_ordered())?;
+                let keys: Vec<Value> = keys.into_iter().map(Value::from).collect();
+                let tuple = node!(self, Kind::Tuple, expressions = keys)?;
+                self.ast.set(param, "expression", tuple);
             } else if prev == "FILE_FORMAT" {
                 // T-SQL's external file format, and Snowflake's possibly qualified name.
                 let value = match self.parse_string()? {

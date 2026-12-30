@@ -104,7 +104,17 @@ pub fn to_py(py: Python<'_>, error: &Error) -> PyErr {
                 Err(failure) => failure,
             }
         }
-        Error::Token(_) => TokenError::new_err(message),
+        Error::Token(token) => {
+            let raised = TokenError::new_err(message);
+            let value = raised.value(py);
+            let attached = value
+                .setattr("start", token.start)
+                .and_then(|()| value.setattr("end", token.end));
+            match attached {
+                Ok(()) => raised,
+                Err(failure) => failure,
+            }
+        }
         Error::Unsupported(_) => UnsupportedError::new_err(message),
         // An unknown `into` class is a TypeError.
         Error::Value(_) if message.starts_with("No parser registered for ") => {
