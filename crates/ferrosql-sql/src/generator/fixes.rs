@@ -1737,10 +1737,10 @@ impl Generator {
         if indexed && self.ast[id].meta.get(FROM_DUCKDB).truthy() {
             self.rebase_lambda_index(id, Kind::Add)?;
         }
-        if self.ast[id].meta.get(FROM_DUCKDB).truthy() {
-            if let Some(sql) = self.duckdb_string_bounds(id)? {
-                return Ok(Some(sql));
-            }
+        if self.ast[id].meta.get(FROM_DUCKDB).truthy()
+            && let Some(sql) = self.duckdb_string_bounds(id)?
+        {
+            return Ok(Some(sql));
         }
         if self.ast.is(id, Kind::Paren) && self.is_needless_paren(id) {
             return self.sql_key(id, "this").map(Some);
