@@ -51,19 +51,27 @@ pub fn optimize_joins(ast: &mut Ast, expression: NodeId) -> Result<NodeId, Sqlgl
                 if other_table_names(ast, dep).len() < 2 {
                     continue;
                 }
-                let predicates: Vec<_> = ast.flatten(on, true).collect();
-                for predicate in predicates {
-                    if !ast.column_table_names(predicate, "").contains(&&*name) {
-                        continue;
-                    }
-                    let truth = ast.create(Kind::Boolean, [("this", true.into())]);
-                    ast.replace(predicate, truth);
-                    // Unlike sqlglot, not where the tables would then depend on each other
-                    let read = ast.column_table_names(predicate, &name);
-                    if read.iter().any(|table| depends(ast, &joins, table, &name)) {
+                let mut predicates: Vec<_> = ast.flatten(on, true).collect();
+                predicates.retain(|&p| ast.column_table_names(p, "").contains(&&*name));
+                let truths: Vec<_> = predicates
+                    .iter()
+                    .map(|&predicate| {
+                        let truth = ast.create(Kind::Boolean, [("this", true.into())]);
+                        ast.replace(predicate, truth);
+                        truth
+                    })
+                    .collect();
+                // Unlike sqlglot, not where the tables would then depend on each other
+                if predicates.iter().any(|&p| {
+                    let read = ast.column_table_names(p, &name);
+                    read.iter().any(|table| depends(ast, &joins, table, &name))
+                }) {
+                    for (truth, predicate) in truths.into_iter().zip(predicates) {
                         ast.replace(truth, predicate);
-                        continue;
                     }
+                    continue;
+                }
+                for predicate in predicates {
                     let mut conditions: Vec<_> = ast.child(join, "on").into_iter().collect();
                     conditions.push(predicate);
                     let combined = ast.and_(&conditions, false, true)?;
