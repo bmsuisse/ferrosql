@@ -2595,7 +2595,7 @@ impl Generator {
             Kind::Literal if self.ast.name(id).contains(['e', 'E']) => Number::DOUBLE,
             Kind::Literal if self.ast.name(id).contains('.') => Number::DECIMAL,
             Kind::Literal | Kind::Null | Kind::Length | Kind::Count => Number::WHOLE,
-            Kind::Rint => Number::WHOLE.in_double(true),
+            Kind::Rint => Number::new(Fraction::Whole, Computed::Double),
             Kind::Paren
             | Kind::Neg
             | Kind::Abs
@@ -2609,16 +2609,19 @@ impl Generator {
             | Kind::Nullif => part("this"),
             // without digits the result is whole, of the type of what was rounded
             Kind::Round | Kind::Trunc if self.ast.child(id, "decimals").is_none() => {
-                Number::WHOLE.in_double(part("this").double)
+                Number::new(Fraction::Whole, part("this").computed)
             }
             // and DuckDB's `floor` of an integer is a DOUBLE
             Kind::Floor | Kind::Ceil if self.ast.child(id, "decimals").is_none() => {
-                let of = part("this");
-                Number::WHOLE.in_double(of.double || of.fraction == Fraction::Whole)
+                let computed = match part("this").computed {
+                    Computed::Integer => Computed::Double,
+                    of => of,
+                };
+                Number::new(Fraction::Whole, computed)
             }
             Kind::Round | Kind::Trunc => part("this"),
             // to some digits, which DuckDB gets by a division
-            Kind::Floor | Kind::Ceil => Number::DECIMAL,
+            Kind::Floor | Kind::Ceil => Number::DOUBLE,
             Kind::Div
             | Kind::Avg
             | Kind::Sqrt
@@ -2652,14 +2655,17 @@ impl Generator {
             // `DIV` becomes DuckDB's `//`, which keeps the fraction of fractions, in a DOUBLE
             Kind::IntDiv => {
                 let both = part("this").with(part("expression"));
-                both.in_double(both.double || both.fraction == Fraction::Visible)
+                match both.fraction {
+                    Fraction::Visible => Number::DOUBLE,
+                    _ => both,
+                }
             }
             Kind::Coalesce | Kind::Greatest | Kind::Least => part("this").with(all("expressions")),
             Kind::Case => all("ifs").with(part("default")),
             Kind::If => part("true").with(part("false")),
             Kind::TimeToUnix if self.ast[id].meta.get(FROM_DUCKDB).truthy() => {
                 match self.parses_whole_seconds(self.ast.child(id, "this")) {
-                    true => Number::WHOLE,
+                    true => Number::new(Fraction::Whole, Computed::Double),
                     false => Number::DOUBLE,
                 }
             }
@@ -2680,7 +2686,7 @@ impl Generator {
                             .as_node()
                             .map_or(Number::UNKNOWN, |value| self.number(value));
                         match places.as_node().map(|places| self.ast.name(places)) {
-                            Some("0") => Number::WHOLE.in_double(of.double),
+                            Some("0") => Number::new(Fraction::Whole, of.computed),
                             _ => of,
                         }
                     }
@@ -2767,15 +2773,16 @@ impl Generator {
             (inner, "")
         } else {
             let number = self.number(value);
+            // DuckDB rounds a half of a DOUBLE to even; which to write of an unknown is unknown
+            let call = match number.computed {
+                Computed::Decimal => "ROUND",
+                Computed::Double => "RINT",
+                _ => return Ok(None),
+            };
             if number.fraction != Fraction::Visible {
                 return Ok(None);
             }
-            // an unknown type beside a DECIMAL is more often a DECIMAL or a whole number
-            (value, if number.double { "RINT" } else { "ROUND" })
-        };
-        let cast = match self.ast.is(id, Kind::TryCast) {
-            true => "TRY_CAST",
-            false => "CAST",
+            (value, call)
         };
         let (value, to) = (self.sql(value)?, self.sql(to)?);
         Ok(Some(match call {
@@ -2871,24 +2878,29 @@ enum Fraction {
     Visible,
 }
 
+/// The type DuckDB computes in; the later one wins. A guess may be a DOUBLE.
+#[derive(Clone, Copy, PartialEq, PartialOrd)]
+enum Computed {
+    Integer,
+    Decimal,
+    Unknown,
+    Double,
+}
+
 #[derive(Clone, Copy)]
 struct Number {
     fraction: Fraction,
-    double: bool,
+    computed: Computed,
 }
 
 impl Number {
-    const WHOLE: Self = Self::new(Fraction::Whole, false);
-    const UNKNOWN: Self = Self::new(Fraction::Unknown, false);
-    const DECIMAL: Self = Self::new(Fraction::Visible, false);
-    const DOUBLE: Self = Self::new(Fraction::Visible, true);
+    const WHOLE: Self = Self::new(Fraction::Whole, Computed::Integer);
+    const UNKNOWN: Self = Self::new(Fraction::Unknown, Computed::Unknown);
+    const DECIMAL: Self = Self::new(Fraction::Visible, Computed::Decimal);
+    const DOUBLE: Self = Self::new(Fraction::Visible, Computed::Double);
 
-    const fn new(fraction: Fraction, double: bool) -> Self {
-        Self { fraction, double }
-    }
-
-    fn in_double(self, double: bool) -> Self {
-        Self::new(self.fraction, double)
+    const fn new(fraction: Fraction, computed: Computed) -> Self {
+        Self { fraction, computed }
     }
 
     fn with(self, other: Self) -> Self {
@@ -2896,7 +2908,11 @@ impl Number {
             true => self.fraction,
             false => other.fraction,
         };
-        Self::new(fraction, self.double || other.double)
+        let computed = match self.computed > other.computed {
+            true => self.computed,
+            false => other.computed,
+        };
+        Self::new(fraction, computed)
     }
 }
 
