@@ -29,18 +29,19 @@ uv run tools/bench.py ../sqlglot --pgo --throughput             # threads, batch
 `--pgo` builds a profile-guided wheel like the published ones, trained on other SQL (`tools/pgo_train.py`); a plain
 build is slower.
 
-Multi-core and repeated queries, through APIs sqlglot does not have, measured before 0.6. These are throughput
-and cache-hit figures, not single-query latency; the ratio is against one core of `sqlglot[c]`.
+Multi-core and repeated queries, through APIs sqlglot does not have, measured 2026-12-30 with ferrosql 0.6.2 on the
+same machine, now quiet (load 1), on batches of 880 statements (44 TPC queries, 20 times). These are throughput and
+cache-hit figures, not single-query latency; the ratio is against one core of `sqlglot[c]`.
 
-| Case | ferrosql | vs sqlglot[c] | Measured at, load |
-|---|--:|--:|---|
-| `parse_many`, 24 threads | 246,000 statements/s | 39x | `fec14ed`, 1 |
-| `transpile_many`, 24 threads | 156,000 statements/s | 40-55x | `ad52b28`, 7 |
-| `optimize_many`, 24 threads | 21,000 statements/s | 120x | `fec14ed`, 1 |
-| transpile, cache hit | 0.29 us | about 1,000x | `ad52b28`, 7 |
-| optimize, cache hit | 0.30 us | over 10,000x | `ad52b28`, 7 |
+| Case | ferrosql | vs `sqlglot[c]` |
+|---|--:|--:|
+| `parse_many`, 24 threads | 91,000 statements/s | 14x |
+| `transpile_many`, 24 threads | 860,000 statements/s | 220-300x |
+| `optimize_many`, 24 threads | 11,000 statements/s | 66x |
+| transpile, cache hit | 0.25 us | about 1,000x |
+| optimize, cache hit | 0.26 us | over 10,000x |
 
-The awaitables (`atranspile`, ...) keep the event loop free but cost about 80 us per call, more than
-`asyncio.to_thread` (30 us). For many small queries use a batch, or `atranspile_many`.
+The awaitables (`atranspile`, ...) keep the event loop free but cost about 70 us per call, more than
+`asyncio.to_thread` (24 us). For many small queries use a batch, or `atranspile_many`.
 A cache is fixed to one set of dialects, options and schema, and refuses custom dialects.
 
