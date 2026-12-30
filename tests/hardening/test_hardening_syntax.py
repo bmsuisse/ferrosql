@@ -4,7 +4,8 @@ import duckdb
 import pytest
 
 import ferrosql
-from ferrosql.errors import SqlglotError
+from ferrosql import exp
+from ferrosql.errors import ErrorLevel, SqlglotError
 
 
 def one(sql: str, read: str, write: str) -> str:
@@ -129,3 +130,470 @@ def test_select_all_or_distinct_table_alias_is_not_table_query(sql: str) -> None
 def test_transform_column_named_table(dialect):
     sql = "SELECT TRANSFORM(b) USING 'cat' AS (table STRING) FROM x"
     assert ferrosql.transpile(sql, read=dialect, write=dialect) == [sql]
+
+
+@pytest.mark.parametrize(
+    ("dialect", "sql"),
+    [
+        ("databricks", "ALTER TABLE t SET EXTERNAL"),
+        ("databricks", "SELECT * FROM t TABLESAMPLE SYSTEM (10 PERCENT)"),
+        ("databricks", "REFRESH MATERIALIZED VIEW m SYNC"),
+        ("databricks", "REFRESH MATERIALIZED VIEW m FULL"),
+        ("databricks", "BEGIN TRANSACTION"),
+        ("databricks", "SELECT * FROM READ_FILES('u', `databricks.connection` => 'c')"),
+        ("databricks", "FSCK REPAIR TABLE t"),
+        ("databricks", "REPAIR TABLE t"),
+        ("databricks", "RESTORE t TO VERSION AS OF 1"),
+        ("duckdb", "CHECKPOINT lake"),
+        ("duckdb", "UPDATE EXTENSIONS (httpfs)"),
+        ("duckdb", "EXPORT DATABASE 'dir'"),
+        ("postgres", "SELECT LAG(a) IGNORE NULLS OVER (ORDER BY b) FROM t"),
+        ("postgres", "REPACK t"),
+        ("fabric", "CREATE TABLE dbo.t (a INT) WITH (CLUSTER BY (a))"),
+    ],
+)
+def test_statement_is_not_rewritten(dialect: str, sql: str) -> None:
+    assert one(sql, dialect, dialect) == sql
+
+
+@pytest.mark.parametrize(
+    "sql",
+    ["CHECKPOINT lake", "UPDATE EXTENSIONS (httpfs)"],
+)
+def test_duckdb_runs_its_own_statements(sql: str) -> None:
+    db = duckdb.connect()
+    assert len(db.extract_statements(one(sql, "duckdb", "duckdb"))) == 1
+
+
+@pytest.mark.parametrize(
+    "sql", ["SELECT checkpoint AS x FROM t", "UPDATE extensions SET a = 1", "UPDATE extensions AS e SET a = 1"]
+)
+def test_statement_words_stay_names(sql: str) -> None:
+    assert one(sql, "duckdb", "duckdb") == sql
+
+
+@pytest.mark.parametrize(
+    ("sql", "expected"),
+    [
+        ("SELECT * FROM t@v1", "SELECT * FROM t VERSION AS OF 1"),
+        ("SELECT * FROM s.t@20240131235959123 AS a", "SELECT * FROM s.t TIMESTAMP AS OF '2024-01-31 23:59:59.123' AS a"),
+    ],
+)
+def test_databricks_at_version(sql: str, expected: str) -> None:
+    assert one(sql, "databricks", "databricks") == expected
+
+
+def test_duckdb_copy_order_by_keeps_direction(tmp_path) -> None:
+    db = duckdb.connect()
+    db.execute("CREATE TABLE t AS SELECT * FROM range(3) AS r(a)")
+    target = tmp_path / "t.csv"
+    db.execute(one(f"COPY t TO '{target}' (HEADER false, ORDER_BY (a DESC NULLS LAST))", "duckdb", "duckdb"))
+    # DuckDB 2.0 writes a directory for an ordered COPY
+    files = sorted(target.iterdir()) if target.is_dir() else [target]
+    assert [line for file in files for line in file.read_text().split()] == ["2", "1", "0"]
+
+
+@pytest.mark.parametrize("read", ["tsql", "databricks", "postgres"])
+def test_tsql_current_date_is_a_date(read: str) -> None:
+    assert one("SELECT CURRENT_DATE", read, "tsql") == "SELECT CAST(GETDATE() AS DATE)"
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "INSERT INTO t REPLACE ON t.a IS NOT DISTINCT FROM s.a SELECT * FROM s",
+        "INSERT INTO t AS x REPLACE ON x.a = s.a (SELECT * FROM u) AS s",
+        "INSERT INTO t AS x REPLACE ON x.a = s.a (VALUES (1)) AS s",
+        "INSERT INTO t AS x REPLACE ON x.a = s.a AND x.b IN (SELECT b FROM v) SELECT * FROM s",
+        "INSERT INTO t BY NAME REPLACE ON t.a = s.a SELECT * FROM (SELECT 1 AS a) AS s",
+        "INSERT INTO t (a, b) AS x REPLACE ON x.a = s.a (SELECT * FROM u) AS s",
+        "INSERT WITH SCHEMA EVOLUTION INTO t SELECT * FROM s",
+    ],
+)
+def test_databricks_insert_additions(sql: str) -> None:
+    assert one(sql, "databricks", "databricks") == sql
+
+
+def test_insert_replace_on_null_safe_equals() -> None:
+    sql = one("INSERT INTO t REPLACE ON t.a <=> s.a SELECT * FROM s", "databricks", "databricks")
+    assert sql == "INSERT INTO t REPLACE ON t.a IS NOT DISTINCT FROM s.a SELECT * FROM s"
+
+
+def test_insert_alias_without_as() -> None:
+    sql = one("INSERT INTO t x REPLACE ON x.a = s.a SELECT * FROM s", "databricks", "databricks")
+    assert sql == "INSERT INTO t AS x REPLACE ON x.a = s.a SELECT * FROM s"
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "INSERT INTO t REPLACE ON t.a = s.a SELECT * FROM s",
+        "INSERT INTO t REPLACE USING (a) SELECT * FROM s",
+        "INSERT INTO t REPLACE WHERE a = 1 SELECT * FROM s",
+        "INSERT OVERWRITE t SELECT * FROM s",
+        "INSERT WITH SCHEMA EVOLUTION INTO t SELECT * FROM s",
+    ],
+)
+def test_duckdb_warns_of_replacing_inserts(sql: str) -> None:
+    with pytest.raises(SqlglotError):
+        ferrosql.transpile(sql, read="databricks", write="duckdb", unsupported_level=ErrorLevel.RAISE)
+
+
+@pytest.mark.parametrize(
+    ("sql", "tables"),
+    [
+        ("CREATE MATERIALIZED VIEW m SCHEDULE EVERY 1 DAY AS SELECT a FROM src", ["m", "src"]),
+        ("CREATE MATERIALIZED VIEW m SCHEDULE REFRESH CRON '0 0 * * * ? *' AT TIME ZONE 'UTC' AS SELECT a FROM src",
+         ["m", "src"]),
+        ("CREATE MATERIALIZED VIEW m TRIGGER ON UPDATE AT MOST EVERY INTERVAL 1 MINUTE AS SELECT a FROM src",
+         ["m", "src"]),
+        ("CREATE MATERIALIZED VIEW m REFRESH POLICY INCREMENTAL STRICT AS SELECT a FROM src", ["m", "src"]),
+        ("CREATE MATERIALIZED VIEW m WITH ROW FILTER f ON (a) AS SELECT a FROM src", ["m", "src"]),
+        ("CREATE OR REFRESH STREAMING TABLE st SCHEDULE EVERY 2 HOURS AS SELECT a FROM STREAM src", ["st", "src"]),
+        ("CREATE FLOW f AS INSERT INTO st BY NAME SELECT a FROM STREAM src", ["f", "st", "src"]),
+        ("CREATE VIEW v DEFAULT COLLATION UTF8_BINARY AS SELECT a FROM src", ["v", "src"]),
+        ("CREATE TABLE t (a INT) WITH ROW FILTER c.s.f ON (a, 'x')", ["t"]),
+        ("CREATE TABLE t WITH ROW FILTER f ON () AS SELECT a FROM src", ["t", "src"]),
+        ("REFRESH MATERIALIZED VIEW m FULL", ["m"]),
+        ("REFRESH STREAMING TABLE st FULL", ["st"]),
+    ],
+)
+def test_pipeline_statements_show_their_tables(sql: str, tables: list) -> None:
+    expression = ferrosql.parse_one(sql, "databricks")
+    assert [table.name for table in expression.find_all(exp.Table)] == tables
+    assert expression.sql("databricks") == sql
+
+
+def test_expectations() -> None:
+    sql = (
+        "CREATE MATERIALIZED VIEW m (a INT, CONSTRAINT c EXPECT (a > 0) ON VIOLATION DROP ROW, "
+        "CONSTRAINT d EXPECT (a < 9) ON VIOLATION FAIL UPDATE) AS SELECT a FROM src"
+    )
+    written = one(sql, "databricks", "databricks")
+    assert written == sql.replace("EXPECT (", "EXPECT(")
+    assert one(written, "databricks", "databricks") == written
+    with pytest.raises(SqlglotError):
+        ferrosql.transpile(sql, read="databricks", write="duckdb", unsupported_level=ErrorLevel.RAISE)
+
+
+def test_flow_insert_is_the_query_of_the_table() -> None:
+    sql = "CREATE STREAMING TABLE st FLOW INSERT BY NAME SELECT a FROM STREAM src"
+    assert one(sql, "databricks", "databricks") == "CREATE STREAMING TABLE st AS SELECT a FROM STREAM src"
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "CREATE FLOW f AS AUTO CDC INTO st FROM STREAM(src) KEYS (id) SEQUENCE BY ts",
+        "CREATE FLOW f AS INSERT INTO ONCE st BY NAME SELECT a FROM src",
+        "CREATE STREAMING TABLE st FLOW INSERT ONCE BY NAME SELECT a FROM src",
+        "APPLY CHANGES INTO st FROM STREAM(src) KEYS (id) SEQUENCE BY ts",
+    ],
+)
+def test_other_flows_stay_commands(sql: str) -> None:
+    assert isinstance(ferrosql.parse_one(sql, "databricks"), exp.Command)
+    assert one(sql, "databricks", "databricks") == sql
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "CREATE TABLE p (name STRING, ssn STRING MASK mask_ssn)",
+        "CREATE TABLE p (a STRING MASK f USING COLUMNS (region), region STRING)",
+        "CREATE TABLE p (ssn STRING NOT NULL MASK c.s.f COMMENT 'x', mask STRING)",
+        "CREATE OR REPLACE VIEW v COPY * AS SELECT 1",
+        "CREATE OR REPLACE VIEW v NOCOPY * AS SELECT a FROM t",
+        "UNSET TAG ON TABLE t k",
+        "DESCRIBE FLOW s.f",
+        "DESCRIBE flow.t",
+    ],
+)
+def test_databricks_masks_and_view_options(sql: str) -> None:
+    assert one(sql, "databricks", "databricks") == sql
+
+
+@pytest.mark.parametrize(
+    ("sql", "clause"),
+    [
+        ("CREATE TABLE p (ssn STRING MASK mask_ssn)", "MASK mask_ssn"),
+        ("CREATE TABLE p (a INT) WITH ROW FILTER f ON (a)", "WITH ROW FILTER f ON (a)"),
+    ],
+)
+def test_a_mask_or_row_filter_is_never_dropped(sql: str, clause: str) -> None:
+    for write in ("duckdb", "postgres", "snowflake"):
+        assert clause in one(sql, "databricks", write)
+        with pytest.raises(SqlglotError):
+            ferrosql.transpile(sql, read="databricks", write=write, unsupported_level=ErrorLevel.RAISE)
+
+
+def test_databricks_try_cast_after_a_json_path() -> None:
+    sql = "SELECT v:a.b?::INT, x?::INT FROM t"
+    assert one(sql, "databricks", "databricks") == "SELECT TRY_CAST(v:a.b AS INT), TRY_CAST(x AS INT) FROM t"
+    out = one(sql, "databricks", "duckdb")
+    assert duckdb.sql(f"""WITH t AS (SELECT '{{"a":{{"b":"x"}}}}'::JSON AS v, '1' AS x) {out}""").fetchall() == [(None, 1)]
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT CAST(a AS GEOGRAPHY(ANY)), CAST(b AS GEOMETRY(ANY))",
+        "WITH RECURSIVE t(n) MAX RECURSION LEVEL 10 AS (SELECT 1 AS n UNION ALL SELECT n + 1 FROM t WHERE n < 5) SELECT * FROM t",
+    ],
+)
+def test_databricks_any_srid_and_recursion_level(sql: str) -> None:
+    assert one(sql, "databricks", "databricks") == sql
+
+
+def test_recursion_level_elsewhere() -> None:
+    sql = "WITH RECURSIVE t(n) MAX RECURSION LEVEL 10 AS (SELECT 1 UNION ALL SELECT n + 1 FROM t WHERE n < 3) SELECT * FROM t"
+    assert duckdb.sql(one(sql, "databricks", "duckdb")).fetchall() == [(1,), (2,), (3,)]
+    with pytest.raises(SqlglotError):
+        ferrosql.transpile(sql, read="databricks", write="duckdb", unsupported_level=ErrorLevel.RAISE)
+
+
+@pytest.mark.parametrize(
+    "join",
+    [
+        "JOIN p EXACT NEAREST 2 BY DISTANCE ABS(q.v - p.w)",
+        "JOIN p AS t APPROX NEAREST 1 BY DISTANCE ABS(q.v - t.w)",
+        "LEFT JOIN p AS nearest EXACT NEAREST 1 BY SIMILARITY -ABS(q.v - nearest.w)",
+    ],
+)
+def test_databricks_nearest_join(join: str) -> None:
+    sql = f"SELECT i, j FROM q {join}"
+    assert one(sql, "databricks", "databricks") == sql
+    con = duckdb.connect()
+    con.execute("CREATE TABLE q AS SELECT * FROM (VALUES (1, 1), (2, 9)) AS v(i, v)")
+    con.execute("CREATE TABLE p AS SELECT * FROM (VALUES (10, 0), (11, 2), (12, 8), (13, 20)) AS v(j, w)")
+    # DuckDB takes the Databricks text as it is
+    want = sorted(con.execute(sql).fetchall())
+    assert sorted(con.execute(one(sql, "databricks", "duckdb")).fetchall()) == want
+
+
+def test_a_condition_before_nearest_is_not_dropped() -> None:
+    sql = "SELECT * FROM q JOIN p ON q.i = p.j EXACT NEAREST 1 BY DISTANCE ABS(q.v - p.w)"
+    assert "q.i = p.j" in one(sql, "databricks", "duckdb")
+
+
+@pytest.mark.parametrize("join", ["EXACT NEAREST BY DISTANCE ABS(q.v - p.w)", "NEAREST BY DISTANCE ABS(q.v - p.w)"])
+def test_duckdb_nearest_join_without_a_count(join: str) -> None:
+    out = one(f"SELECT i, j FROM q JOIN p {join}", "duckdb", "databricks")
+    assert out == "SELECT i, j FROM q JOIN p EXACT NEAREST 1 BY DISTANCE ABS(q.v - p.w)"
+
+
+DIALECT_NAMES = sorted({dialect.value for dialect in ferrosql.Dialects if dialect.value})
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "CREATE TABLE p WITH ROW FILTER f ON (a) AS SELECT a FROM s",
+        "CREATE TABLE p (s STRING MASK mk) AS SELECT s FROM t",
+        "CREATE TABLE IF NOT EXISTS p (a INT) WITH ROW FILTER f ON (a) AS SELECT a FROM s",
+        "CREATE TEMPORARY TABLE p WITH ROW FILTER f ON (a) AS SELECT a FROM s",
+        "CREATE TABLE p WITH ROW FILTER f ON (a) AS WITH c AS (SELECT a FROM s) SELECT * FROM c",
+        "CREATE TABLE p LIKE q WITH ROW FILTER f ON (a)",
+        "CREATE MATERIALIZED VIEW p (s STRING MASK mk) AS SELECT s FROM t",
+        "CREATE OR REFRESH STREAMING TABLE p (s STRING MASK mk) WITH ROW FILTER f ON (a) AS SELECT s FROM STREAM(t)",
+    ],
+)
+def test_a_rewritten_create_keeps_or_reports_masks_and_row_filters(sql: str) -> None:
+    clauses = [clause for clause in ("ROW FILTER f ON (a)", "MASK mk") if clause in sql]
+    for write in DIALECT_NAMES:
+        out = ferrosql.transpile(sql, read="databricks", write=write, unsupported_level=ErrorLevel.IGNORE)[0]
+        if not all(clause in out for clause in clauses):
+            with pytest.raises(SqlglotError):
+                ferrosql.transpile(sql, read="databricks", write=write, unsupported_level=ErrorLevel.RAISE)
+
+
+@pytest.mark.parametrize(
+    ("sql", "out"),
+    [
+        ("SELECT CURRENT_DATE - 1", "SELECT DATEADD(DAY, -1, CAST(GETDATE() AS DATE))"),
+        ("SELECT CURRENT_DATE + 1", "SELECT DATEADD(DAY, 1, CAST(GETDATE() AS DATE))"),
+        ("SELECT 1 + CURRENT_DATE", "SELECT DATEADD(DAY, 1, CAST(GETDATE() AS DATE))"),
+        ("SELECT CURRENT_DATE + n FROM t", "SELECT DATEADD(DAY, n, CAST(GETDATE() AS DATE)) FROM t"),
+        ("SELECT CURRENT_DATE - 1 - 2", "SELECT DATEADD(DAY, -2, DATEADD(DAY, -1, CAST(GETDATE() AS DATE)))"),
+        ("SELECT CURRENT_DATE - (1 + 2)", "SELECT DATEADD(DAY, -(1 + 2), CAST(GETDATE() AS DATE))"),
+        ("SELECT CURRENT_DATE - DATE '2024-01-01'",
+         "SELECT DATEDIFF(DAY, CAST('2024-01-01' AS DATE), CAST(GETDATE() AS DATE))"),
+        ("SELECT DATE '2024-01-01' - CURRENT_DATE",
+         "SELECT DATEDIFF(DAY, CAST(GETDATE() AS DATE), CAST('2024-01-01' AS DATE))"),
+    ],
+)
+def test_arithmetic_on_the_tsql_current_date(sql: str, out: str) -> None:
+    for write in ("tsql", "fabric"):
+        assert one(sql, "postgres", write) == out
+
+
+@pytest.mark.parametrize(
+    ("read", "sql", "out"),
+    [
+        # not certainly dates: written on the datetime
+        ("postgres", "SELECT CURRENT_DATE - d FROM t", "SELECT GETDATE() - d FROM t"),
+        ("postgres", "SELECT d - CURRENT_DATE FROM t", "SELECT d - GETDATE() FROM t"),
+        ("postgres", "SELECT CURRENT_DATE - 1 - d FROM t", "SELECT GETDATE() - 1 - d FROM t"),
+        ("postgres", "SELECT CURRENT_DATE - INTERVAL '1 day'", "SELECT GETDATE() - INTERVAL '1' DAY"),
+        ("postgres", "SELECT COALESCE(d, CURRENT_DATE) - 1 FROM t", "SELECT COALESCE(d, GETDATE()) - 1 FROM t"),
+        ("duckdb", "SELECT DATE_TRUNC('month', CURRENT_DATE) - 1", "SELECT DATETRUNC(MONTH, GETDATE()) - 1"),
+        ("tsql", "SELECT DATEADD(DAY, 1, CURRENT_DATE) - 1", "SELECT DATEADD(DAY, 1, GETDATE()) - 1"),
+        # nor may a `date` be handed to what does not take one
+        (
+            "databricks",
+            "SELECT dateadd(HOUR, 1, date_trunc('MONTH', current_date()))",
+            "SELECT DATEADD(HOUR, 1, DATETRUNC(MONTH, GETDATE()))",
+        ),
+        (
+            "databricks",
+            "WITH p AS (SELECT current_date() AS d) SELECT year(d - 1) FROM p",
+            "WITH p AS (SELECT GETDATE() AS d) SELECT YEAR(d - 1) FROM p",
+        ),
+        ("snowflake", "SELECT DATEADD(HOUR, 1, CURRENT_DATE)", "SELECT DATEADD(HOUR, 1, GETDATE())"),
+        ("postgres", "SELECT CAST(CURRENT_DATE - 1 AS INT)", "SELECT CAST(GETDATE() - 1 AS INTEGER)"),
+        # the casts which a translation adds are not an invitation
+        (
+            "tsql",
+            "SELECT DATEDIFF(HOUR, d, CURRENT_DATE) FROM t",
+            "SELECT DATEDIFF(HOUR, CAST(d AS DATETIME2), CAST(GETDATE() AS DATETIME2)) FROM t",
+        ),
+        ("databricks", "SELECT current_date() IS NULL", "SELECT GETDATE() IS NULL"),
+        # the days between two dates are a number
+        (
+            "postgres",
+            "SELECT (CURRENT_DATE - CAST(d AS DATE)) / 7 + 1 FROM t",
+            "SELECT (DATEDIFF(DAY, CAST(d AS DATE), CAST(GETDATE() AS DATE))) / 7 + 1 FROM t",
+        ),
+    ],
+)
+def test_tsql_date_functions_only_where_a_date_is_certain(read: str, sql: str, out: str) -> None:
+    assert ferrosql.transpile(sql, read=read, write="tsql", unsupported_level=ErrorLevel.RAISE)[0] == out
+
+
+@pytest.mark.parametrize(
+    ("sql", "out"),
+    [
+        ("d = CURRENT_DATE", "d = CAST(GETDATE() AS DATE)"),
+        ("d >= CURRENT_DATE - 7", "d >= DATEADD(DAY, -7, CAST(GETDATE() AS DATE))"),
+        (
+            "d BETWEEN DATE_TRUNC('month', CURRENT_DATE) AND (CURRENT_DATE)",
+            "d BETWEEN DATETRUNC(MONTH, CAST(GETDATE() AS DATE)) AND (CAST(GETDATE() AS DATE))",
+        ),
+    ],
+)
+def test_a_compared_tsql_current_date_is_a_date(sql: str, out: str) -> None:
+    assert one(f"SELECT * FROM t WHERE {sql}", "postgres", "tsql") == f"SELECT * FROM t WHERE {out}"
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "CREATE TABLE p (a STRING MASK\nf) AS SELECT a FROM s",
+        "CREATE TABLE p (a STRING MASK\tf) AS SELECT a FROM s",
+        "CREATE TABLE p (a STRING MASK/* c */f) AS SELECT a FROM s",
+        "CREATE TABLE p (a STRING MASK`f`) AS SELECT a FROM s",
+        "CREATE TABLE p (a STRING MASK -- c\n f) AS SELECT a FROM s",
+        "CREATE TABLE p WITH ROW/* c */FILTER f ON (a) AS SELECT a FROM s",
+        "CREATE TABLE p WITH ROW\nFILTER\t`f` ON\n(a) AS SELECT a FROM s",
+    ],
+)
+def test_a_lost_mask_is_reported_however_it_is_spaced(sql: str) -> None:
+    for write in DIALECT_NAMES:
+        out = ferrosql.transpile(sql, read="databricks", write=write, unsupported_level=ErrorLevel.IGNORE)[0]
+        kept = ("MASK" if "MASK" in sql else "FILTER") in out.upper()
+        if not kept:
+            with pytest.raises(SqlglotError):
+                ferrosql.transpile(sql, read="databricks", write=write, unsupported_level=ErrorLevel.RAISE)
+    assert ferrosql.transpile(sql, read="databricks", write="databricks", unsupported_level=ErrorLevel.RAISE)
+
+
+def test_the_days_between_two_tsql_dates_in_a_longer_sum() -> None:
+    for operator in "+-":
+        out = one(f"SELECT CURRENT_DATE - CURRENT_DATE {operator} 1", "postgres", "tsql")
+        assert out == f"SELECT DATEDIFF(DAY, CAST(GETDATE() AS DATE), CAST(GETDATE() AS DATE)) {operator} 1"
+
+
+@pytest.mark.parametrize(
+    "sql", ["SELECT * FROM t USING SAMPLE 10%", "SELECT * FROM t TABLESAMPLE SYSTEM (10 PERCENT)"]
+)
+def test_system_sampling_is_written_only_for_databricks_input(sql: str) -> None:
+    for write in ("databricks", "spark"):
+        assert "SYSTEM" not in one(sql, "duckdb", write)
+
+
+def test_system_sampling_of_a_databricks_pipe() -> None:
+    sql = "FROM t |> TABLESAMPLE SYSTEM (10 PERCENT)"
+    assert "TABLESAMPLE SYSTEM" in one(sql, "databricks", "databricks")
+
+
+@pytest.mark.parametrize(
+    ("sql", "out"),
+    [
+        ("CREATE TEMP TABLE t ON COMMIT PRESERVE ROWS AS SELECT 1 AS a", "CREATE TEMPORARY TABLE t AS SELECT 1 AS a"),
+        ("CREATE TEMP TABLE t (a INT) ON COMMIT PRESERVE ROWS", "CREATE TEMPORARY TABLE t (a INT)"),
+    ],
+)
+def test_databricks_keeps_temporary_rows_without_being_told(sql: str, out: str) -> None:
+    assert ferrosql.transpile(sql, read="postgres", write="databricks", unsupported_level=ErrorLevel.RAISE) == [out]
+
+
+@pytest.mark.parametrize(
+    ("sql", "out"),
+    [
+        ("CREATE TEMP TABLE IF NOT EXISTS t (a INT)", "CREATE TEMPORARY TABLE t (a INT)"),
+        ("CREATE TEMP TABLE IF NOT EXISTS t AS SELECT 1 AS a", "CREATE TEMPORARY TABLE t AS SELECT 1 AS a"),
+        ("CREATE TEMP TABLE t (a INT) ON COMMIT DELETE ROWS", "CREATE TEMPORARY TABLE t (a INT) ON COMMIT DELETE ROWS"),
+    ],
+)
+def test_what_databricks_temporary_tables_lack_is_reported(sql: str, out: str) -> None:
+    assert one(sql, "postgres", "databricks") == out
+    with pytest.raises(SqlglotError):
+        ferrosql.transpile(sql, read="postgres", write="databricks", unsupported_level=ErrorLevel.RAISE)
+
+
+def test_a_flow_without_a_name_stays_a_command() -> None:
+    sql = "CREATE FLOW drop AS SELECT 1"
+    assert isinstance(ferrosql.parse_one(sql, read="databricks"), exp.Command)
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "INSERT INTO t REPLACE ON t.a = s.a (SELECT a FROM src) AS s",
+        "CREATE FLOW f AS INSERT INTO t BY NAME SELECT a FROM src",
+    ],
+)
+def test_analysis_sees_the_query_of_a_replace_and_a_flow(sql: str) -> None:
+    ferrosql.query_blocks(sql, dialect="databricks")
+    result = ferrosql.partial_lineage(sql, dialect="databricks")
+    assert [column.name for column in result.columns] == ["a"]
+
+
+@pytest.mark.parametrize(
+    ("read", "sql", "out"),
+    [
+        (
+            "postgres",
+            "SELECT CURRENT_DATE + n, COUNT(*) FROM t GROUP BY CURRENT_DATE + n",
+            "SELECT GETDATE() + n, COUNT_BIG(*) FROM t GROUP BY GETDATE() + n",
+        ),
+        (
+            "postgres",
+            "SELECT CAST(CURRENT_DATE + n AS VARCHAR(20)) AS a FROM t GROUP BY CURRENT_DATE + n HAVING CURRENT_DATE + n > '2024-01-01'",
+            "SELECT CAST(GETDATE() + n AS VARCHAR(20)) AS a FROM t GROUP BY GETDATE() + n HAVING GETDATE() + n > '2024-01-01'",
+        ),
+        (
+            "postgres",
+            "SELECT n, COUNT(*) FROM t WHERE d >= CURRENT_DATE - 7 GROUP BY n",
+            "SELECT n, COUNT_BIG(*) FROM t WHERE d >= DATEADD(DAY, -7, CAST(GETDATE() AS DATE)) GROUP BY n",
+        ),
+        (
+            "duckdb",
+            "SELECT DISTINCT CURRENT_DATE + n FROM t",
+            "SELECT DISTINCT GETDATE() + n FROM t",
+        ),
+        ("oracle", "SELECT * FROM t WHERE ts <= CURRENT_DATE", "SELECT * FROM t WHERE ts <= GETDATE()"),
+        ("oracle", "SELECT CURRENT_DATE - 1 FROM t", "SELECT GETDATE() - 1 FROM t"),
+    ],
+)
+def test_tsql_keeps_getdate_where_a_date_would_differ(read: str, sql: str, out: str) -> None:
+    assert ferrosql.transpile(sql, read=read, write="tsql")[0] == out

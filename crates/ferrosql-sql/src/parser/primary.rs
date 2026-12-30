@@ -217,7 +217,8 @@ impl Parser {
                     | TokenType::INTERSECT
                     | TokenType::EXCEPT
             )
-        )
+        ) || self.dialect.data.name == "databricks"
+            && usize::try_from(end).is_ok_and(|end| self.opens_bar_operator(end))
     }
 
     // py: parser.py::Parser._is_values_identifier
@@ -596,7 +597,12 @@ impl Parser {
             }
         }
 
-        self.build_json_extract(Ok(this), &mut path)
+        this = self.build_json_extract(Ok(this), &mut path)?;
+        // Databricks' `v:a?::INT`
+        if self.curr_type() == TokenType::QDCOLON {
+            this = self.parse_column_ops(this)?;
+        }
+        Ok(this)
     }
 
     // py: parser.py::Parser._parse_column

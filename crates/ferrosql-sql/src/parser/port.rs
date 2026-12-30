@@ -422,7 +422,19 @@ fn lambda(token: TokenType) -> Option<LambdaFn> {
                 .first()
                 .map_or("", |&e| p.ast.name(e))
                 .to_owned();
-            let this = p.ast.var(Name::Str(&name))?;
+            // A name which needs its quotes keeps them: sqlglot drops them
+            let quoted = expressions
+                .first()
+                .and_then(|&e| match p.ast.is(e, Kind::Column) {
+                    true => p.ast.child(e, "this"),
+                    false => Some(e),
+                })
+                .filter(|&id| p.ast.get(id, "quoted").truthy())
+                .filter(|_| !name.chars().all(|c| c.is_alphanumeric() || c == '_'));
+            let this = match quoted {
+                Some(identifier) => p.ast.copy(identifier),
+                None => p.ast.var(Name::Str(&name))?,
+            };
             let mut expression = p.parse_disjunction()?;
             if expression.is_none() {
                 expression = p.parse_select(SelectArgs::default())?;

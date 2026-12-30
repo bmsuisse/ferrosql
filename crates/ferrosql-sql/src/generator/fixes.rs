@@ -1,12 +1,18 @@
 use crate::ast::{
-    DType, FROM_DUCKDB, FROM_SPARK, GROUP_SYNTAX, GROUPED, GroupSyntax, Kind, NodeId, VALUE_WORD,
-    VALUE_WORDS, Value, nodes,
+    DType, FROM_DUCKDB, FROM_SPARK, GROUP_SYNTAX, GROUPED, GroupSyntax, IS_DATE, Kind, MASK_CLAUSE,
+    NodeId, UNREACHED_TABLE, VALUE_WORD, VALUE_WORDS, Value, nodes,
 };
 use crate::dialects::GeneratorClass;
 
 use super::{Generator, Sql};
 use crate::dialects::PropertiesLocation;
+use crate::dialects::helpers::TEXT_TYPES;
 use crate::errors::SqlglotError;
+use crate::tokens::TokenType;
+
+/// Meta keys of T-SQL date arithmetic: `CURRENT_DATE` is below, and the node is a date.
+const HOLDS_DATE: &str = "holds_current_date";
+const TAKES_DATE: &str = "takes_tsql_date";
 
 /// `pg_get_keywords()` of PostgreSQL 18, categories R and T: no plain name (docs/fixes.md).
 const POSTGRES_RESERVED: &[&str] = &[
@@ -126,6 +132,55 @@ impl Generator {
         {
             return Some(self.zero_based_position_sql(id));
         }
+        match (self.dialect.data.name, self.ast[id].kind) {
+            // `CURRENT_DATE` needs SQL Server 2025, and `GETDATE()` is a datetime
+            ("tsql" | "fabric", Kind::CurrentDate) if self.is_date(id) && self.takes_a_date(id) => {
+                return Some(Ok("CAST(GETDATE() AS DATE)".to_owned()));
+            }
+            // SQL Server has no `+` or `-` on a date
+            ("tsql" | "fabric", Kind::Add | Kind::Sub) => {
+                if let Some(sql) = self.current_date_arithmetic(id).transpose() {
+                    return Some(sql);
+                }
+            }
+            // Bare `BEGIN` opens a compound statement in Databricks
+            ("databricks", Kind::Transaction) if self.ast.get(id, "modes").items().is_empty() => {
+                return Some(Ok("BEGIN TRANSACTION".to_owned()));
+            }
+            ("databricks", Kind::Create) => {
+                if let Err(error) = self.fit_temporary_table(id) {
+                    return Some(Err(error));
+                }
+            }
+            (name, Kind::PositionalColumn) if name != "duckdb" => {
+                if let Err(error) = self.unsupported("Columns by position are not supported") {
+                    return Some(Err(error));
+                }
+            }
+            (_, Kind::Column) if self.marked(id, UNREACHED_TABLE) => {
+                if let Err(error) =
+                    self.unsupported("A table name does not reach past this pipe operator")
+                {
+                    return Some(Err(error));
+                }
+            }
+            // PostgreSQL 19 has it for window functions
+            ("postgres", Kind::IgnoreNulls) if self.skips_nulls_in_window(id) => {
+                return Some(
+                    self.sql_key(id, "this")
+                        .map(|this| format!("{this} IGNORE NULLS")),
+                );
+            }
+            // Written all the same: dropping a mask or a row filter would show what it hides
+            (name, Kind::Constraint | Kind::Create | Kind::Var)
+                if name != "databricks" && self.is_databricks_only(id) =>
+            {
+                if let Err(error) = self.unsupported("A Databricks clause is not supported") {
+                    return Some(Err(error));
+                }
+            }
+            _ => {}
+        }
         if self.ast.is(id, Kind::Table)
             && matches!(self.dialect.data.name, "spark" | "databricks")
             && let Err(error) = self.time_travel(id)
@@ -164,6 +219,275 @@ impl Generator {
             _ => return None,
         };
         written.transpose()
+    }
+
+    /// Some dialects rewrite a CREATE (`SELECT INTO`, a temporary view, no column list) and leave
+    /// Databricks clauses out on the way. Without a mask or a row filter a table shows what it hid.
+    pub(super) fn create_reporting_dropped(&mut self, id: NodeId) -> Sql {
+        let clauses: Vec<NodeId> = ["this", "properties"]
+            .iter()
+            .filter_map(|key| self.ast.child(id, key))
+            .flat_map(|child| self.ast.find_all(child, &[Kind::Var], true))
+            .filter(|&var| self.is_databricks_only(var))
+            .collect();
+        let sql = self.dispatch_node(id)?;
+        if !clauses.is_empty() {
+            let written = self.words(&sql);
+            for clause in clauses {
+                let clause = self.words(self.ast.name(clause));
+                let kept = written
+                    .as_ref()
+                    .zip(clause)
+                    .is_some_and(|(written, clause)| {
+                        written.windows(clause.len()).any(|words| words == clause)
+                    });
+                if !kept {
+                    self.unsupported(
+                        "A Databricks clause, a mask or row filter among them, is dropped",
+                    )?;
+                }
+            }
+        }
+        Ok(sql)
+    }
+
+    /// The tokens of `sql`, so that white space does not count and a comment is no code.
+    fn words(&self, sql: &str) -> Option<Vec<(TokenType, String)>> {
+        let tokens = self.dialect.tokenize(sql).ok()?;
+        Some(
+            tokens
+                .into_iter()
+                .map(|token| (token.token_type, token.text.to_string()))
+                .collect(),
+        )
+    }
+
+    fn is_databricks_only(&self, id: NodeId) -> bool {
+        match self.ast[id].kind {
+            Kind::Create => self.ast.text(id, "kind") == "FLOW",
+            Kind::Var => self.ast[id].parent.is_some_and(|parent| {
+                self.ast.is(parent, Kind::Properties)
+                    || self.ast.is(parent, Kind::ColumnConstraint)
+                        && self.ast[id].meta.get(MASK_CLAUSE).truthy()
+            }),
+            _ => self.ast.expressions(id).iter().any(|item| {
+                item.as_node().is_some_and(|item| {
+                    self.ast.is(item, Kind::Anonymous)
+                        && self.ast.name(item).eq_ignore_ascii_case("EXPECT")
+                })
+            }),
+        }
+    }
+
+    /// Databricks has no `IF NOT EXISTS` or `ON COMMIT` on a temporary table, which keeps its rows.
+    fn fit_temporary_table(&mut self, id: NodeId) -> Result<(), SqlglotError> {
+        if !self.ast.text(id, "kind").eq_ignore_ascii_case("TABLE") {
+            return Ok(());
+        }
+        let Some(properties) = self.ast.child(id, "properties") else {
+            return Ok(());
+        };
+        let properties = self.nodes(properties, "expressions");
+        let temporary = |&property| self.ast.is(property, Kind::TemporaryProperty);
+        if !properties.iter().any(temporary) {
+            return Ok(());
+        }
+        if self.flag(id, "exists") {
+            self.ast.set(id, "exists", Value::None);
+            self.unsupported("IF NOT EXISTS on a temporary table")?;
+        }
+        for property in properties {
+            if !self.ast.is(property, Kind::OnCommitProperty) {
+                continue;
+            }
+            match self.flag(property, "delete") {
+                true => self.unsupported("ON COMMIT DELETE ROWS")?,
+                false => {
+                    self.ast.pop(property);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// `+` or `-` with `CURRENT_DATE` for SQL Server. `None` to write it as it stands.
+    fn current_date_arithmetic(&mut self, id: NodeId) -> Result<Option<String>, SqlglotError> {
+        let (Some(left), Some(right)) =
+            (self.ast.child(id, "this"), self.ast.child(id, "expression"))
+        else {
+            return Ok(None);
+        };
+        if !self.holds_current_date(id) {
+            return Ok(None);
+        }
+        let add = self.ast.is(id, Kind::Add);
+        let (date_left, date_right) = (self.is_date(left), self.is_date(right));
+        if !add && date_left && date_right {
+            let (left, right) = (self.sql(left)?, self.sql(right)?);
+            return Ok(Some(format!("DATEDIFF(DAY, {right}, {left})")));
+        }
+        if self.is_date(id) && self.takes_a_date(id) {
+            let (date, days) = match date_left {
+                true => (left, right),
+                false => (right, left),
+            };
+            let mut count = self.sql(days)?;
+            if !add {
+                count = match self.ast[days].kind {
+                    Kind::Literal | Kind::Paren => format!("-{count}"),
+                    _ => format!("-({count})"),
+                };
+            }
+            let date = self.sql(date)?;
+            return Ok(Some(format!("DATEADD(DAY, {count}, {date})")));
+        }
+        // the generator writes a chain of one operator without asking for its links
+        if matches!(self.ast[left].kind, Kind::Add | Kind::Sub) {
+            let operator = if add { "+" } else { "-" };
+            let (left, right) = (self.sql(left)?, self.sql(right)?);
+            return Ok(Some(format!("{left} {operator} {right}")));
+        }
+        Ok(None)
+    }
+
+    fn holds_current_date(&mut self, id: NodeId) -> bool {
+        if !std::mem::replace(&mut self.dates_marked, true) {
+            let mut root = id;
+            while let Some(parent) = self.ast[root].parent {
+                root = parent;
+            }
+            let dates: Vec<NodeId> = self
+                .ast
+                .find_all(root, &[Kind::CurrentDate], true)
+                .collect();
+            for date in dates {
+                let mut node = Some(date);
+                while let Some(id) = node.filter(|&id| !self.marked(id, HOLDS_DATE)) {
+                    self.ast[id].meta.insert(HOLDS_DATE.into(), true);
+                    node = self.ast[id].parent;
+                }
+            }
+        }
+        self.marked(id, HOLDS_DATE)
+    }
+
+    pub(super) fn marked(&self, id: NodeId, key: &str) -> bool {
+        self.ast[id].meta.get(key).truthy()
+    }
+
+    /// Whether `id` is certainly a date: `CURRENT_DATE`, a cast to `DATE`, or days added to one
+    /// of them. Kept on the node, as every level of a chain of sums asks again.
+    fn is_date(&mut self, id: NodeId) -> bool {
+        if let &Value::Bool(known) = self.ast[id].meta.get(IS_DATE) {
+            return known;
+        }
+        let this = self.ast.child(id, "this");
+        let other = self.ast.child(id, "expression");
+        let known = match (self.ast[id].kind, this, other) {
+            (Kind::CurrentDate, None, _) => true,
+            (Kind::Cast | Kind::TryCast, ..) => self.ast.is_type(id, &[DType::DATE]),
+            (Kind::Paren, Some(this), _) => self.is_date(this),
+            (Kind::Add, Some(left), Some(right)) => {
+                self.counts_days(right, true) && self.is_date(left)
+                    || self.counts_days(left, true) && self.is_date(right)
+            }
+            (Kind::Sub, Some(left), Some(right)) => {
+                self.counts_days(right, false) && self.is_date(left)
+            }
+            _ => false,
+        };
+        self.ast[id].meta.insert(IS_DATE.into(), known);
+        known
+    }
+
+    /// Whether the date at `id` may be written as a T-SQL `date`: only where one is certainly
+    /// accepted. Elsewhere `GETDATE()`, a `datetime`, stays.
+    fn takes_a_date(&mut self, id: NodeId) -> bool {
+        const DATE_UNITS: [&str; 5] = ["DAY", "WEEK", "MONTH", "QUARTER", "YEAR"];
+        if let &Value::Bool(known) = self.ast[id].meta.get(TAKES_DATE) {
+            return known;
+        }
+        let parent = self.ast[id]
+            .parent
+            .map(|parent| (parent, self.ast[parent].kind));
+        let known = match parent {
+            None => true,
+            Some((parent, kind)) => match kind {
+                Kind::Paren | Kind::Alias => self.takes_a_date(parent),
+                // a column of the result; one of a subquery may be computed with
+                Kind::Select => {
+                    // `ORDER BY` repeats what `DISTINCT` selects
+                    self.ast[parent].parent.is_none()
+                        && self.ast.child(parent, "distinct").is_none()
+                        && !self.groups_by_today(id)
+                }
+                Kind::Cast | Kind::TryCast => {
+                    self.ast.is_type(parent, TEXT_TYPES) && !self.groups_by_today(id)
+                }
+                Kind::Add | Kind::Sub if self.is_date(parent) => self.takes_a_date(parent),
+                // the other side of a `DATEDIFF`
+                Kind::Sub => ["this", "expression"].iter().all(|key| {
+                    let side = self.ast.child(parent, key);
+                    side.is_some_and(|side| self.is_date(side))
+                }),
+                Kind::DateAdd | Kind::DateSub | Kind::DateTrunc | Kind::TimestampTrunc => {
+                    self.ast.child(parent, "this") == Some(id)
+                        && self.ast.child(parent, "unit").is_none_or(|unit| {
+                            let unit = self.ast.name(unit);
+                            DATE_UNITS
+                                .iter()
+                                .any(|date| unit.eq_ignore_ascii_case(date))
+                        })
+                        && self.takes_a_date(parent)
+                }
+                _ => {
+                    kind != Kind::Is
+                        && self.ast.is(parent, Kind::Predicate)
+                        && !self.groups_by_today(id)
+                }
+            },
+        };
+        self.ast[id].meta.insert(TAKES_DATE.into(), known);
+        known
+    }
+
+    /// Whether the query of `id` groups by `CURRENT_DATE`: it must be written the same everywhere.
+    fn groups_by_today(&self, id: NodeId) -> bool {
+        self.ast
+            .find_ancestor(id, &[Kind::Select])
+            .and_then(|select| self.ast.child(select, "group"))
+            .is_some_and(|group| {
+                let mut dates = self.ast.find_all(group, &[Kind::CurrentDate], true);
+                dates.next().is_some()
+            })
+    }
+
+    /// A number of days. A column is one when added, as two dates cannot be.
+    fn counts_days(&self, id: NodeId, added: bool) -> bool {
+        match self.ast[id].kind {
+            Kind::Literal => {
+                !self.ast.is_string(id) && self.ast.name(id).bytes().all(|b| b.is_ascii_digit())
+            }
+            Kind::Placeholder | Kind::Parameter => true,
+            Kind::Column => added,
+            Kind::Neg | Kind::Paren | Kind::Add | Kind::Sub | Kind::Mul => ["this", "expression"]
+                .iter()
+                .filter_map(|key| self.ast.child(id, key))
+                .all(|child| self.counts_days(child, added)),
+            _ => false,
+        }
+    }
+
+    fn skips_nulls_in_window(&self, id: NodeId) -> bool {
+        // Not `FIRST_VALUE` and its kin, where sqlglot's tests expect the warning
+        const FUNCTIONS: &[Kind] = &[Kind::Lag, Kind::Lead];
+        let node = &self.ast[id];
+        node.parent
+            .is_some_and(|parent| self.ast.is(parent, Kind::Window))
+            && self
+                .ast
+                .child(id, "this")
+                .is_some_and(|this| self.ast.is_any(this, FUNCTIONS))
     }
 
     /// What DuckDB and PostgreSQL do not read as sqlglot writes it (docs/fixes.md). `None` goes
@@ -898,6 +1222,15 @@ impl Generator {
     /// Where DuckDB keeps a clause that is dropped when it comes from another dialect.
     pub(super) fn fixed_location(&self, id: NodeId) -> Option<PropertiesLocation> {
         let node = &self.ast[id];
+        // A Databricks clause kept as its text
+        if node.kind == Kind::Var {
+            return Some(PropertiesLocation::PostSchema);
+        }
+        // Fabric Warehouse clusters inside `WITH (..)`
+        if matches!(self.dialect.data.name, "tsql" | "fabric") && node.kind == Kind::ClusterProperty
+        {
+            return Some(PropertiesLocation::PostWith);
+        }
         if self.dialect.data.name != "duckdb" {
             return None;
         }

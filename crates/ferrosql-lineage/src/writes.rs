@@ -1,6 +1,8 @@
 //! Which tables a statement writes. This is an allow-list: a statement which is not known to write
 //! nothing, or to write only its target, writes every table it names.
 
+use std::collections::BTreeSet;
+
 use ferrosql::ast::{Ast, Kind, NodeId};
 
 /// The dotted name of a table node, lower case.
@@ -91,6 +93,9 @@ pub(crate) fn effect(ast: &Ast, stmt: NodeId) -> Effect {
         Kind::Pragma,
         Kind::Show,
         Kind::Optimize,
+        Kind::Transaction,
+        Kind::Commit,
+        Kind::Rollback,
     ];
     if ast.is_any(stmt, &nothing) {
         Effect::None
@@ -154,6 +159,29 @@ pub(crate) fn words(text: &str) -> Vec<String> {
     out.sort_unstable();
     out.dedup();
     out
+}
+
+/// The tables a text which cannot be parsed may create or alter: the names after `TABLE`, `VIEW`
+/// and `RENAME TO`.
+pub(crate) fn names_after_table(text: &str) -> Vec<String> {
+    // word by word: the text may be a file which is too large to parse
+    let found = text
+        .split(|c: char| !(c.is_alphanumeric() || "_.`\"[]".contains(c)))
+        .map(|w| w.replace(['`', '"', '[', ']'], "").to_lowercase())
+        .filter(|w| !w.is_empty());
+    let mut names = BTreeSet::new();
+    let mut wanted = false;
+    let mut previous = String::new();
+    for word in found {
+        if wanted && !["if", "not", "exists"].contains(&word.as_str()) {
+            names.insert(word.clone());
+            wanted = false;
+        }
+        let renamed = word == "to" && previous == "rename";
+        wanted |= renamed || word == "table" || word == "view";
+        previous = word;
+    }
+    names.into_iter().collect()
 }
 
 /// The words of a file which cannot be parsed, if it may write anything.

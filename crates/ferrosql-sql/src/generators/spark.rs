@@ -64,15 +64,20 @@ fn transform(kind: Kind) -> Option<SqlFn> {
         Kind::ArrayAppend => |g, id| helpers::array_append_sql(g, id, "ARRAY_APPEND", false),
         Kind::ArrayPrepend => |g, id| helpers::array_append_sql(g, id, "ARRAY_PREPEND", false),
         Kind::Create => |g, id| {
-            let steps: [transforms::Transform; 3] = [
-                transforms::remove_unique_constraints,
-                |ast, id| {
+            // Databricks has temporary tables, and rejects a `USING` for them
+            let temporary: transforms::Transform = match g.dialect.data.name {
+                "databricks" => |_, id| Ok(id),
+                _ => |ast, id| {
                     transforms::ctas_with_tmp_tables_to_create_tmp_view(
                         ast,
                         id,
                         temporary_storage_provider,
                     )
                 },
+            };
+            let steps: [transforms::Transform; 3] = [
+                transforms::remove_unique_constraints,
+                temporary,
                 transforms::move_partitioned_by_to_schema_columns,
             ];
             transforms::preprocess(g, id, &steps, None)

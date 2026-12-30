@@ -1,0 +1,149 @@
+CREATE SEQUENCE sq;
+SELECT sq.NEXTVAL;
+CREATE TABLE t (a INT);
+INSERT INTO t SELECT sq.NEXTVAL FROM t;
+SELECT sq.NEXTVAL, a FROM t;
+-- ###
+CREATE TABLE t (a INT);
+CREATE TABLE u (b INT);
+ALTER TABLE t SWAP WITH u;
+SELECT b FROM t;
+SELECT a FROM u;
+-- ###
+CREATE TABLE t (a INT, v VARIANT);
+SELECT v:id::INT, v:items[0].name FROM t;
+-- ###
+CREATE TABLE t (a INT, v VARIANT);
+SELECT f.seq, f.key, f.path, f.index, f.value, f.this, t.a FROM t, LATERAL FLATTEN(input => t.v) f;
+-- ###
+CREATE TABLE t (a INT, v ARRAY);
+SELECT x.value::STRING FROM t, TABLE(FLATTEN(t.v)) AS x;
+-- ###
+CREATE TABLE t (a INT, csv STRING);
+SELECT s.value, s.index, s.seq FROM t, LATERAL SPLIT_TO_TABLE(t.csv, ',') s;
+-- ###
+CREATE TABLE emp (id INT, boss INT, name STRING);
+SELECT id, LEVEL, PRIOR name, CONNECT_BY_ROOT name FROM emp START WITH boss IS NULL CONNECT BY PRIOR id = boss;
+-- ###
+CREATE TABLE t (a INT, at TIMESTAMP);
+SELECT a FROM t AT (OFFSET => -60);
+SELECT a FROM t BEFORE (STATEMENT => '8e5d0ca9-005e-44e6-b858-a8f5b37c5726');
+-- ###
+CREATE TABLE t (a INT, at TIMESTAMP);
+SELECT DATEDIFF(day, at, CURRENT_TIMESTAMP()), DATEADD(month, 1, at), DATE_PART(epoch_second, at) FROM t;
+-- ###
+CREATE TABLE t (a INT, b INT);
+SELECT a, b, ROW_NUMBER() OVER (PARTITION BY a ORDER BY b) AS rn FROM t QUALIFY rn = 1;
+-- ###
+CREATE TABLE t (a INT, b INT);
+SELECT a AS x, x + b AS y FROM t WHERE y > 0;
+-- ###
+CREATE TABLE t (a INT, b INT);
+SELECT * EXCLUDE (b) RENAME (a AS z) FROM t;
+SELECT * ILIKE 'a%' FROM t;
+-- ###
+CREATE TABLE t (a INT, b INT);
+SELECT $1, $2, t.$1 FROM t;
+-- ###
+CREATE OR REPLACE STAGE stg URL = 's3://bucket/path';
+SELECT $1, $2, METADATA$FILENAME, METADATA$FILE_ROW_NUMBER FROM @stg;
+-- ###
+CREATE TABLE t (a INT, b STRING);
+CREATE STAGE stg;
+COPY INTO t FROM @stg FILE_FORMAT = (TYPE = 'CSV');
+COPY INTO @stg/out FROM (SELECT a, b FROM t);
+-- ###
+CREATE TABLE t (a INT, b STRING);
+CREATE STREAM s ON TABLE t;
+SELECT a, METADATA$ACTION, METADATA$ISUPDATE FROM s;
+-- ###
+CREATE TABLE t (a INT, b STRING);
+CREATE TABLE c CLONE t;
+SELECT a, b FROM c;
+-- ###
+CREATE EXTERNAL TABLE e (d DATE AS (TO_DATE(SPLIT_PART(metadata$filename, '/', 1)))) LOCATION = @stg FILE_FORMAT = (TYPE = PARQUET);
+SELECT value, d, metadata$filename FROM e;
+-- ###
+CREATE DYNAMIC TABLE d TARGET_LAG = '1 minute' WAREHOUSE = wh AS SELECT 1 AS a;
+SELECT a FROM d;
+-- ###
+CREATE TABLE t (a INT, b STRING);
+CREATE TRANSIENT TABLE u LIKE t;
+SELECT a, b FROM u;
+-- ###
+CREATE TABLE t (a INT, b STRING);
+CREATE TEMPORARY TABLE t2 (c INT);
+SELECT c FROM t2;
+UNDROP TABLE old_one;
+SELECT anything FROM old_one;
+-- ###
+SET min_a = 5;
+CREATE TABLE t (a INT);
+SELECT a FROM t WHERE a > $min_a;
+-- ###
+CREATE TABLE t (a INT, b STRING);
+SELECT IDENTIFIER('a') FROM t;
+SELECT a FROM IDENTIFIER('t');
+SELECT * FROM TABLE('t');
+-- ###
+CREATE TABLE t (a INT, b STRING);
+SELECT SEQ4(), UNIFORM(1, 10, RANDOM()) FROM TABLE(GENERATOR(ROWCOUNT => 10));
+-- ###
+CREATE TABLE t (a INT, b STRING);
+SELECT query_id, query_text FROM TABLE(INFORMATION_SCHEMA.QUERY_HISTORY());
+SELECT * FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()));
+SELECT query_id FROM snowflake.account_usage.query_history;
+-- ###
+CREATE TABLE trades (sym STRING, at TIMESTAMP);
+CREATE TABLE quotes (sym STRING, at TIMESTAMP, bid INT);
+SELECT t.sym, q.bid FROM trades t ASOF JOIN quotes q MATCH_CONDITION (t.at >= q.at) ON t.sym = q.sym;
+-- ###
+CREATE TABLE t (y INT, q STRING, v INT);
+SELECT * FROM t PIVOT (SUM(v) FOR q IN ('a', 'b')) AS p;
+SELECT * FROM t PIVOT (SUM(v) FOR q IN (ANY ORDER BY q));
+-- ###
+CREATE TABLE w (id INT, jan INT, feb INT);
+SELECT id, month, v FROM w UNPIVOT (v FOR month IN (jan, feb));
+-- ###
+CREATE TABLE t (a INT, b STRING);
+SELECT a FROM t SAMPLE (10 ROWS);
+SELECT a FROM t ORDER BY ALL;
+SELECT b, COUNT(*) FROM t GROUP BY ALL;
+-- ###
+CREATE TABLE t (a INT, b STRING);
+SELECT TOP 5 a, OBJECT_CONSTRUCT(*) FROM t;
+SELECT OBJECT_CONSTRUCT('k', a) AS o, o:k FROM t;
+-- ###
+CREATE TABLE t (a INT, b STRING);
+INSERT ALL WHEN a > 0 THEN INTO u (x) VALUES (a) ELSE INTO v VALUES (b) SELECT a, b FROM t;
+SELECT x FROM u;
+-- ###
+CREATE OR ALTER TABLE t (a INT, b STRING);
+SELECT a, b FROM t;
+-- ###
+CREATE TABLE t (a INT, b STRING);
+ALTER TABLE t ADD COLUMN c INT, d INT;
+ALTER TABLE t CLUSTER BY (a);
+SELECT c, d FROM t;
+-- ###
+CREATE TABLE t (a INT, b STRING);
+CALL some_procedure();
+SELECT a FROM t;
+-- ###
+CREATE TABLE t (a INT, b STRING);
+EXECUTE IMMEDIATE 'CREATE TABLE made (z INT)';
+SELECT z FROM made;
+-- ###
+CREATE TABLE t (a INT, v ARRAY);
+SELECT TRANSFORM(v, x -> x * a), FILTER(v, x -> x > a) FROM t;
+-- ###
+CREATE TABLE t (a INT, b STRING);
+USE SCHEMA other;
+SELECT anything FROM t;
+-- ###
+CREATE TABLE t (a INT, b STRING);
+SELECT {'k': a}, [a, 1] FROM t WHERE b LIKE ANY ('x%', 'y%');
+-- ###
+CREATE TABLE db1.s1.orders (id INT);
+INSERT INTO db1.s1.orders SELECT order_no FROM db1.staging.orders;
+SELECT order_no FROM staging.orders;

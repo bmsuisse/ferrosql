@@ -72,6 +72,11 @@ impl Parser {
         if !self.has_curr() {
             return Ok(None);
         }
+        if self.opens_unparsed_statement() {
+            let start = self.curr().clone();
+            self.advance();
+            return self.parse_as_command(&start).map(Some);
+        }
         let token_type = self.curr_type();
         if let Some((entry, fun)) = self.tables.statement_parsers.get(token_type) {
             let parse = match (entry, fun) {
@@ -171,12 +176,160 @@ impl Parser {
             None => self.parse_select(SelectArgs::default())?,
         };
         let expression = match expression {
-            Some(query) if self.peek(TokenType::PIPE_GT) && self.ast.is(query, Kind::Subquery) => {
+            Some(query)
+                if self.peek(TokenType::PIPE_GT)
+                    && (self.ast.is(query, Kind::Subquery) || self.ast.is(query, Kind::Values)) =>
+            {
                 Some(self.parse_pipe_syntax_query(query)?)
             }
             expression => expression,
         };
         self.parse_query_modifiers(expression)
+    }
+
+    /// Databricks 18 writes `|` for `|>`. It is read so only after a `FROM` or `TABLE` which
+    /// could not go on otherwise, and then for the rest of that query. `ahead`: before the
+    /// `FROM` is parsed, from the first `|` whose next word cannot be an operand.
+    fn read_bar_pipes(&mut self, ahead: bool) {
+        let Ok(start) = usize::try_from(self.index) else {
+            return;
+        };
+        if self.dialect.data.name != "databricks" || !(ahead || self.opens_bar_operator(start)) {
+            return;
+        }
+        let mut found = !ahead;
+        let mut depth = 0_usize;
+        for index in start..self.tokens.len() {
+            match self.tokens[index].token_type {
+                TokenType::L_PAREN => depth += 1,
+                TokenType::R_PAREN | TokenType::SEMICOLON if depth == 0 => break,
+                TokenType::R_PAREN => depth -= 1,
+                // the next `FROM` looks for itself, which keeps a long `UNION` linear
+                TokenType::UNION | TokenType::EXCEPT | TokenType::INTERSECT
+                    if depth == 0 && !found =>
+                {
+                    break;
+                }
+                TokenType::PIPE if depth == 0 && self.opens_bar_operator(index) => {
+                    found = found
+                        || self.tokens.get(index + 1).is_some_and(|next| {
+                            matches!(
+                                next.token_type,
+                                TokenType::WHERE
+                                    | TokenType::SELECT
+                                    | TokenType::ORDER_BY
+                                    | TokenType::LIMIT
+                            )
+                        });
+                    if found {
+                        self.tokens[index].token_type = TokenType::PIPE_GT;
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.advance_by(0);
+    }
+
+    pub(super) fn opens_bar_operator(&self, index: usize) -> bool {
+        const OPERATORS: &[&str] = &[
+            "AGGREGATE",
+            "AS",
+            "CROSS",
+            "DISTINCT",
+            "DROP",
+            "EXCEPT",
+            "EXTEND",
+            "FULL",
+            "INNER",
+            "INTERSECT",
+            "JOIN",
+            "LEFT",
+            "LIMIT",
+            "NATURAL",
+            "OFFSET",
+            "ORDER",
+            "PIVOT",
+            "RIGHT",
+            "SELECT",
+            "SET",
+            "TABLESAMPLE",
+            "UNION",
+            "UNPIVOT",
+            "WHERE",
+            "WINDOW",
+        ];
+        let Some([bar, next, rest @ ..]) = self.tokens.get(index..) else {
+            return false;
+        };
+        let word = next.text.split(' ').next().unwrap_or_default();
+        bar.token_type == TokenType::PIPE
+            && OPERATORS.iter().any(|name| word.eq_ignore_ascii_case(name))
+            // `left(..)` and `right(..)` are functions
+            && !(["LEFT", "RIGHT"].iter().any(|name| word.eq_ignore_ascii_case(name))
+                && rest.first().is_some_and(|token| token.token_type == TokenType::L_PAREN))
+    }
+
+    /// A statement of the engine which has no parser here. Read as an expression, its next word
+    /// would be an alias and `CHECKPOINT db` a column (sqlglot does that).
+    fn opens_unparsed_statement(&self) -> bool {
+        if !self.has_next() || self.curr_type() == TokenType::IDENTIFIER {
+            return false;
+        }
+        let words: &[&str] = match self.dialect.data.name {
+            "postgres" => &[
+                "ABORT",
+                "CHECKPOINT",
+                "CLOSE",
+                "CLUSTER",
+                "MOVE",
+                "REASSIGN",
+                "REPACK",
+            ],
+            // `UPDATE EXTENSIONS` is no `UPDATE` of a table
+            "duckdb" if upper_is(&self.curr().text, "UPDATE") => {
+                return upper_is(&self.next_token().text, "EXTENSIONS")
+                    && matches!(
+                        self.token(self.index + 2).token_type,
+                        TokenType::L_PAREN | TokenType::SENTINEL | TokenType::SEMICOLON
+                    );
+            }
+            "duckdb" => &["ABORT", "CHECKPOINT", "DEALLOCATE", "EXPORT", "IMPORT"],
+            "databricks" if matches!(self.curr_type(), TokenType::DESCRIBE | TokenType::DESC) => {
+                return upper_is(&self.next_token().text, "FLOW")
+                    && !matches!(
+                        self.token(self.index + 2).token_type,
+                        TokenType::DOT | TokenType::SENTINEL | TokenType::SEMICOLON
+                    );
+            }
+            "databricks" => &[
+                "APPLY",
+                "CLOSE",
+                "DEALLOCATE",
+                "FSCK",
+                "LIST",
+                "MSCK",
+                "REORG",
+                "REPAIR",
+                "RESTORE",
+                "SYNC",
+                "UNDROP",
+                "UNSET",
+            ],
+            "spark" => &["LIST", "MSCK", "REPAIR"],
+            _ => return false,
+        };
+        // Only where the next word would be an alias
+        matches!(
+            self.next_type(),
+            TokenType::VAR
+                | TokenType::IDENTIFIER
+                | TokenType::STRING
+                | TokenType::TABLE
+                | TokenType::DATABASE
+                | TokenType::SCHEMA
+                | TokenType::ALL
+        ) && words.iter().any(|word| upper_is(&self.curr().text, word))
     }
 
     // py: parser.py::Parser._parse_whileblock
@@ -396,6 +549,8 @@ impl Parser {
         }
 
         let mut from = if self.peek(TokenType::FROM) {
+            // before a condition of a join takes `|` as its operator
+            self.read_bar_pipes(true);
             self.parse_from(true, false, true)?
         } else {
             None
@@ -405,6 +560,7 @@ impl Parser {
             while let Some(lateral) = self.parse_lateral()? {
                 laterals.push(lateral);
             }
+            self.read_bar_pipes(false);
         }
 
         // Hive supports multi-table inserts: FROM x INSERT ... SELECT ... [INSERT ... SELECT ...]
@@ -504,6 +660,7 @@ impl Parser {
                 self.ast.set(relation, "only", true);
             }
             self.match_(TokenType::STAR);
+            self.read_bar_pipes(false);
             let star = make!(self.ast, Kind::Star);
             let from = make!(self.ast, Kind::From, this = relation);
             let id = make!(
@@ -683,6 +840,11 @@ impl Parser {
         if !alias.is_some_and(|alias| self.ast.this(alias).truthy()) {
             self.raise_error("Expected CTE to have alias")?;
         }
+        let recursion_level = if self.match_text_seq(&["MAX", "RECURSION", "LEVEL"]) {
+            self.parse_primary()?
+        } else {
+            None
+        };
         let key_expressions = if self.match_text_seq(&["USING", "KEY"]) {
             // DuckDB also takes aggregates here: `USING KEY (k, max(v))`.
             Some(
@@ -711,6 +873,9 @@ impl Parser {
             &mut args!(this, alias, materialized, key_expressions),
         );
         let cte = self.finish(id, comments)?;
+        if let Some(level) = recursion_level {
+            self.ast.set(cte, "recursion_level", level);
+        }
         if let Some(values) = self.ast.child(cte, "this")
             && self.ast.is(values, Kind::Values)
         {
