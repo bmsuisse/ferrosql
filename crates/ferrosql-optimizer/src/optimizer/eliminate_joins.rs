@@ -1,5 +1,7 @@
 //! Removes joins whose output is unused and cannot change the row count.
 
+use std::collections::HashMap;
+
 use super::annotate_types::{TEMPORAL_TYPES, annotate_types};
 use super::normalize::normalized;
 use super::schema::MappingSchema;
@@ -36,6 +38,7 @@ pub(super) fn eliminate_typed_joins(
     mut schema: Option<&mut MappingSchema>,
 ) -> Res<NodeId> {
     let (mut scopes, order) = traverse_scope(ast, expression)?;
+    let mut typed = None;
     for scope in order {
         let joins = nodes(ast, scopes[scope].expression, "joins");
         // Without qualified columns it is hard to tell whether a join is used
@@ -54,7 +57,7 @@ pub(super) fn eliminate_typed_joins(
             let alias = ast.alias_or_name(join).to_owned();
             if should_eliminate_join(ast, &mut scopes, scope, join, &alias)? {
                 if let Some(schema) = schema.as_deref_mut()
-                    && keys_cast_apart(ast, expression, join, schema)?
+                    && keys_cast_apart(ast, expression, join, schema, &mut typed)?
                 {
                     continue;
                 }
@@ -136,17 +139,28 @@ fn keys_cast_apart(
     expression: NodeId,
     join: NodeId,
     schema: &mut MappingSchema,
+    typed: &mut Option<HashMap<NodeId, NodeId>>,
 ) -> Res<bool> {
     if ast.side(join) != "LEFT" {
         return Ok(false);
     }
-    // Typed on a copy: the types are no part of this rule's result
-    let position = ast.walk(expression, true).position(|node| node == join);
-    let copy = ast.copy(expression);
-    let Some(join) = position.and_then(|position| ast.walk(copy, true).nth(position)) else {
+    // Typed on a copy, as the types are no part of this rule's result, and once for all joins
+    let typed = match typed {
+        Some(typed) => typed,
+        None => {
+            let copy = ast.copy(expression);
+            let joins = ast
+                .walk(expression, true)
+                .zip(ast.walk(copy, true))
+                .filter(|&(node, _)| ast.is(node, Kind::Join))
+                .collect();
+            annotate_types(ast, copy, schema, false)?;
+            typed.insert(joins)
+        }
+    };
+    let Some(&join) = typed.get(&join) else {
         return Ok(false);
     };
-    annotate_types(ast, copy, schema, false)?;
     let (source_keys, join_keys, _) = join_condition(ast, join)?;
     let family = |key: NodeId| {
         let types = [TEXT_TYPES, NUMERIC_TYPES, TEMPORAL_TYPES];

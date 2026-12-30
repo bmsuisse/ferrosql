@@ -675,3 +675,27 @@ def test_an_order_left_before_a_moved_distinct_is_reported() -> None:
 
     with pytest.raises(UnsupportedError):
         ferrosql.transpile(sql, read="duckdb", write="sqlite", unsupported_level=ferrosql.ErrorLevel.RAISE)
+
+
+def growth(run, small: int, large: int) -> float:
+    """How much longer `run` takes for the larger input; 64 for eight times the input if quadratic."""
+
+    def best(n: int) -> float:
+        times = []
+        for _ in range(3):
+            start = time.perf_counter()
+            run(n)
+            times.append(time.perf_counter() - start)
+        return min(times)
+
+    return best(large) / best(small)
+
+
+def test_typing_the_keys_of_many_joins_is_linear() -> None:
+    def run(n: int) -> None:
+        joins = " ".join(f"LEFT JOIN (SELECT DISTINCT k FROM t{i}) AS s{i} ON a.k = s{i}.k" for i in range(n))
+        schema = {"a": {"k": "INT"}, **{f"t{i}": {"k": "INT"} for i in range(n)}}
+        out = optimized(f"SELECT a.k FROM a {joins}", schema)
+        assert "JOIN" not in out
+
+    assert growth(run, 25, 200) < 24
