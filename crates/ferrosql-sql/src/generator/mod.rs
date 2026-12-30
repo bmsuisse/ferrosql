@@ -43,7 +43,7 @@ use std::borrow::Cow;
 use std::sync::{Arc, OnceLock};
 
 use crate::ast::{Ast, KIND_INFO, Kind, NodeId, Value};
-use crate::dialects::{Dialect, Entry, GeneratorClass, GeneratorFlags, Identify};
+use crate::dialects::{Dialect, Entry, Flags, GeneratorClass, Identify};
 use crate::errors::{ErrorLevel, SqlglotError, concat_messages};
 use crate::not_ported;
 use crate::overrides::Overrides;
@@ -208,7 +208,7 @@ fn class_table(class: GeneratorClass) -> &'static ClassTable {
 pub struct Generator {
     pub dialect: Dialect,
     pub class: GeneratorClass,
-    pub flags: &'static GeneratorFlags,
+    pub flags: Flags,
     table: &'static ClassTable,
     pub options: GeneratorOptions,
     pub ast: Ast,
@@ -282,7 +282,7 @@ impl Generator {
         };
         let flags = match dialect.data.generator == class {
             true => dialect.generator_flags(),
-            false => class.flags(),
+            false => Flags::Class(class.flags()),
         };
         Ok(Self {
             hooks: table.hooks,

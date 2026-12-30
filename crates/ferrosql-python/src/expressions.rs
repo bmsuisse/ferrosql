@@ -27,7 +27,8 @@ use pyo3::intern;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{
-    PyBool, PyDict, PyInt, PyList, PyString, PyTuple, PyType, PyWeakrefMethods, PyWeakrefReference,
+    PyBool, PyDict, PyInt, PyIterator, PyList, PyString, PyTuple, PyType, PyWeakrefMethods,
+    PyWeakrefReference,
 };
 use pyo3::{PyTraverseError, PyVisit};
 
@@ -542,6 +543,11 @@ fn input(value: &Bound<'_, PyAny>, space: Space, handles: &mut Vec<Handle>) -> P
                 .map(|item| input(&item?, space, handles))
                 .collect::<PyResult<Vec<_>>>()
         };
+        // sqlglot keeps an iterator as it is until it is read; reading it here could not end
+        if value.cast::<PyIterator>().is_ok() {
+            let message = "an iterator as an arg is not ported: pass list(..) of it";
+            return Err(PyTypeError::new_err(message));
+        }
         // A live view of a list passes `isinstance` but not `cast`
         if value.cast::<PyList>().is_ok() || value.getattr("__class__")?.is(py.get_type::<PyList>())
         {
@@ -565,13 +571,13 @@ fn input(value: &Bound<'_, PyAny>, space: Space, handles: &mut Vec<Handle>) -> P
     scalar(Value::Host(Arc::new(host(value)?)))
 }
 
-/// A set, a view of a dict or an iterator such as a generator.
+/// A set or a view of a dict.
 fn is_iterated(value: &Bound<'_, PyAny>) -> PyResult<bool> {
     static VIEWS: PyOnceLock<Py<PyTuple>> = PyOnceLock::new();
     let py = value.py();
     let views = VIEWS.get_or_try_init(py, || {
         let abc = py.import("collections.abc")?;
-        let names = ["Set", "MappingView", "Iterator"];
+        let names = ["Set", "MappingView"];
         let found: PyResult<Vec<_>> = names.iter().map(|name| abc.getattr(*name)).collect();
         Ok::<_, PyErr>(PyTuple::new(py, found?)?.unbind())
     })?;

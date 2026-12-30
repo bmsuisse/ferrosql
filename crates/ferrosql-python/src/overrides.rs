@@ -723,14 +723,15 @@ impl PyGenerator {
         py: Python<'py>,
         name: &str,
     ) -> PyResult<Option<(&'static str, Bound<'py, PyAny>)>> {
-        let found = self.running()?.dialect.generator_flag(name);
+        let generator = self.0.as_ref();
+        let found = generator.and_then(|generator| generator.dialect.generator_flag(name));
         found.map(|value| flag_object(py, value)).transpose()
     }
 
     /// `self.<NAME> = value`, for the rest of the generation.
     fn _set_flag(&mut self, py: Python<'_>, name: &str, value: &Bound<'_, PyAny>) -> PyResult<()> {
         let value = flag_value(name, value)?;
-        // `__init__` of a user's generator may set one before it runs
+        // Set in `__init__`: `_generator_flags` of `dialects.py` reads those from the instance
         let Some(generator) = self.0.as_mut() else {
             return Ok(());
         };

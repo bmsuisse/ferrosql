@@ -66,6 +66,7 @@ def preprocess(transforms, generator=None):
     """A generator method which applies `transforms` and then writes the result."""
 
     def _to_sql(self, expression):
+        kind = type(expression)
         try:
             for transform in transforms:
                 expression = transform(expression)
@@ -76,7 +77,10 @@ def preprocess(transforms, generator=None):
         transformed = self.TRANSFORMS.get(type(expression))
         if transformed and transformed is not _to_sql:
             return transformed(self, expression)
-        return getattr(self, f"{expression.key}_sql")(expression)
+        if type(expression) is kind:
+            return getattr(self, f"{expression.key}_sql")(expression)
+        # Another node, which the dialect may write by a transform of its own
+        return self.sql(expression, comment=False)
 
     return _to_sql
 

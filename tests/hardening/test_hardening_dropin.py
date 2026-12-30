@@ -2,6 +2,7 @@
 
 import enum
 import gc
+import itertools
 import json
 import pickle
 import re
@@ -13,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from ferrosql import exp, from_, parse_one, select
-from ferrosql.dialects import Dialects, DuckDB, Postgres
+from ferrosql.dialects import BigQuery, Dialect, Dialects, DuckDB, MySQL, Postgres
 from ferrosql.dialects.dialect import rename_func
 from ferrosql.errors import OptimizeError
 from ferrosql.optimizer.qualify_columns import Resolver
@@ -44,10 +45,9 @@ def column(name="a"):
     [
         lambda: (column(),),
         lambda: Items([column()]),
-        lambda: (column() for _ in range(1)),
         lambda: {1: column()}.values(),
     ],
-    ids=["tuple", "list subclass", "generator", "dict view"],
+    ids=["tuple", "list subclass", "dict view"],
 )
 def test_iterables_are_rendered(items):
     assert exp.Order(expressions=items()).sql() == "ORDER BY a"
@@ -470,10 +470,10 @@ assert written() == before
 assert "INT64" in transpile(SQL, write=Mine)[0]
 assert "AS T)" in transpile(SQL, write=Other)[0]
 
-# A change of the base class's own dict reaches the dialects which have it from there
+# A change of the base class's own dict reaches the dialects which have it from there, as with sqlglot
 base[exp.DType.DATE] = "DAY"
 after = written()
-assert "AS DAY)" in after["postgres"] and "AS DAY)" in after["bigquery"]
+assert sorted(name for name in names if "AS DAY)" in after[name]) == ["dax", "prql", "solr", "tableau"]
 assert "AS STRING)" in after["bigquery"] and "AS INT64)" in after["bigquery"]
 """)
 
@@ -636,3 +636,140 @@ assert not errors, errors[:3]
 for name in ("sqlglot", "sqlglot.expressions", "sqlglot.optimizer.scope", "sqlglot.optimizer.resolver"):
     assert importlib.util.find_spec(name)
 """)
+
+
+@pytest.mark.parametrize("items", [itertools.count(), (column() for _ in range(1))], ids=["endless", "generator"])
+def test_an_iterator_as_an_arg_is_refused_and_not_read(items):
+    with pytest.raises(TypeError, match=r"list\(\.\.\)"):
+        exp.Tuple(expressions=items)
+    with pytest.raises(TypeError, match=r"list\(\.\.\)"):
+        exp.Tuple().set("expressions", items)
+    assert next(items) is not None
+
+
+def test_a_method_of_a_mixin_is_honoured():
+    class Seven:
+        def literal_sql(self, expression):
+            return "7"
+
+    class Before(Postgres):
+        class Generator(Seven, Postgres.Generator):
+            pass
+
+    class After(Postgres):
+        class Generator(Postgres.Generator, Seven):
+            pass
+
+    assert parse_one("SELECT 1").sql(Before) == "SELECT 7"
+    # As in Python, the class before the mixin has the method already
+    assert parse_one("SELECT 1").sql(After) == "SELECT 1"
+
+
+@pytest.mark.parametrize("overrides", [False, True], ids=["alone", "with a method"])
+def test_a_flag_set_in_init_is_applied(overrides):
+    def __init__(self, *args, **kwargs):
+        super(generator, self).__init__(*args, **kwargs)
+        self.LIMIT_FETCH = "FETCH"
+
+    members = {"__init__": __init__}
+    if overrides:
+        members["literal_sql"] = lambda self, e: self.LIMIT_FETCH if e.this == "1" else str(e.this)
+    generator = type("Generator", (Postgres.Generator,), members)
+    dialect = type(f"Init{int(overrides)}", (Postgres,), {"Generator": generator})
+    first = "FETCH" if overrides else "1"
+    assert parse_one("SELECT 1 LIMIT 5").sql(dialect) == f"SELECT {first} FETCH FIRST 5 ROWS ONLY"
+    assert parse_one("SELECT 1 LIMIT 5").sql("postgres") == "SELECT 1 LIMIT 5"
+
+
+def test_a_flag_is_read_outside_a_generation():
+    assert Dialect().generator().LIMIT_FETCH == "ALL"
+    assert DuckDB().generator().STRUCT_DELIMITER == ("(", ")")
+    with pytest.raises(AttributeError):
+        Dialect().generator().NO_SUCH_FLAG
+
+
+@pytest.mark.parametrize("name, value", [("pretty", True), ("literal_sql", lambda e: "7")])
+def test_what_init_sets_and_the_core_would_not_see_is_refused(name, value):
+    class Sets(Postgres):
+        class Generator(Postgres.Generator):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                setattr(self, name, value)
+
+    with pytest.raises(NotImplementedError, match=name):
+        parse_one("SELECT 1").sql(Sets)
+
+
+def test_a_change_of_the_base_mapping_leaves_a_dialect_with_its_own():
+    # As sqlglot once BigQuery is loaded: its `TYPE_MAPPING` is a copy
+    run_python("""
+from ferrosql import exp, parse_one
+from ferrosql.dialects import BigQuery
+from ferrosql.generator import Generator
+query = parse_one("SELECT CAST(x AS DATE), CAST(y AS NCHAR)")
+before = query.sql("bigquery")
+Generator.TYPE_MAPPING[exp.DType.DATE] = "TIMESTAMP"
+assert query.sql("bigquery") == before
+assert "AS TIMESTAMP)" in query.sql()
+""")
+
+
+def test_a_flag_changed_again_and_again():
+    class Sizes(Dialect):
+        class Generator(Dialect.Generator):
+            pass
+
+    size = exp.ArraySize(this=column("x"))
+    for i in range(2000):
+        Sizes.Generator.ARRAY_SIZE_NAME = f"SIZE_{i}"
+        assert size.sql(Sizes).startswith(f"SIZE_{i}(")
+
+
+def test_preprocess_which_returns_another_node():
+    class Days(BigQuery):
+        class Generator(BigQuery.Generator):
+            TRANSFORMS = {
+                **BigQuery.Generator.TRANSFORMS,
+                exp.Add: preprocess(
+                    [lambda e: exp.TimestampDiff(this=e.this, expression=e.expression, unit=exp.Var(this="DAY"))]
+                ),
+            }
+
+    assert parse_one("SELECT a + b").sql(Days) == "SELECT TIMESTAMP_DIFF(a, b, DAY)"
+
+
+def test_a_mapping_which_the_generator_does_not_read():
+    class Same(MySQL):
+        class Generator(MySQL.Generator):
+            UNSIGNED_TYPE_MAPPING = {**MySQL.Generator.UNSIGNED_TYPE_MAPPING}
+
+    assert MySQL.Generator.UNSIGNED_TYPE_MAPPING[exp.DType.UINT] == "INT"
+    assert parse_one("SELECT 1").sql(Same) == "SELECT 1"
+    with pytest.raises(NotImplementedError, match="UNSIGNED_TYPE_MAPPING"):
+        type("Generator", (MySQL.Generator,), {"UNSIGNED_TYPE_MAPPING": {}})
+
+
+def test_the_init_of_a_parser_is_refused():
+    with pytest.raises(NotImplementedError, match="__init__"):
+        type("Parser", (Postgres.Parser,), {"__init__": lambda self, **opts: None})
+
+
+def test_a_mixin_of_a_tokenizer_is_honoured():
+    class Hash:
+        COMMENTS = ["#"]
+
+    class Hashed(Postgres):
+        class Tokenizer(Hash, Postgres.Tokenizer):
+            pass
+
+    assert parse_one("SELECT 1 # one", Hashed).sql() == "SELECT 1 /* one */"
+
+
+def test_the_resolver_reads_many_sources_at_once():
+    names = [f"t{i}" for i in range(300)]
+    schema = MappingSchema({name: {f"c{name}": "INT"} for name in names})
+    resolver = Resolver(build_scope(parse_one("SELECT 1 FROM " + ", ".join(names))), schema)
+    assert len(resolver.all_columns) == 300
+    assert resolver.get_source_columns("t7") == ["ct7"]
+    query = parse_one("SELECT 1 AS x UNION ALL SELECT 2 AS y")
+    assert Resolver(build_scope(query), schema).get_source_columns_from_set_op(query) == ["x"]

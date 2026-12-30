@@ -14,8 +14,8 @@ use std::sync::OnceLock;
 
 pub use attributes::{Attribute, class_attribute};
 pub use data::{DIALECTS, DialectFlags, GeneratorClass, GeneratorFlags, ParserClass, ParserFlags};
-pub use generator_flags::FlagValue;
 use generator_flags::{ClassFlag, CustomGenerator};
+pub use generator_flags::{FlagValue, Flags};
 
 use crate::ast::{Ast, Kind, NodeId};
 use crate::athena::athena_tokenize;
@@ -191,7 +191,7 @@ pub struct Dialect {
     /// The class's flags, once [`Dialect::set_class_flag`] has changed one.
     custom_flags: Option<Arc<DialectFlags>>,
     /// The generator class's flags, once [`Dialect::set_generator_flags`] has changed one.
-    custom_generator: Option<&'static CustomGenerator>,
+    custom_generator: Option<Arc<CustomGenerator>>,
     pub version: (i64, i64, i64),
     pub normalization_strategy: NormalizationStrategy,
     /// Settings other than the two above, in the order given.

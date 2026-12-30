@@ -1,6 +1,9 @@
 //! Class attributes a user's subclass of a `Generator` sets.
 
-use std::sync::{Mutex, PoisonError};
+use std::collections::HashSet;
+use std::hash::Hash;
+use std::ops::Deref;
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use super::{Dialect, GeneratorClass, GeneratorFlags};
 use crate::ast::DType;
@@ -26,9 +29,48 @@ pub(super) trait ClassFlag {
     fn set(&mut self, value: &FlagValue) -> bool;
 }
 
-// The strings and slices are leaked, once per distinct class: see `custom`.
-fn text(value: &str) -> &'static str {
-    String::leak(value.to_owned())
+// ponytail: `GeneratorFlags` borrows for `'static`, so each distinct string and slice stays for the
+// life of the process, and past this many a new one is refused. Owned fields would free them.
+const MAX_KEPT: usize = 1 << 16;
+
+type Kept<T> = LazyLock<Mutex<HashSet<&'static T>>>;
+
+/// The one `'static` copy of `value`.
+fn keep<T>(kept: &'static Kept<T>, value: &T) -> Option<&'static T>
+where
+    T: ?Sized + Eq + Hash,
+    Box<T>: for<'a> From<&'a T>,
+{
+    let mut kept = kept.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(&found) = kept.get(value) {
+        return Some(found);
+    }
+    if kept.len() >= MAX_KEPT {
+        return None;
+    }
+    let found: &'static T = Box::leak(Box::from(value));
+    kept.insert(found);
+    Some(found)
+}
+
+fn text(value: &str) -> Option<&'static str> {
+    static KEPT: Kept<str> = LazyLock::new(Mutex::default);
+    keep(&KEPT, value)
+}
+
+fn texts(value: &[String]) -> Option<&'static [&'static str]> {
+    static KEPT: Kept<[&'static str]> = LazyLock::new(Mutex::default);
+    let value: Option<Vec<_>> = value.iter().map(|item| text(item)).collect();
+    keep(&KEPT, &value?)
+}
+
+fn mapping(value: &[(DType, String)]) -> Option<&'static [(DType, &'static str)]> {
+    static KEPT: Kept<[(DType, &'static str)]> = LazyLock::new(Mutex::default);
+    let value: Option<Vec<_>> = value
+        .iter()
+        .map(|(dtype, name)| Some((*dtype, text(name)?)))
+        .collect();
+    keep(&KEPT, &value?)
 }
 
 macro_rules! class_flag {
@@ -51,16 +93,25 @@ macro_rules! class_flag {
 }
 
 class_flag!(bool, v => FlagValue::Bool(*v), FlagValue::Bool(v) => *v);
-class_flag!(&'static str, v => FlagValue::Str((*v).to_owned()), FlagValue::Str(v) => text(v));
+class_flag!(&'static str, v => FlagValue::Str((*v).to_owned()), FlagValue::Str(v) => match text(v) {
+    Some(found) => found,
+    None => return false,
+});
 class_flag!(
     &'static [&'static str],
     v => FlagValue::Strs(v.iter().map(|&item| item.to_owned()).collect()),
-    FlagValue::Strs(v) => Vec::leak(v.iter().map(|item| text(item)).collect())
+    FlagValue::Strs(v) => match texts(v) {
+        Some(found) => found,
+        None => return false,
+    }
 );
 class_flag!(
     &'static [(DType, &'static str)],
     v => FlagValue::DTypes(v.iter().map(|&(dtype, name)| (dtype, name.to_owned())).collect()),
-    FlagValue::DTypes(v) => Vec::leak(v.iter().map(|(dtype, name)| (*dtype, text(name))).collect())
+    FlagValue::DTypes(v) => match mapping(v) {
+        Some(found) => found,
+        None => return false,
+    }
 );
 
 impl<T> ClassFlag for Option<T>
@@ -86,54 +137,58 @@ where
 #[derive(Debug)]
 pub(crate) struct CustomGenerator {
     class: GeneratorClass,
-    /// Sorted by name, so that one set of values has one form.
+    /// What was set, the last value of each name.
     set: Vec<(String, FlagValue)>,
-    pub(crate) flags: GeneratorFlags,
+    pub(crate) flags: Arc<GeneratorFlags>,
 }
 
-/// One per class and set of values, for ever, as a Python class would be.
+/// The flags a generator reads: its class's, or those of a subclass, which go with their last user.
+#[derive(Clone, Debug)]
+pub enum Flags {
+    Class(&'static GeneratorFlags),
+    Custom(Arc<GeneratorFlags>),
+}
+
+impl Deref for Flags {
+    type Target = GeneratorFlags;
+
+    fn deref(&self) -> &GeneratorFlags {
+        match self {
+            Self::Class(flags) => flags,
+            Self::Custom(flags) => flags,
+        }
+    }
+}
+
 fn custom(
     class: GeneratorClass,
     set: Vec<(String, FlagValue)>,
-) -> Result<&'static CustomGenerator, Error> {
-    // ponytail: a linear search; there is one entry per user class and set of values
-    static CLASSES: Mutex<Vec<&'static CustomGenerator>> = Mutex::new(Vec::new());
-    let mut classes = CLASSES.lock().unwrap_or_else(PoisonError::into_inner);
-    // `flags` is one static per class, so its address names the class
-    let same = |found: &&&CustomGenerator| {
-        std::ptr::eq(found.class.flags(), class.flags()) && found.set == set
-    };
-    if let Some(&found) = classes.iter().find(same) {
-        return Ok(found);
-    }
+) -> Result<Arc<CustomGenerator>, Error> {
     let mut flags = class.flags().clone();
     for (name, value) in &set {
         if !flags.flag_mut(name).is_some_and(|flag| flag.set(value)) {
             return Err(crate::not_ported(&format!("a generator's own {name}")));
         }
     }
-    let found: &'static CustomGenerator =
-        Box::leak(Box::new(CustomGenerator { class, set, flags }));
-    classes.push(found);
-    Ok(found)
+    let flags = Arc::new(flags);
+    Ok(Arc::new(CustomGenerator { class, set, flags }))
 }
 
 impl Dialect {
     /// The `Generator` class attribute `name`; `None` for one that a subclass cannot set.
     pub fn generator_flag(&self, name: &str) -> Option<FlagValue> {
-        let mut flags = self.generator_flags().clone();
+        let mut flags = GeneratorFlags::clone(&self.generator_flags());
         flags.flag_mut(name).map(|flag| flag.value())
     }
 
-    pub(crate) fn generator_flags(&self) -> &'static GeneratorFlags {
-        match self.custom_generator {
-            Some(custom) => &custom.flags,
-            None => self.data.generator.flags(),
+    pub(crate) fn generator_flags(&self) -> Flags {
+        match &self.custom_generator {
+            Some(custom) => Flags::Custom(custom.flags.clone()),
+            None => Flags::Class(self.data.generator.flags()),
         }
     }
 
-    /// Sets `Generator` class attributes, as the body of a subclass does. The classes made this
-    /// way are kept for ever, one per distinct set of values.
+    /// Sets `Generator` class attributes, as the body of a subclass does.
     ///
     /// ```
     /// # use ferrosql_sql::dialects::{Dialect, FlagValue};
@@ -156,15 +211,13 @@ impl Dialect {
         if values.is_empty() {
             return Ok(());
         }
-        let (class, mut set) = match self.custom_generator {
+        let (class, mut set) = match &self.custom_generator {
             Some(found) => (found.class, found.set.clone()),
             None => (self.data.generator, Vec::new()),
         };
         for (name, value) in values {
-            match set.binary_search_by(|(found, _)| found.cmp(&name)) {
-                Ok(at) => set[at].1 = value,
-                Err(at) => set.insert(at, (name, value)),
-            }
+            set.retain(|(found, _)| *found != name);
+            set.push((name, value));
         }
         self.custom_generator = Some(custom(class, set)?);
         Ok(())

@@ -110,7 +110,8 @@ unchanged.
 What a user's `Parser` or `Generator` class overrides and the core would not see raises `NotImplementedError` when the
 class is made (`sqlglot_names.py`, from `tools/gen_overrides.py`, lists sqlglot's names). Of the `Generator`'s class
 attributes, the flags, strings, `STRUCT_DELIMITER` and `TYPE_MAPPING` are honoured (`Dialect::set_generator_flags`;
-`UNREAD_FLAGS` in `tools/gen_dialects.py` lists those the Rust generator does not read).
+`UNREAD_FLAGS` in `tools/gen_dialects.py` lists those the Rust generator does not read). Their distinct strings and
+mappings stay for the life of the process, up to 65536 of each, past which a new one is refused.
 
 `install_as_sqlglot()` (`modules.py`) puts every `ferrosql.*` module into `sys.modules` under `sqlglot.*`.
 `_SQLGLOT_VERSION` there is what it answers as `sqlglot.__version__`; a test compares it with `upstream.json`.
@@ -154,8 +155,13 @@ in trees.
   `.sql(copy=False)` a `PseudoType` node takes the place of such text in the tree.
 - A cycle through a tuple raises `RecursionError` at once, where sqlglot raises it when the tree is used.
 - A node keeps no Python object for text or a number: a subclass of `str` or `int` (`str` enums too) reads back as
-  `str` or `int`, a subclass of `list` as a list, and a tuple subclass, set, `dict.values()` or generator as a
-  tuple, which also renders more than once. A tuple is dumped and pickled as a list.
+  `str` or `int`, a subclass of `list` as a list, and a tuple subclass, set or `dict.values()` as a tuple. A tuple
+  is dumped and pickled as a list.
+- An iterator as an arg raises `TypeError`, where sqlglot keeps it until it is read: it may not end.
+- A change of the base `Generator`'s flags or mappings reaches a built in dialect only where sqlglot's class of the
+  dialect has no attribute of its own, as with sqlglot once it has loaded the dialect. sqlglot also copies the change
+  into the mappings of a dialect which it loads later.
+- A user's `Generator.__init__` runs without arguments, once more per `.sql()` call to read the flags it sets.
 - A builder keeps a node passed to it only while that node is in no tree yet; one which is in a tree is copied, where
   sqlglot moves it. Trees which share a node stay alive together, so a node used for every query would keep them all.
 - Unported code raises `NotPorted` (`NotImplementedError` in Python), overridden dialect methods

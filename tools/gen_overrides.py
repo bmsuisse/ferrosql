@@ -54,4 +54,16 @@ for dialect in ["", *sorted(d.lower() for d in DIALECTS if d)]:
             out += [f"        {n!r}: {v!r}," for n, v in sorted(own.items())]
             out.append("    },")
 out.append("}")
+
+# By dialect, the flags and mappings which its generator class sets itself or has from a parent other
+# than the base class: a change of the base class does not reach those
+root = Dialect.get_or_raise("").generator_class
+out.append("_OWN = {")
+for dialect in sorted(d.lower() for d in DIALECTS if d):
+    chain = [c for c in Dialect.get_or_raise(dialect).generator_class.__mro__ if c not in root.__mro__]
+    own = sorted({n for c in chain for n in vars(c) if n.isupper() and n in found["_GENERATOR_NAMES"]} - {"TRANSFORMS"})
+    out.append(f'    {dialect!r}: """')
+    out += textwrap.wrap(" ".join(own), 116, break_long_words=False, break_on_hyphens=False)
+    out.append('""",')
+out.append("}")
 Path(sys.argv[2]).write_text("\n".join(out) + "\n")

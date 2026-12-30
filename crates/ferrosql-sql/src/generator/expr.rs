@@ -2579,11 +2579,11 @@ impl Generator {
         dialect: bool,
     ) -> Result<NodeId, SqlglotError> {
         let to = self.ast.data_type(to);
-        let flags = match dialect {
-            true => self.flags,
-            false => crate::dialects::GeneratorClass::Root.flags(),
+        let mapping = match dialect {
+            true => self.flags.type_mapping,
+            false => crate::dialects::GeneratorClass::Root.flags().type_mapping,
         };
-        Ok(self.ast.cast(node, &to.into(), flags.type_mapping, true)?)
+        Ok(self.ast.cast(node, &to.into(), mapping, true)?)
     }
 
     fn cast_to(&mut self, node: Option<NodeId>, to: DType, dialect: bool) -> Sql {

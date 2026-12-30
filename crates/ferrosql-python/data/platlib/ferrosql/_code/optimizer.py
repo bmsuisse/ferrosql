@@ -1080,10 +1080,24 @@ class Resolver:
 
     def __init__(self, scope, schema):
         self.scope, self.schema = scope, schema
+        self._columns = {}
 
     def get_source_columns(self, name, only_visible=False):
+        if (name, only_visible) not in self._columns:
+            self._read([name], only_visible)
+        return self._columns[name, only_visible]
+
+    def _read(self, names, only_visible=False):
+        """The columns of all the sources not read yet, in one traversal."""
+        names = [name for name in names if (name, only_visible) not in self._columns]
+        if names:
+            root, at, _ = self.scope._origin
+            found = exp._source_columns(root, at, self.schema, names, only_visible)
+            self._columns.update(((name, only_visible), columns) for name, columns in zip(names, found))
+
+    def get_source_columns_from_set_op(self, expression):
         root, at, _ = self.scope._origin
-        return exp._source_columns(root, at, self.schema, name, only_visible)
+        return exp._set_op_columns(root, at, self.schema, expression)
 
     def get_table(self, column, source_columns=None):
         root, at, _ = self.scope._origin
@@ -1092,7 +1106,8 @@ class Resolver:
 
     def _all_source_columns(self):
         names = [*self.scope.selected_sources, *self.scope.lateral_sources]
-        return {name: self.get_source_columns(name) for name in names}
+        self._read(names)
+        return {name: self._columns[name, False] for name in names}
 
     @property
     def all_columns(self):

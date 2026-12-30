@@ -1292,18 +1292,39 @@ fn resolving(
     })
 }
 
-/// `Resolver.get_source_columns`.
+/// `Resolver.get_source_columns` of each name.
 #[pyfunction]
 fn _source_columns(
     expression: &Object<'_>,
     at: usize,
     schema: &Object<'_>,
-    name: &str,
+    names: Vec<String>,
     only_visible: bool,
+) -> PyResult<Vec<Vec<String>>> {
+    let mut found = Vec::with_capacity(names.len());
+    resolving(expression, at, schema, None, &mut |resolver, context, _| {
+        for name in &names {
+            found.push(resolver.get_source_columns(context, name, only_visible)?);
+        }
+        Ok(())
+    })?;
+    Ok(found)
+}
+
+/// `Resolver.get_source_columns_from_set_op`.
+#[pyfunction]
+fn _set_op_columns(
+    expression: &Object<'_>,
+    at: usize,
+    schema: &Object<'_>,
+    set_op: &Object<'_>,
 ) -> PyResult<Vec<String>> {
     let mut found = Vec::new();
-    resolving(expression, at, schema, None, &mut |resolver, context, _| {
-        found = resolver.get_source_columns(context, name, only_visible)?;
+    let set_op = Some(set_op);
+    resolving(expression, at, schema, set_op, &mut |_, context, set_op| {
+        if let Some(&set_op) = set_op.first() {
+            found = Resolver::get_source_columns_from_set_op(context, set_op)?;
+        }
         Ok(())
     })?;
     Ok(found)
@@ -1876,6 +1897,7 @@ pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
         _canonicalize,
         _traverse_scope,
         _source_columns,
+        _set_op_columns,
         _resolve_table,
         _scope_members,
         _ref_count,

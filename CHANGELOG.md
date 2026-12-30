@@ -3,14 +3,16 @@
 ## Unreleased
 
 - **As a drop-in for sqlglot:**
-  - Tuples, subclasses of `list`, `str` and `int`, `str` enums, sets, `dict.values()` and generators given to a
-    node or `set` were dropped or refused. They are now taken as sqlglot takes them.
-  - A custom `Generator`'s flags, strings, `STRUCT_DELIMITER` and `TYPE_MAPPING` are applied. Any other override of
-    a `Parser` or `Generator` which was silently ignored now raises `NotImplementedError` when the class is made.
+  - Tuples, subclasses of `list`, `str` and `int`, `str` enums, sets and `dict.values()` given to a node or `set`
+    were dropped or refused. They are now taken as sqlglot takes them. An iterator, such as a generator, raises
+    `TypeError`: pass `list(..)` of it.
+  - A custom `Generator`'s flags, strings, `STRUCT_DELIMITER` and `TYPE_MAPPING` are applied, in its body, from a
+    mixin or in `__init__`; so are `<key>_sql` methods and `Tokenizer` tables of a mixin. Any other override of a
+    `Parser` or `Generator` which was silently ignored now raises `NotImplementedError`, a `Parser.__init__` too.
   - Builders take sqlglot's parameter names: `limit(expression=1)`, `from_(expression=..)`, `offset`,
     `returning` and `Properties.from_dict(properties_dict=..)`.
   - Added public names of sqlglot: `optimizer.qualify_columns.Resolver`, `dialects.dialect.rename_func`,
-    `transforms.preprocess`, the step classes of `planner` with their fields, `helper.first`, `ensure_list`,
+    `transforms.preprocess`, `MySQL.Generator.UNSIGNED_TYPE_MAPPING`, the step classes of `planner` with their fields, `helper.first`, `ensure_list`,
     `ensure_collection`, `subclasses` and `AutoName`, the type aliases of `expressions` and what
     `lineage` re-exports.
   - A string as an operand (`EQ(this=a, expression="b")`, `AND`, `UNION`, `LIMIT` and the like) was left out of
