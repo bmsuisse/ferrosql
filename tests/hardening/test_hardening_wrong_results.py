@@ -778,3 +778,16 @@ def test_simplifying_many_unrelated_conditions_is_linear() -> None:
 
     # 25 ms; comparing every pair it took 2.5 s
     assert seconds(lambda: simplify(query)) < 1
+
+
+@pytest.mark.parametrize(
+    "sql, order",
+    [
+        ('SELECT DISTINCT ON (t.a) t.a AS "a", t.b AS "b" FROM t ORDER BY t.a, t.b + 1', '"a", _order'),
+        ('SELECT DISTINCT ON ("a") "a", "b" FROM t ORDER BY "a", "b" + 1', '"a", "b" + 1'),
+        ("SELECT DISTINCT ON (t.a) t.a, t.b FROM t ORDER BY t.a, t.b + 1", "a, b + 1"),
+    ],
+)
+def test_a_moved_sort_key_is_quoted_like_the_output_it_reads(sql: str, order: str) -> None:
+    # Snowflake reads `b` as `"B"`
+    assert ferrosql.transpile(sql, read="postgres", write="snowflake")[0].endswith(f" ORDER BY {order}")

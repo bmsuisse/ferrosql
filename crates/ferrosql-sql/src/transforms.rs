@@ -632,17 +632,21 @@ fn output_named(ast: &Ast, key: NodeId, outputs: &[NodeId]) -> Option<usize> {
     position(true).or_else(|| position(false))
 }
 
-/// Whether the projection `item` and the column `key` go by one name: quoted ones exactly, unquoted
-/// ones in any case. The generator does not know the source dialect, so a quoted and an unquoted
-/// name are one only where the quoted one is in lower case (PostgreSQL, DuckDB, Spark).
-fn named(ast: &Ast, item: NodeId, key: NodeId, exact: bool) -> bool {
-    let quoted = |name: Option<NodeId>| name.is_some_and(|name| ast.get(name, "quoted").truthy());
+/// Whether the name of a projection or a column is quoted.
+fn is_quoted(ast: &Ast, item: NodeId) -> bool {
     // What a query around another selects is a bare identifier
     let identifier = match ast.is(item, Kind::Identifier) {
         true => Some(item),
         false => ast.child(item, "alias").or_else(|| ast.child(item, "this")),
     };
-    let (name, key_quoted) = (quoted(identifier), quoted(ast.child(key, "this")));
+    identifier.is_some_and(|name| ast.get(name, "quoted").truthy())
+}
+
+/// Whether the projection `item` and the column `key` go by one name: quoted ones exactly, unquoted
+/// ones in any case. The generator does not know the source dialect, so a quoted and an unquoted
+/// name are one only where the quoted one is in lower case (PostgreSQL, DuckDB, Spark).
+fn named(ast: &Ast, item: NodeId, key: NodeId, exact: bool) -> bool {
+    let (name, key_quoted) = (is_quoted(ast, item), is_quoted(ast, key));
     let (item, key) = (ast.alias_or_name(item), ast.name(key));
     let folds = name == key_quoted
         || !(if name { item } else { key })
@@ -766,6 +770,11 @@ fn unqualified(
         .child(inner, "from_")
         .and_then(|from| ast.child(from, "this"));
     let joined = ast.get(inner, "joins").truthy() || ast.get(inner, "laterals").truthy();
+    // Spelled alike too: Snowflake finds no `"b"` by the name `b`
+    let same = |item: NodeId, column: NodeId| {
+        let quoted = is_quoted(ast, item);
+        quoted == is_quoted(ast, column) && named(ast, item, column, quoted)
+    };
     let shown = |column: NodeId| {
         let table = ast.text(column, "table");
         let of = |read: &str| table.is_empty() || table.eq_ignore_ascii_case(read);
@@ -774,8 +783,8 @@ fn unqualified(
             false => outputs.iter().any(|&item| {
                 let read = ast.unalias(item);
                 ast.is_any(read, &[Kind::Column, Kind::Identifier])
-                    && named(ast, item, column, false)
-                    && named(ast, read, column, false)
+                    && same(item, column)
+                    && same(read, column)
                     && of(ast.text(read, "table"))
             }),
         }
@@ -796,10 +805,9 @@ fn unqualified(
 /// `key` as a query around the one selecting `outputs` reads it, where it is one of them: a
 /// position, `ALL`, an output's name or its expression.
 fn output_column(ast: &mut Ast, key: NodeId, outputs: &[NodeId]) -> Option<NodeId> {
-    let quoted = ast
-        .child(key, "this")
-        .is_some_and(|name| ast.get(name, "quoted").truthy());
-    let all = ast.is(key, Kind::Column) && !quoted && ast.name(key).eq_ignore_ascii_case("all");
+    let all = ast.is(key, Kind::Column)
+        && !is_quoted(ast, key)
+        && ast.name(key).eq_ignore_ascii_case("all");
     let position = ast.is_int(key) || (all && ast.text(key, "table").is_empty());
     let at = output_named(ast, key, outputs).or_else(|| {
         let same = |&item: &NodeId| ast.eq(ast.unalias(item), key);
@@ -811,9 +819,7 @@ fn output_column(ast: &mut Ast, key: NodeId, outputs: &[NodeId]) -> Option<NodeI
     };
     let item = outputs[at];
     let name = ast.alias_or_name(item).to_owned();
-    let identifier = ast.child(item, "alias").or_else(|| ast.child(item, "this"));
-    let quoted = identifier.is_some_and(|name| ast.get(name, "quoted").truthy());
-    let this = ast.identifier(&name, Some(quoted));
+    let this = ast.identifier(&name, Some(is_quoted(ast, item)));
     Some(make!(ast, Kind::Column, this))
 }
 
