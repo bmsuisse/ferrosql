@@ -99,6 +99,7 @@ QUERIES = [
     "SELECT * FROM (VALUES (1, 'a'), (NULL, 'b')) AS q(x, y) LEFT JOIN t ON t.a = q.x",
     "SELECT DISTINCT ON (a) a, b FROM t ORDER BY a, b, s",
     "SELECT t.b FROM v CROSS JOIN t SEMI JOIN u ON t.a = u.a AND v.c > 0",
+    "SELECT t.b FROM v CROSS JOIN t JOIN u ON v.b = t.a JOIN v AS w ON t.b <> u.a AND u.a = w.c",
 ]
 
 
@@ -125,19 +126,6 @@ def test_fixed_queries(sql):
 
 def known(sql, reason):
     return pytest.param(sql, marks=pytest.mark.xfail(reason=reason, strict=True), id=reason)
-
-
-@pytest.mark.parametrize(
-    "sql",
-    [
-        known(
-            "SELECT t.b FROM v CROSS JOIN t JOIN u ON v.b = t.a JOIN v AS w ON t.b <> u.a AND u.a = w.c",
-            "optimize_joins raises a bare ValueError Cycle error",
-        ),
-    ],
-)
-def test_optimize_known(sql):
-    assert run(optimized(sql)) == run(sql)
 
 
 EXECUTOR_QUERIES = [

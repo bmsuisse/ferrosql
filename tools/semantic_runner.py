@@ -149,8 +149,9 @@ def outcome(engines, case):
     source = engines.run(read, sql)
     if source[0] == "error":
         return "not-testable", f"source error: {source[1]}"
-    why = difference(source, engines.run(write, ";".join(there)), **case.get("compare", {}))
-    return ("known-different", why) if why else ("same", "")
+    target = engines.run(write, ";".join(there))
+    why = difference(source, target, **case.get("compare", {}))
+    return ("target-error" if target[0] == "error" else "known-different", why) if why else ("same", "")
 
 
 def replay(engines, cases):

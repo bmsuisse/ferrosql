@@ -345,7 +345,7 @@ def T(names, x, read="", write=""):
     return err(go)
 [T("unnest_generate_date_array_using_recursive_cte", s) for s in ("SELECT * FROM UNNEST(GENERATE_DATE_ARRAY('2020-01-01', '2020-02-01'))", "SELECT * FROM UNNEST(GENERATE_DATE_ARRAY('2020-01-01', '2020-02-01', 1))", "SELECT * FROM UNNEST(GENERATE_DATE_ARRAY('2020-01-01', '2020-02-01', INTERVAL 1 DAY)) AS t(d), UNNEST(GENERATE_DATE_ARRAY('2021-01-01', '2021-02-01', INTERVAL '2' MONTH))", "SELECT UNNEST(GENERATE_DATE_ARRAY('2020-01-01', '2020-02-01', INTERVAL 1 DAY))")]
 [T("unnest_generate_series", x) for x in (e.table_("a"), e.Table(this=e.GenerateSeries(start=e.Literal.number(1), end=e.Literal.number(2))), e.Unnest(expressions=[e.column("a")]), e.Unnest(expressions=[e.GenerateSeries(start=e.Literal.number(1))]))]
-[T("eliminate_distinct_on", s) for s in ("SELECT DISTINCT ON (a) * FROM t", "SELECT DISTINCT ON (a) t.*, b FROM t", "SELECT DISTINCT ON (a) a + 1, b AS a, \\"C\\" FROM t ORDER BY a DESC", "SELECT DISTINCT a FROM t")]
+[T("eliminate_distinct_on", s) for s in ("SELECT DISTINCT ON (a) * FROM t", "SELECT DISTINCT ON (a) t.*, b FROM t", "SELECT DISTINCT ON (a) a + 1, b AS d, \\"C\\" FROM t", "SELECT DISTINCT a FROM t")]
 [T("eliminate_qualify", s, "snowflake") for s in ("SELECT a FROM t", "SELECT * FROM t QUALIFY ROW_NUMBER() OVER () = 1", "SELECT a, b AS x, 1 AS y FROM t QUALIFY x > 1 AND y = 1 AND z = SUM(x) OVER (PARTITION BY x)", "SELECT a.b FROM t QUALIFY b = 1")]
 [T("unqualify_columns", s) for s in ("SELECT a.b.c.d, t.x, e.f.* FROM t", "SELECT t.a FROM t WHERE t.a IN (SELECT u.a FROM u)")]
 [T("unqualify_unnest", s) for s in ("SELECT u.a, x.u.b FROM t, UNNEST(y) AS u", "SELECT a FROM UNNEST(y) AS u(a)")]

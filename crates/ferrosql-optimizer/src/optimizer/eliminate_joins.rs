@@ -1,8 +1,11 @@
 //! Removes joins whose output is unused and cannot change the row count.
 
+use super::annotate_types::{TEMPORAL_TYPES, annotate_types};
 use super::normalize::normalized;
+use super::schema::MappingSchema;
 use super::scope::{ScopeId, Scopes, Source, traverse_scope, walk_in_scope};
-use crate::ast::{Ast, Kind, NodeId};
+use crate::ast::{Ast, DType, Kind, NodeId};
+use crate::dialects::helpers::{NUMERIC_TYPES, TEXT_TYPES};
 use crate::errors::SqlglotError;
 use ferrosql_sql::ast::nodes;
 
@@ -23,6 +26,15 @@ type Res<T> = Result<T, SqlglotError>;
 /// ```
 // py: optimizer/eliminate_joins.py::eliminate_joins
 pub fn eliminate_joins(ast: &mut Ast, expression: NodeId) -> Res<NodeId> {
+    eliminate_typed_joins(ast, expression, None)
+}
+
+/// [`eliminate_joins`] which, given the schema, types the keys of a join before removing it.
+pub(super) fn eliminate_typed_joins(
+    ast: &mut Ast,
+    expression: NodeId,
+    mut schema: Option<&mut MappingSchema>,
+) -> Res<NodeId> {
     let (mut scopes, order) = traverse_scope(ast, expression)?;
     for scope in order {
         let joins = nodes(ast, scopes[scope].expression, "joins");
@@ -41,6 +53,11 @@ pub fn eliminate_joins(ast: &mut Ast, expression: NodeId) -> Res<NodeId> {
             }
             let alias = ast.alias_or_name(join).to_owned();
             if should_eliminate_join(ast, &mut scopes, scope, join, &alias)? {
+                if let Some(schema) = schema.as_deref_mut()
+                    && keys_cast_apart(ast, expression, join, schema)?
+                {
+                    continue;
+                }
                 ast.pop(join);
                 scopes[scope].remove_source(&alias);
             }
@@ -110,6 +127,37 @@ fn is_joined_on_all_unique_outputs(
             .iter()
             .any(|&key| ast.is(key, Kind::Column) && ast.name(key) == output)
     }))
+}
+
+/// Whether a join key compares values of different type families: the engine then casts one side,
+/// and distinct keys such as '1' and '01' can all match one row (sqlglot #8910).
+fn keys_cast_apart(
+    ast: &mut Ast,
+    expression: NodeId,
+    join: NodeId,
+    schema: &mut MappingSchema,
+) -> Res<bool> {
+    if ast.side(join) != "LEFT" {
+        return Ok(false);
+    }
+    // Typed on a copy: the types are no part of this rule's result
+    let position = ast.walk(expression, true).position(|node| node == join);
+    let copy = ast.copy(expression);
+    let Some(join) = position.and_then(|position| ast.walk(copy, true).nth(position)) else {
+        return Ok(false);
+    };
+    annotate_types(ast, copy, schema, false)?;
+    let (source_keys, join_keys, _) = join_condition(ast, join)?;
+    let family = |key: NodeId| {
+        let types = [TEXT_TYPES, NUMERIC_TYPES, TEMPORAL_TYPES];
+        match ast.this(ast.type_of(key)?).as_dtype()? {
+            DType::UNKNOWN => None,
+            dtype => Some(types.iter().position(|family| family.contains(&dtype))),
+        }
+    };
+    Ok(source_keys.iter().zip(&join_keys).any(
+        |(&source, &key)| matches!((family(source), family(key)), (Some(a), Some(b)) if a != b),
+    ))
 }
 
 /// The output columns which have a unique combination per row.

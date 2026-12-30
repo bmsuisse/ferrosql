@@ -51,13 +51,27 @@ pub fn optimize_joins(ast: &mut Ast, expression: NodeId) -> Result<NodeId, Sqlgl
                 if other_table_names(ast, dep).len() < 2 {
                     continue;
                 }
-                let predicates: Vec<_> = ast.flatten(on, true).collect();
-                for predicate in predicates {
-                    if !ast.column_table_names(predicate, "").contains(&&*name) {
-                        continue;
+                let mut predicates: Vec<_> = ast.flatten(on, true).collect();
+                predicates.retain(|&p| ast.column_table_names(p, "").contains(&&*name));
+                let truths: Vec<_> = predicates
+                    .iter()
+                    .map(|&predicate| {
+                        let truth = ast.create(Kind::Boolean, [("this", true.into())]);
+                        ast.replace(predicate, truth);
+                        truth
+                    })
+                    .collect();
+                // Unlike sqlglot, not where the tables would then depend on each other
+                if predicates.iter().any(|&p| {
+                    let read = ast.column_table_names(p, &name);
+                    read.iter().any(|table| depends(ast, &joins, table, &name))
+                }) {
+                    for (truth, predicate) in truths.into_iter().zip(predicates) {
+                        ast.replace(truth, predicate);
                     }
-                    let truth = ast.create(Kind::Boolean, [("this", true.into())]);
-                    ast.replace(predicate, truth);
+                    continue;
+                }
+                for predicate in predicates {
                     let mut conditions: Vec<_> = ast.child(join, "on").into_iter().collect();
                     conditions.push(predicate);
                     let combined = ast.and_(&conditions, false, true)?;
@@ -68,6 +82,28 @@ pub fn optimize_joins(ast: &mut Ast, expression: NodeId) -> Result<NodeId, Sqlgl
     }
     let expression = reorder_joins(ast, expression)?;
     Ok(normalize(ast, expression))
+}
+
+/// Whether the join of `table` needs that of `other`, directly or through further ones.
+fn depends(ast: &Ast, joins: &[NodeId], table: &str, other: &str) -> bool {
+    let mut open = vec![table.to_owned()];
+    let mut seen = BTreeSet::new();
+    while let Some(table) = open.pop() {
+        for &join in joins
+            .iter()
+            .filter(|&&join| ast.alias_or_name(join) == table)
+        {
+            for needed in other_table_names(ast, join) {
+                if needed == other {
+                    return true;
+                }
+                if seen.insert(needed.clone()) {
+                    open.push(needed);
+                }
+            }
+        }
+    }
+    false
 }
 
 /// Reorders joins by topological sort order based on predicate references.
@@ -118,7 +154,11 @@ pub fn normalize(ast: &mut Ast, expression: NodeId) -> NodeId {
         {
             continue;
         }
-        if !QUALIFIERS.iter().any(|key| ast.get(join, key).truthy()) {
+        if is_comma(ast, join) {
+            // A comma binds looser than a later RIGHT or FULL join: CROSS JOIN would regroup them
+            if is_followed_by_right_or_full(ast, join) {
+                continue;
+            }
             ast.set(join, "kind", "CROSS");
         }
         let kind = ast.text(join, "kind").to_uppercase();
@@ -143,6 +183,22 @@ pub fn normalize(ast: &mut Ast, expression: NodeId) -> NodeId {
         }
     }
     expression
+}
+
+/// Whether `join` has nothing but its table, as in `FROM a, b`.
+pub(super) fn is_comma(ast: &Ast, join: NodeId) -> bool {
+    !QUALIFIERS.iter().any(|key| ast.get(join, key).truthy())
+}
+
+/// Whether a RIGHT or FULL join comes after `join` in the same list (sqlglot #9006).
+pub(super) fn is_followed_by_right_or_full(ast: &Ast, join: NodeId) -> bool {
+    let (Some(parent), Some(index)) = (ast[join].parent, ast[join].index) else {
+        return false;
+    };
+    let later = ast.get(parent, "joins").items().iter().skip(index + 1);
+    later
+        .filter_map(Value::as_node)
+        .any(|join| ["RIGHT", "FULL"].contains(&ast.side(join).as_str()))
 }
 
 // py: optimizer/optimize_joins.py::other_table_names

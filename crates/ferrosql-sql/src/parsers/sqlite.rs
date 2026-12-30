@@ -10,7 +10,9 @@ use crate::tokens::{Token, TokenType};
 pub const PORT: ParserPort = ParserPort {
     ported: &[
         "_parse_batch_end",
+        "_parse_comparison",
         "_parse_ddl_on_conflict",
+        "_parse_equality",
         "_parse_factor_operand",
         "_parse_generated_as_identity",
         "_parse_hex_string",
@@ -19,6 +21,7 @@ pub const PORT: ParserPort = ParserPort {
         "_parse_is_rhs",
         "_parse_limit",
         "_parse_primary_key_part",
+        "_parse_range_rhs",
         "_parse_statement",
         "_parse_string_agg",
     ],
@@ -33,6 +36,9 @@ fn hooks(hooks: &mut ParserHooks) {
     hooks.statement.parse_statement = parse_statement;
     hooks.statement.parse_batch_end = parse_batch_end;
     hooks.ddl.parse_ddl_on_conflict = parse_ddl_on_conflict;
+    hooks.expr.parse_equality = parse_equality;
+    hooks.expr.parse_comparison = parse_comparison;
+    hooks.expr.parse_range_rhs = parse_range_rhs;
     hooks.expr.parse_is = parse_is;
     hooks.expr.parse_is_rhs = parse_is_rhs;
     hooks.expr.parse_factor_operand = parse_factor_operand;
@@ -213,7 +219,68 @@ fn parse_is(p: &mut Parser, this: Option<NodeId>) -> Res {
 
 // py: parsers/sqlite.py::SQLiteParser._parse_is_rhs
 fn parse_is_rhs(p: &mut Parser, _distinct: bool) -> Res {
-    let mut this = p.parse_bitwise()?;
+    p.parse_comparison(None)
+}
+
+/// SQLite binds `<` tighter than `=`, `IS`, `IN`, `LIKE` and `BETWEEN`, which share one level and
+/// group left to right: <https://www.sqlite.org/lang_expr.html>. Other dialects bind the predicates
+/// tighter, so parens keep what SQLite reads.
+fn parse_equality(p: &mut Parser, parse_is: bool) -> Res {
+    let mut this = p.parse_comparison(None)?;
+    loop {
+        let curr = p.curr_type();
+        if let Some(&(_, kind)) = p.flags.equality.iter().find(|(t, _)| *t == curr) {
+            p.advance();
+            let comments = p.prev_comments.clone();
+            let left = grouped(p, this, &[Kind::Not]);
+            let right = p.parse_comparison(None)?;
+            this = Some(p.build_predicate(kind, left, right, comments, false)?);
+        } else if p.is_range_token(curr)
+            || matches!(
+                curr,
+                TokenType::NOT | TokenType::ISNULL | TokenType::NOTNULL
+            )
+        {
+            let index = p.index;
+            let left = grouped(p, this, &[Kind::Not, Kind::EQ, Kind::NEQ]);
+            let left = grouped(p, left, &[Kind::NullSafeEQ, Kind::NullSafeNEQ]);
+            let left = grouped(p, left, &COMPARISONS);
+            let range = p.parse_range(left, parse_is)?;
+            if p.index == index {
+                return Ok(this);
+            }
+            this = range;
+        } else if p.flags.comparison.iter().any(|(t, _)| *t == curr) {
+            if let Some(node) = this.filter(|&node| p.ast.is(node, Kind::Escape)) {
+                // SQLite reads the comparison as part of the escape character
+                let escape = p.ast.child(node, "expression");
+                let expression = p.parse_comparison(escape)?;
+                p.ast.set(node, "expression", expression);
+            } else {
+                // Only after a predicate which ends by itself, as in `a IN (1) < 2`
+                let left = grouped(p, this, &[Kind::Not, Kind::Predicate]);
+                this = p.parse_comparison(left)?;
+            }
+        } else {
+            return Ok(this);
+        }
+    }
+}
+
+const COMPARISONS: [Kind; 4] = [Kind::LT, Kind::LTE, Kind::GT, Kind::GTE];
+
+fn grouped(p: &mut Parser, this: Option<NodeId>, kinds: &[Kind]) -> Option<NodeId> {
+    match this {
+        Some(node) if p.ast.is_any(node, kinds) => Some(make!(p.ast, Kind::Paren, this = node)),
+        this => this,
+    }
+}
+
+fn parse_comparison(p: &mut Parser, this: Option<NodeId>) -> Res {
+    let mut this = match this {
+        Some(this) => Some(this),
+        None => p.parse_bitwise()?,
+    };
     loop {
         let token_type = p.curr_type();
         let flags = p.flags;
@@ -223,9 +290,13 @@ fn parse_is_rhs(p: &mut Parser, _distinct: bool) -> Res {
         p.advance();
         let comments = p.prev_comments.clone();
         let rhs = p.parse_bitwise()?;
-        let node = make!(p.ast, kind, this, expression = rhs);
-        this = Some(p.finish(node, comments)?);
+        this = Some(p.build_predicate(kind, this, rhs, comments, false)?);
     }
+}
+
+fn parse_range_rhs(p: &mut Parser) -> Res {
+    let this = p.parse_comparison(None)?;
+    Ok(grouped(p, this, &COMPARISONS))
 }
 
 fn is_arithmetic(p: &Parser, token_type: TokenType) -> bool {

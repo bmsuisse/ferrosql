@@ -338,17 +338,46 @@ fn simplify_parens(ast: &mut Ast, expression: NodeId, dialect: &Dialect) -> Rule
         // Regrouping a + (b + c) can change the result of month-end arithmetic
         || (ast.is(this, Kind::Add)
             && ast.is(parent, Kind::Add)
-            && (left_of_parent || is_numeric(ast, this)))
+            && (left_of_parent || (is_numeric(ast, this) && !regroups_inexactly(ast, parent, this))))
         // a left operand never regroups when unwrapped; a right operand does unless pure Mul
         || (ast.is(this, Kind::Mul)
             && ast.is(parent, Kind::Mul)
             && (left_of_parent
-                || is_pure_mul_chain(ast, node_arg(ast, this, "this")?)))
+                || (is_pure_mul_chain(ast, node_arg(ast, this, "this")?)
+                    && !regroups_inexactly(ast, parent, this))))
         || (ast.is(this, Kind::Mul) && ast.is_any(parent, &[Kind::Add, Kind::Sub]))
     {
         return Ok(this);
     }
     Ok(expression)
+}
+
+/// `1.5E-7` written `0.00000015`.
+fn positional(number: &str) -> Option<String> {
+    let (mantissa, power) = number.split_once("E-")?;
+    let zeros = "0".repeat(power.parse::<usize>().ok()?.saturating_sub(1));
+    let digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
+    Some(format!("0.{zeros}{digits}"))
+}
+
+/// `a * (b * c)` is not `a * b * c` where floats round by grouping, or where `a * b` has a narrower
+/// type than `c` and may overflow. Unknown types regroup as in sqlglot.
+fn regroups_inexactly(ast: &Ast, parent: NodeId, this: NodeId) -> bool {
+    let operands = [(parent, "this"), (this, "this"), (this, "expression")];
+    let [a, b, c] = operands.map(|(node, key)| {
+        let child = ast.child(node, key);
+        if child.is_some_and(|child| is_float(ast, child)) {
+            return Some(DType::DOUBLE);
+        }
+        let typed = child.and_then(|child| ast.type_of(child));
+        let dtype = typed.and_then(|typed| ast.this(typed).as_dtype())?;
+        let numeric = SIGNED_INTEGER_TYPES.contains(&dtype)
+            || UNSIGNED_INTEGER_TYPES.contains(&dtype)
+            || REAL_TYPES.contains(&dtype);
+        numeric.then_some(dtype)
+    });
+    let float = |t| matches!(t, Some(DType::FLOAT | DType::DOUBLE));
+    [a, b, c].into_iter().any(float) || c.is_some() && a.or(b).is_some() && a != c && b != c
 }
 
 /// DuckDB and Postgres read `~a * b` as `~(a * b)`, so under arithmetic `~` stays wrapped.
@@ -367,6 +396,33 @@ fn holds_bitwise_not(ast: &Ast, parent: Option<NodeId>, node: NodeId) -> bool {
         && ast.walk(node, true).any(|n| ast.is(n, Kind::BitwiseNot))
 }
 
+fn statement(ast: &Ast, id: NodeId) -> NodeId {
+    let root = std::iter::successors(Some(id), |&node| ast[node].parent).last();
+    root.unwrap_or(id)
+}
+
+/// The annotator ranks `DECIMAL` above the floats and engines do the opposite, so beside a float
+/// anywhere in the statement (a CTE can hide it) a decimal is one.
+fn is_float(ast: &Ast, id: NodeId) -> bool {
+    let float = |node| ast.is_type(node, &FLOAT_TYPES);
+    // Engines read `1E-7` as a float, also where nothing is typed yet (`WHERE`)
+    let literal = |node| {
+        ast.is(node, Kind::Literal) && ast.is_number(node) && ast.name(node).contains(['e', 'E'])
+    };
+    // Where a float comes from: sqlglot types `0.3` as `DOUBLE` too, engines read a decimal
+    let source = |node| {
+        literal(node)
+            || float(node)
+                && !ast.is_any(
+                    node,
+                    &[Kind::Literal, Kind::Binary, Kind::Unary, Kind::Paren],
+                )
+    };
+    float(id)
+        || ast.walk(id, true).any(literal)
+        || ast.is_type(id, &EXACT_DECIMAL_TYPES) && ast.walk(statement(ast, id), true).any(source)
+}
+
 fn is_exact(ast: &Ast, id: NodeId) -> bool {
     let divides = |from| ast.walk(from, true).any(|node| ast.is(node, Kind::Div));
     if ast.is_type(id, &SIGNED_INTEGER_TYPES) || ast.is_type(id, &UNSIGNED_INTEGER_TYPES) {
@@ -374,8 +430,7 @@ fn is_exact(ast: &Ast, id: NodeId) -> bool {
     }
     // Engines divide decimals as DOUBLE, or round, whatever the annotator says, and a column can
     // hide the division in a CTE: so no decimal is trusted in a statement that divides.
-    let root = std::iter::successors(Some(id), |&node| ast[node].parent).last();
-    ast.is_type(id, &EXACT_DECIMAL_TYPES) && !divides(root.unwrap_or(id))
+    ast.is_type(id, &EXACT_DECIMAL_TYPES) && !divides(statement(ast, id)) && !is_float(ast, id)
 }
 
 fn is_numeric(ast: &Ast, id: NodeId) -> bool {
@@ -1961,7 +2016,28 @@ impl<'a> Simplifier<'a> {
             } else {
                 return Ok(eval_boolean(ast, expression, &num_a, &num_b));
             };
-            return Ok(Some(ast.literal_number(&result.to_string())));
+            let folded = ast.literal_number(&result.to_string());
+            // Engines read `1E-7` as a float; operands without an exponent are decimals
+            let digits = |ast: &Ast, id| match ast.child(id, "this") {
+                Some(literal) if ast.is(id, Kind::Neg) => literal,
+                _ => id,
+            };
+            let exponent = |ast: &Ast, id| ast.name(digits(ast, id)).contains(['e', 'E']);
+            let digits = digits(ast, folded);
+            if exponent(ast, a) || exponent(ast, b) {
+                // A fold must not turn floats into a decimal or an integer, which engines compute
+                // with other widths. sqlglot's tests pin `1.2E1 + 15E-3` as `12.015`
+                let pinned = ast.is(expression, Kind::Add)
+                    && exponent(ast, a)
+                    && exponent(ast, b)
+                    && ast.name(digits).contains('.');
+                if !ast.is(expression, Kind::Div) && !exponent(ast, folded) && !pinned {
+                    return Ok(None);
+                }
+            } else if let Some(plain) = positional(ast.name(digits)) {
+                ast.set(digits, "this", plain);
+            }
+            return Ok(Some(folded));
         }
         if ast.is_string(a) && ast.is_string(b) {
             let (a, b) = (ast.name(a).to_owned(), ast.name(b).to_owned());
@@ -2471,7 +2547,7 @@ impl<'a> Simplifier<'a> {
                 let integers = numbers.iter().all(|op| ast.is_int(*op));
                 if others
                     .iter()
-                    .any(|op| ast.is_type(*op, &FLOAT_TYPES) || (!integers && !is_exact(ast, *op)))
+                    .any(|op| is_float(ast, *op) || (!integers && !is_exact(ast, *op)))
                 {
                     return Ok(expression);
                 }
