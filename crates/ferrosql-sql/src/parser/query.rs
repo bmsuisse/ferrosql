@@ -2709,8 +2709,16 @@ impl Parser {
         let (alias, source) = match alias_cte {
             Some(alias) => (alias, self.ast.copy(alias)),
             None => {
-                self.pipe_cte_counter += 1;
-                let name = format!("__tmp{}", self.pipe_cte_counter);
+                // A CTE of ours would shadow a table of that name which the statement reads
+                let name = loop {
+                    self.pipe_cte_counter += 1;
+                    let name = format!("__tmp{}", self.pipe_cte_counter);
+                    let taken =
+                        |token: &crate::tokens::Token| token.text.eq_ignore_ascii_case(&name);
+                    if !self.tokens.iter().any(taken) {
+                        break name;
+                    }
+                };
                 let this = self.ast.identifier(&name, None);
                 let alias = make!(self.ast, Kind::TableAlias, this);
                 let this = self.ast.identifier(&name, None);

@@ -715,3 +715,15 @@ def test_a_comma_is_not_merged_before_an_outer_join(join: str) -> None:
     # DuckDB also reads the merged form, PostgreSQL does not see `a` there
     assert 'AS "s"' in out, out
     assert sorted(con.execute(out).fetchall(), key=repr) == sorted(con.execute(sql).fetchall(), key=repr), out
+
+
+@pytest.mark.parametrize("name", ["__tmp1", "__TMP2"])
+def test_a_generated_pipe_cte_takes_no_name_the_statement_reads(name: str) -> None:
+    db = sqlite3.connect(":memory:")
+    db.execute("CREATE TABLE t (i INT)")
+    db.execute(f"CREATE TABLE {name} (i INT)")
+    db.execute("INSERT INTO t VALUES (1)")
+    sql = f"FROM t |> LIMIT 1 |> WHERE EXISTS (SELECT 1 FROM {name}) |> LIMIT 1 |> WHERE i > 0"
+    [out] = ferrosql.transpile(sql, read="databricks", write="sqlite")
+
+    assert db.execute(out).fetchall() == [], out

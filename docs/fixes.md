@@ -370,6 +370,8 @@ Other dialects:
 - PostgreSQL 17 `random(min, max)` keeps both bounds; DuckDB rejects it instead of reading a seed.
   <https://www.postgresql.org/docs/current/functions-math.html>
 
+- A generated pipe CTE skips the `__tmpN` names the statement reads; sqlglot's shadows such a table.
+
 Pipe syntax operators apply in turn, checked against DuckDB with random chains
 (`tests/hardening/test_hardening_pipe.py`). sqlglot adds each clause to the same `SELECT` where SQL runs
 it at another place, so ferrosql starts a CTE there: after `LIMIT`, after a computed `SELECT`, before an
