@@ -57,6 +57,7 @@ Databricks:
 Where a sqlglot test pins output that an engine shows to be wrong (`tests/conformance/deviations.json`):
 
 - A typed literal keeps its own type under `::`: `TIMESTAMP '..'::DATE` is a `DATE`, checked against DuckDB.
+- Pipe syntax: `LIMIT 2 OFFSET 2 |> LIMIT 4 OFFSET 2` returns nothing (`LIMIT 0 OFFSET 4`), checked against DuckDB.
 
 Input that sqlglot turns into something else without an error (no sqlglot issue filed;
 `tests/python/test_silent_changes.py`). No `FIXES` entry either:
@@ -331,3 +332,61 @@ Other dialects:
   MySQL `%` format in `FROM_UNIXTIME(x, format)` is applied. <https://dev.mysql.com/doc/refman/8.4/en/date-and-time-functions.html>
 - PostgreSQL 17 `random(min, max)` keeps both bounds; DuckDB rejects it instead of reading a seed.
   <https://www.postgresql.org/docs/current/functions-math.html>
+
+Pipe syntax operators apply in turn, checked against DuckDB with random chains
+(`tests/hardening/test_hardening_pipe.py`). sqlglot adds each clause to the same `SELECT` where SQL runs
+it at another place, so ferrosql starts a CTE there: after `LIMIT`, after a computed `SELECT`, before an
+aggregate of ordered or distinct rows, before `UNPIVOT` of filtered rows. Also kept: `GROUP BY` of a pipe
+`SELECT`, `GROUP BY ALL`, the order of `GROUP AND ORDER BY`, and the parentheses of a set operand with its
+own `ORDER BY` or `LIMIT`. `PIVOT` and `UNPIVOT` after a `JOIN` take the joined rows; sqlglot pivots the
+first table (two deviations). From Databricks and Spark, which still read `t.a` after `t` moved into a
+CTE, the CTE's name stands there for the first table, and for a column the CTE lists (`SELECT u.w`); where
+the column may not keep its name (a joined table, `t.*` after a join, a `RIGHT` or `FULL JOIN .. USING`)
+it is reported as unsupported. A column named like the table wins and stays as written (a struct's field).
+A sort without a `LIMIT` is dropped before a `JOIN` or `DISTINCT`, but kept where a `WHERE` before the
+`JOIN` reads a column without its table.
+A `GROUP BY` ordinal of a pipe `AGGREGATE` counts the input's columns
+(<https://spark.apache.org/docs/latest/sql-pipe-syntax.html>), so it is DuckDB's `#1`, reported as unsupported
+elsewhere. sqlglot groups by the constant.
+
+Statements which sqlglot changes without a word, kept by ferrosql:
+
+- A statement of the engine without a parser stays a `Command` instead of a column with an alias:
+  DuckDB `CHECKPOINT db`, `UPDATE EXTENSIONS`, `EXPORT DATABASE`; PostgreSQL `REPACK`, `CLUSTER`, `CLOSE`; Databricks `APPLY CHANGES`,
+  `FSCK`, `REPAIR`, `RESTORE`, `REORG`, `LIST`, `UNDROP`.
+- Databricks: `ALTER TABLE .. SET EXTERNAL`, `TABLESAMPLE SYSTEM`, `BEGIN TRANSACTION` (a bare `BEGIN` opens a
+  compound statement), `t@v1` and `t@<timestamp>` as `VERSION` / `TIMESTAMP AS OF`, a quoted argument name
+  such as `` `databricks.connection` ``.
+- DuckDB `COPY .. (ORDER_BY (a DESC))` keeps the direction.
+- PostgreSQL 19 keeps `LAG` / `LEAD .. IGNORE NULLS OVER`.
+- T-SQL `CURRENT_DATE` is `CAST(GETDATE() AS DATE)` where a `date` is certainly accepted: a column of the result,
+  a comparison, a cast to text, `DATEADD` / `DATETRUNC` of days or more. There, days added to it or to a
+  cast to `DATE` are `DATEADD`, as a `date` has no `+` / `-`, and a difference of two such dates is `DATEDIFF`
+  anywhere. Elsewhere it stays `GETDATE()`, a `datetime`, also where a query groups by it, after `DISTINCT`, and
+  from Oracle, whose `CURRENT_DATE` has a time.
+- Fabric `CLUSTER BY` of a table stays inside `WITH (..)`.
+- Databricks keeps `CREATE TEMPORARY TABLE`, also `AS SELECT`, and adds no `USING`, which it rejects there
+  (<https://docs.databricks.com/aws/en/tables/temporary-tables>). `ON COMMIT PRESERVE ROWS` is what it does anyway and
+  is left out; `IF NOT EXISTS` is left out and `ON COMMIT DELETE ROWS` kept, both reported as unsupported. Spark gets
+  a temporary view as before.
+- Databricks `INSERT .. REPLACE ON <condition>` (also `(query) [AS] alias`) and `INSERT WITH SCHEMA EVOLUTION`
+  (<https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-syntax-dml-insert-into>). To DuckDB and
+  PostgreSQL, `REPLACE ON | USING | WHERE` and `INSERT OVERWRITE` are reported as unsupported.
+- Databricks materialized views, streaming tables and tables with `SCHEDULE`, `TRIGGER ON UPDATE`,
+  `REFRESH POLICY`, `DEFAULT COLLATION`, `WITH ROW FILTER` or `EXPECT .. ON VIOLATION`, and
+  `CREATE FLOW .. AS INSERT INTO`, parse, so their tables are seen; these clauses are kept as their text and are
+  reported as unsupported elsewhere. `FLOW INSERT BY NAME query` is written as `AS query`, which it equals.
+  `REFRESH .. FULL | SYNC | ASYNC` keeps the word. Other flows (`AUTO CDC`, `ONCE`) stay a `Command`
+  (<https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-syntax-ddl-create-materialized-view>).
+- Databricks column `MASK f [USING COLUMNS (..)]`, view `COPY *` / `NOCOPY *`, `UNSET TAG` and `DESCRIBE FLOW`
+  parse (the last two as `Command`). Elsewhere a mask or a row filter is still written, so that the engine
+  rejects it rather than showing what it hides, and reported as unsupported.
+- Databricks `v:a?::INT`, `GEOMETRY(ANY)` / `GEOGRAPHY(ANY)` and a CTE's `MAX RECURSION LEVEL n` parse. Elsewhere the
+  level is dropped with an unsupported warning: exceeding it is an error, not a shorter result.
+- The `NEAREST .. BY` join is read for Databricks, and for DuckDB also with `EXACT` and without a count (1 in both).
+  Written to Databricks it names `EXACT` or `APPROX`, as Databricks requires.
+- Pipe operators which sqlglot rejects: `SET`, `DROP`, `RENAME`, `OFFSET`, `WINDOW`, `WITH`, `MATCH_RECOGNIZE`,
+  `CALL`, `VALUES .. |>` and `UNION ALL TABLE u`, and for Databricks `|` in place of `|>` after `FROM t` or
+  `TABLE t`. Databricks and Spark assign `SET` one column after the other, BigQuery all
+  from the input. `* REPLACE` / `* RENAME` are reported as unsupported where the dialect lacks them.
+  <https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-syntax-qry-select-pipeop>
