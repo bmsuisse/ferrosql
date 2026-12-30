@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.0
 
 - **As a drop-in for sqlglot:**
   - Tuples, subclasses of `list`, `str` and `int`, `str` enums, sets and `dict.values()` given to a node or `set`
@@ -33,6 +33,14 @@
   - The lineage app and its MCP server read notebooks (`.ipynb`) as consumers of tables (#22). What is built at runtime
     or can't be read is listed as a gap, and `coverage` counts both.
   - DuckDB `CREATE TABLE t AS PIVOT ..` and `.. AS UNPIVOT ..` parse.
+- **Function translations between Databricks, Spark, DuckDB and PostgreSQL** (checked by running DuckDB and Spark; limits in
+  `docs/fixes.md`):
+  - List indexes and the index of a lambda, which count from 0 in one engine and from 1 in the other; negative indexes.
+  - Weekdays, `date_trunc` and `trunc` with every unit, fractions of seconds, and `EPOCH`.
+  - Casting a fraction to an integer: Spark truncates, DuckDB and PostgreSQL round.
+  - `LIKE` with a backslash, `left` and `right` with a negative length, `last(x, true)`, and the grouping of `&`, `|`, `^`,
+    `<<` and `>>`.
+  - `explode`, `inline` and their outer forms name their columns.
 
 ## 0.7.0
 
