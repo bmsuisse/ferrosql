@@ -1557,26 +1557,29 @@ impl Parser {
     }
 }
 
-/// Whether the parentheses which `tokens` are inside of hold a `UNION`, `INTERSECT` or `EXCEPT`.
-fn opens_set_operation(tokens: &[Token]) -> bool {
-    let mut depth = 0usize;
-    for token in tokens {
+/// The `(` which hold a `UNION`, `INTERSECT` or `EXCEPT` of their own.
+fn set_operation_parens(tokens: &[Token]) -> Vec<bool> {
+    let mut holds = vec![false; tokens.len()];
+    let mut open = Vec::new();
+    for (i, token) in tokens.iter().enumerate() {
         match token.token_type {
-            TokenType::L_PAREN => depth += 1,
-            TokenType::R_PAREN if depth == 0 => break,
-            TokenType::R_PAREN => depth -= 1,
-            TokenType::UNION | TokenType::INTERSECT | TokenType::EXCEPT if depth == 0 => {
-                return true;
+            TokenType::L_PAREN => open.push(i),
+            TokenType::R_PAREN => drop(open.pop()),
+            TokenType::UNION | TokenType::INTERSECT | TokenType::EXCEPT => {
+                if let Some(&at) = open.last() {
+                    holds[at] = true;
+                }
             }
             _ => {}
         }
     }
-    false
+    holds
 }
 
 /// A comment on the `(` of a CTE, `IN`, `EXISTS`, `ARRAY`, `WITH` or set operation query is lost or moves
 /// again on the next pass: it goes to the query's first word (docs/fixes.md).
 fn keep_query_comments(tokens: &mut [Token]) {
+    let mut set_operations = None;
     for i in 1..tokens.len() {
         if tokens[i - 1].token_type != TokenType::L_PAREN || tokens[i - 1].comments.is_empty() {
             continue;
@@ -1600,7 +1603,7 @@ fn keep_query_comments(tokens: &mut [Token]) {
                     ) || ["ARRAY", "MATERIALIZED"]
                         .iter()
                         .any(|word| before.text.eq_ignore_ascii_case(word))
-                }) || opens_set_operation(&tokens[i..])
+                }) || set_operations.get_or_insert_with(|| set_operation_parens(tokens))[i - 1]
             }
             _ => false,
         };

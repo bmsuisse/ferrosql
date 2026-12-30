@@ -8,6 +8,7 @@ import functools
 import os
 import pathlib
 import re
+import time
 
 import pytest
 
@@ -135,3 +136,16 @@ def test_a_comment_after_the_ctes_stays_where_no_node_takes_it(dialect: str, que
     assert comments(once, dialect) == comments(sql, dialect)
     assert write(once, dialect) == once
 
+
+# Looking into every `(` anew took half a second for 16,000 open ones, 23 ms is enough
+def test_open_parentheses_with_comments_are_read_in_linear_time() -> None:
+    def best(opening: str) -> float:
+        times = []
+        for _ in range(3):
+            start = time.perf_counter()
+            with pytest.raises(SqlglotError):
+                ferrosql.transpile("SELECT (" + opening * 16000, read="postgres", write="postgres")
+            times.append(time.perf_counter() - start)
+        return min(times)
+
+    assert best("/* c */ SELECT (") < 4 * best("SELECT (") + 0.05
