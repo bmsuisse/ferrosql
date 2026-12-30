@@ -2572,18 +2572,28 @@ impl Generator {
                 .all(|node| !alike(node) || self.reaches_as_is(node, text))
     }
 
-    /// Spark has no `EPOCH` field. `UNIX_MICROS` takes no TIME, and adding seconds to one leaves
-    /// it a TIME, so that stays the error it was; a date or string becomes a timestamp first.
+    /// Spark has no `EPOCH` field. `UNIX_MICROS` reads what is certainly a date or a timestamp, one
+    /// without a zone as such: Spark's `TIMESTAMP` would move it into the session's time zone.
     fn epoch_sql(&mut self, id: NodeId) -> Result<Option<String>, super::SqlglotError> {
         let Some((_, value)) = self.date_field(id) else {
             return Ok(None);
         };
-        if !self.exact_fraction(id, false) {
-            self.unsupported("EPOCH is only translated where its value is used as it is")?;
+        let Some(typed) = self.unparen(Some(value)) else {
+            return Ok(None);
+        };
+        let date = self.ast.is_type(typed, &[DType::DATE]);
+        let timestamps = [DType::TIMESTAMPNTZ, DType::TIMESTAMPTZ, DType::TIMESTAMPLTZ];
+        if !(date || self.ast.is_type(typed, &timestamps)) || !self.exact_fraction(id, false) {
+            self.unsupported(
+                "EPOCH is only translated for a date or timestamp of known type, used as it is",
+            )?;
             return Ok(None);
         }
-        let value = self.operand(value)?;
-        let seconds = format!("UNIX_MICROS({value} + INTERVAL '0' SECOND) / 1000000");
+        let mut value = self.sql(typed)?;
+        if date {
+            value = format!("CAST({value} AS TIMESTAMP_NTZ)");
+        }
+        let seconds = format!("UNIX_MICROS({value}) / 1000000");
         let operand = self.ast[id]
             .parent
             .is_some_and(|parent| self.ast.is_any(parent, &[Kind::Binary, Kind::Unary]));
