@@ -250,7 +250,8 @@ pub(super) fn column_unit_trunc(p: &mut Parser, args: &[NodeId]) -> Option<NodeI
     if !p.ast.is(unit, Kind::Column) {
         return None;
     }
-    if is_bare_unit(p, unit) {
+    // a plural is a column: `date_trunc(days, t)`
+    if is_bare_unit(p, unit) && !p.ast.name(unit).to_ascii_uppercase().ends_with('S') {
         return None;
     }
     Some(helpers::anonymous(
