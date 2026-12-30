@@ -1057,3 +1057,18 @@ def test_two_queries_of_one_piece_are_two_statements(sql):
 )
 def test_one_statement_of_several_queries(sql):
     assert len(trees(sql)) == 1
+
+
+@pytest.mark.parametrize("level", [ferrosql.ErrorLevel.IMMEDIATE, ferrosql.ErrorLevel.IGNORE])
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "SELECT CASE WHEN @a = 1 THEN 2;",
+        "BEGIN SELECT 1;\nGO",
+        "CREATE PROCEDURE p AS SELECT (;\nGO",
+        "UPDATE t SET;",
+    ],
+)
+def test_what_is_left_open_hides_no_later_statement(bad, level):
+    pieces = list(ferrosql.iter_statements(f"{bad}\nDROP TABLE u;", "tsql", error_level=level))
+    assert [tree.sql("tsql") for tree in pieces[-1].expressions if tree][-1] == "DROP TABLE u"

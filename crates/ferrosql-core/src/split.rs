@@ -273,21 +273,31 @@ impl<R: BufRead> Statements<R> {
             // SQLite reads a bare `END` by the `CREATE TRIGGER` before it: one piece up to there
             let sqlite = self.dialect.data.parser == ParserClass::SQLite;
             let (mut from, mut trigger) = (0, false);
-            // T-SQL's blocks and `CASE`s still open, and a module before its `GO`: their `;` end
-            // no statement
-            let (tsql, mut open, mut module) = (self.dialect.is_tsql(), 0_usize, false);
+            // T-SQL's blocks still open, and a module before its `GO`: their `;` end no statement
+            let tsql = self.dialect.is_tsql();
+            let (mut open, mut cases, mut module) = (0_usize, 0_usize, false);
             for (at, token) in tokens.iter().enumerate() {
                 let next = tokens.get(at + 1).map(|next| next.token_type);
                 if tsql {
                     match token.token_type {
                         TokenType::BEGIN if !is_word(&tokens, at + 1, NOT_BLOCKS) => open += 1,
-                        TokenType::CASE => open += 1,
+                        TokenType::CASE => cases += 1,
+                        TokenType::END if cases > 0 => cases -= 1,
                         TokenType::END if !is_word(&tokens, at + 1, &["CONVERSATION"]) => {
                             open = open.saturating_sub(1);
                         }
+                        // No `CASE` holds one: a `CASE` without its `END` keeps no `;`
+                        TokenType::SEMICOLON => cases = 0,
                         _ => {}
                     }
-                    module = defines_module(&tokens, at) || module && !is_go(&tokens, at);
+                    if is_go(&tokens, at) {
+                        // The batch ends, so does what is open: the next one is a piece of its own
+                        if (open > 0 || module) && (at + 2 < tokens.len() || complete) {
+                            ends.push(at);
+                        }
+                        (open, cases, module) = (0, 0, false);
+                    }
+                    module |= defines_module(&tokens, at);
                 }
                 // Runs of semicolons stay together: comments between them belong to the first
                 if token.token_type == TokenType::SEMICOLON
