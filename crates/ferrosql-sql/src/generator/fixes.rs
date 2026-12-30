@@ -2236,37 +2236,38 @@ impl Generator {
                 .is_some_and(|to| self.ast.is_type(to, &INTEGER_TYPES))
     }
 
-    /// What kind of number `id` is, as far as the statement and known types show it.
+    /// What kind of number `id` is, as far as the statement and known types show it. The same
+    /// for both directions, so that a cast is changed on the way back only if it was on the way
+    /// out.
     #[recursive::recursive]
-    fn number(&self, id: NodeId, spark: bool) -> Number {
+    fn number(&self, id: NodeId) -> Number {
         if self.ast.is_type(id, &[DType::DECIMAL]) {
-            return Number::Decimal;
+            return Number::DECIMAL;
         }
         if self.ast.is_type(id, &[DType::DOUBLE, DType::FLOAT]) {
-            return Number::Double;
+            return Number::DOUBLE;
         }
         if self.ast.is_type(id, &INTEGER_TYPES) {
-            return Number::Whole;
+            return Number::WHOLE;
         }
         let part = |key| {
             self.ast
                 .child(id, key)
-                .map_or(Number::Whole, |part| self.number(part, spark))
+                .map_or(Number::WHOLE, |part| self.number(part))
         };
         let all = |key| match self.ast.get(id, key) {
             Value::List(nodes) => nodes
                 .iter()
                 .filter_map(Value::as_node)
-                .fold(Number::Whole, |all, node| {
-                    all.with(self.number(node, spark))
-                }),
-            _ => Number::Whole,
+                .fold(Number::WHOLE, |all, node| all.with(self.number(node))),
+            _ => Number::WHOLE,
         };
         match self.ast[id].kind {
-            Kind::Literal if self.ast.is_string(id) => Number::Unknown,
-            Kind::Literal if self.ast.name(id).contains(['e', 'E']) => Number::Double,
-            Kind::Literal if self.ast.name(id).contains('.') => Number::Decimal,
-            Kind::Literal | Kind::Null | Kind::Length | Kind::Count | Kind::Rint => Number::Whole,
+            Kind::Literal if self.ast.is_string(id) => Number::UNKNOWN,
+            Kind::Literal if self.ast.name(id).contains(['e', 'E']) => Number::DOUBLE,
+            Kind::Literal if self.ast.name(id).contains('.') => Number::DECIMAL,
+            Kind::Literal | Kind::Null | Kind::Length | Kind::Count => Number::WHOLE,
+            Kind::Rint => Number::WHOLE.in_double(true),
             Kind::Paren
             | Kind::Neg
             | Kind::Abs
@@ -2278,18 +2279,16 @@ impl Generator {
             | Kind::Max
             | Kind::Min
             | Kind::Nullif => part("this"),
-            // without digits Spark's result is whole, DuckDB's keeps the type of a fraction
-            Kind::Round | Kind::Floor | Kind::Ceil | Kind::Trunc
-                if spark && self.ast.child(id, "decimals").is_none() =>
-            {
-                Number::Whole
+            // without digits the result is whole, of the type of what was rounded
+            Kind::Round | Kind::Trunc if self.ast.child(id, "decimals").is_none() => {
+                Number::WHOLE.in_double(part("this").double)
             }
-            Kind::Round | Kind::Trunc => part("this"),
-            // and DuckDB's of an integer is a DOUBLE
-            Kind::Floor | Kind::Ceil => match part("this") {
-                Number::Whole => Number::Double,
-                of => of,
-            },
+            // and DuckDB's `floor` of an integer is a DOUBLE
+            Kind::Floor | Kind::Ceil if self.ast.child(id, "decimals").is_none() => {
+                let of = part("this");
+                Number::WHOLE.in_double(of.double || of.fraction == Fraction::Whole)
+            }
+            Kind::Round | Kind::Trunc | Kind::Floor | Kind::Ceil => part("this"),
             Kind::Div
             | Kind::Avg
             | Kind::Sqrt
@@ -2303,55 +2302,55 @@ impl Generator {
             | Kind::StddevPop
             | Kind::StddevSamp
             | Kind::Variance
-            | Kind::VariancePop => Number::Double,
-            // DuckDB's `//`, which `DIV` becomes, keeps the fraction of fractions
-            Kind::Add | Kind::Sub | Kind::Mul | Kind::Mod | Kind::IntDiv => {
-                part("this").with(part("expression"))
+            | Kind::VariancePop => Number::DOUBLE,
+            Kind::Add | Kind::Sub | Kind::Mul | Kind::Mod => part("this").with(part("expression")),
+            // `DIV` becomes DuckDB's `//`, which keeps the fraction of fractions, in a DOUBLE
+            Kind::IntDiv => {
+                let both = part("this").with(part("expression"));
+                both.in_double(both.double || both.fraction == Fraction::Visible)
             }
             Kind::Coalesce | Kind::Greatest | Kind::Least => part("this").with(all("expressions")),
             Kind::Case => all("ifs").with(part("default")),
             Kind::If => part("true").with(part("false")),
             Kind::TimeToUnix if self.ast[id].meta.get(FROM_DUCKDB).truthy() => {
                 match self.parses_whole_seconds(self.ast.child(id, "this")) {
-                    true => Number::Whole,
-                    false => Number::Double,
+                    true => Number::WHOLE,
+                    false => Number::DOUBLE,
                 }
             }
             // doubled parentheses nest one subquery in another
             Kind::Subquery => match self.ast.child(id, "this") {
                 Some(query) if self.ast.is(query, Kind::Select) => {
                     match self.ast.expressions(query) {
-                        &[Value::Node(only)] => self.number(only, spark),
-                        _ => Number::Unknown,
+                        &[Value::Node(only)] => self.number(only),
+                        _ => Number::UNKNOWN,
                     }
                 }
                 _ => part("this"),
             },
-            // DuckDB's keeps the type
             Kind::Anonymous if self.ast.name(id).eq_ignore_ascii_case("ROUND_EVEN") => {
-                match self.ast.expressions(id).first().and_then(Value::as_node) {
-                    Some(value) => self.number(value, spark),
-                    None => Number::Unknown,
+                match self.ast.expressions(id) {
+                    [value, places] => {
+                        let of = value
+                            .as_node()
+                            .map_or(Number::UNKNOWN, |value| self.number(value));
+                        match places.as_node().map(|places| self.ast.name(places)) {
+                            Some("0") => Number::WHOLE.in_double(of.double),
+                            _ => of,
+                        }
+                    }
+                    _ => Number::UNKNOWN,
                 }
             }
             Kind::Extract | Kind::Anonymous => match self.date_field(id) {
-                Some((field, _)) if field == "epoch" => Number::Double,
-                Some((field, _)) if !SECONDS.contains(&field.as_str()) => Number::Whole,
+                Some((field, _)) if field == "epoch" => Number::DOUBLE,
+                Some((field, _)) if !SECONDS.contains(&field.as_str()) => Number::WHOLE,
                 // Spark's seconds have the fraction
-                Some(_) if self.ast[id].meta.get(FROM_SPARK).truthy() => Number::Decimal,
-                Some(_) => Number::Whole,
-                None => Number::Unknown,
+                Some(_) if self.ast[id].meta.get(FROM_SPARK).truthy() => Number::DECIMAL,
+                Some(_) => Number::WHOLE,
+                None => Number::UNKNOWN,
             },
-            _ => Number::Unknown,
-        }
-    }
-
-    /// Rounded to a whole number, whatever its type: nothing is left for a cast to round.
-    fn is_rounded(&self, value: NodeId) -> bool {
-        match self.ast[value].kind {
-            Kind::Round | Kind::Floor | Kind::Ceil => self.ast.child(value, "decimals").is_none(),
-            Kind::Anonymous => self.ast.name(value).eq_ignore_ascii_case("ROUND_EVEN"),
-            _ => false,
+            _ => Number::UNKNOWN,
         }
     }
 
@@ -2391,26 +2390,24 @@ impl Generator {
                 && self
                     .date_field(value)
                     .is_some_and(|(field, _)| SECONDS.contains(&field.as_str()));
-            match self.number(value, true) {
-                // the whole `second` which DuckDB has is what the cast would give
-                Number::Decimal | Number::Double | Number::Fraction if !second => (value, "TRUNC"),
-                _ => return Ok(None),
-            }
-        } else if truncation {
-            // `CAST` of Spark truncates by itself
-            let Some(inner) = self.ast.child(value, "this") else {
+            // the whole `second` which DuckDB has is what the cast would give
+            if second || self.number(value).fraction != Fraction::Visible {
                 return Ok(None);
-            };
-            (inner, "")
-        } else if self.is_rounded(value) {
-            return Ok(None);
-        } else {
-            match self.number(value, false) {
-                // an unknown type beside a DECIMAL is more often a DECIMAL or a whole number
-                Number::Decimal | Number::Fraction => (value, "ROUND"),
-                Number::Double => (value, "RINT"),
-                _ => return Ok(None),
             }
+            (value, "TRUNC")
+        } else if let Some(inner) = self.ast.child(value, "this").filter(|&inner| {
+            // `CAST` of Spark truncates by itself; of an unknown fraction the way back would
+            // not know that it has to
+            truncation && self.number(inner).fraction == Fraction::Visible
+        }) {
+            (inner, "")
+        } else {
+            let number = self.number(value);
+            if number.fraction != Fraction::Visible {
+                return Ok(None);
+            }
+            // an unknown type beside a DECIMAL is more often a DECIMAL or a whole number
+            (value, if number.double { "RINT" } else { "ROUND" })
         };
         let cast = match self.ast.is(id, Kind::TryCast) {
             true => "TRY_CAST",
@@ -2501,29 +2498,40 @@ impl Generator {
     }
 }
 
-#[derive(Clone, Copy)]
-enum Number {
-    /// Nothing shows a fraction.
-    Unknown,
+#[derive(Clone, Copy, PartialEq, PartialOrd)]
+enum Fraction {
     Whole,
-    Decimal,
-    Double,
-    /// A fraction, whether DECIMAL or DOUBLE is not known.
-    Fraction,
+    /// Nothing shows one.
+    Unknown,
+    Visible,
+}
+
+#[derive(Clone, Copy)]
+struct Number {
+    fraction: Fraction,
+    double: bool,
 }
 
 impl Number {
+    const WHOLE: Self = Self::new(Fraction::Whole, false);
+    const UNKNOWN: Self = Self::new(Fraction::Unknown, false);
+    const DECIMAL: Self = Self::new(Fraction::Visible, false);
+    const DOUBLE: Self = Self::new(Fraction::Visible, true);
+
+    const fn new(fraction: Fraction, double: bool) -> Self {
+        Self { fraction, double }
+    }
+
+    fn in_double(self, double: bool) -> Self {
+        Self::new(self.fraction, double)
+    }
+
     fn with(self, other: Self) -> Self {
-        match (self, other) {
-            (Self::Double, _) | (_, Self::Double) => Self::Double,
-            (Self::Fraction, _)
-            | (_, Self::Fraction)
-            | (Self::Decimal, Self::Unknown)
-            | (Self::Unknown, Self::Decimal) => Self::Fraction,
-            (Self::Decimal, _) | (_, Self::Decimal) => Self::Decimal,
-            (Self::Unknown, _) | (_, Self::Unknown) => Self::Unknown,
-            _ => Self::Whole,
-        }
+        let fraction = match self.fraction > other.fraction {
+            true => self.fraction,
+            false => other.fraction,
+        };
+        Self::new(fraction, self.double || other.double)
     }
 }
 

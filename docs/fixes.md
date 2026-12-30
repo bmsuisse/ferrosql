@@ -352,10 +352,13 @@ reads differently. No `FIXES` entry.
   still a TIME, which `UNIX_MICROS` rejects.
 - A fraction cast to an integer: Spark and Databricks truncate, DuckDB and PostgreSQL round (a DECIMAL half
   away from zero, a DOUBLE half to even). `CAST`, `TRY_CAST`, `INT(x)` and `x::BIGINT` of a visibly fractional
-  value become `CAST(TRUNC(x) AS INT)`, and DuckDB's become `ROUND` or `RINT`. Spark's `rint` is
-  `ROUND_EVEN(x, 0)`. Limits: a column or function of unknown type is left as it is, without a warning, and
-  so is a string such as `'12.75'`, which Spark rejects and DuckDB rounds. DuckDB's decimal combined with an
-  unknown `x`, as in `x * 2.5`, is rounded as a DECIMAL: a DOUBLE `x` differs at an exact half.
+  value become `CAST(TRUNC(x) AS INT)`, and DuckDB's become `ROUND` or `RINT`; what `ROUND`, `FLOOR`, `CEIL`
+  or `TRUNC` without digits gives is whole. Spark's `rint` is `ROUND_EVEN(CAST(x AS DOUBLE), 0)`.
+  Limits: a cast of an untyped fractional column (or function of unknown type) is left as it is, without a
+  warning, so DuckDB rounds where Spark truncates. A schema solves it: `qualify` the tree and
+  `annotate_types` it with the schema before writing it. So is a string such as `'12.75'`, which Spark rejects
+  and DuckDB rounds. DuckDB's decimal combined with an unknown `x`, as in `x * 2.5`, is rounded as a DECIMAL:
+  a DOUBLE `x` differs at an exact half.
   <https://docs.databricks.com/aws/en/sql/language-manual/functions/cast>
   <https://duckdb.org/docs/current/sql/data_types/typecasting>
 - The index of a lambda, `(x, i) -> ..` in `filter` and `transform`, starts at 0 in Spark and Databricks and at 1 in

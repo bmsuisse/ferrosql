@@ -532,8 +532,8 @@ def test_integer_cast_truncates_as_spark_does(sql, value):
 def test_integer_cast_rounds_as_duckdb_does(sql, written):
     out = spark(f"SELECT {sql} FROM t")
     assert out == f"SELECT {written} FROM t"
-    # and the way back says the same
-    assert spark(duck(out)) == out
+    # and the way back says the same to DuckDB
+    assert duck(spark(duck(out))) == duck(out)
 
 
 @pytest.mark.parametrize(
@@ -623,3 +623,34 @@ def test_seconds_in_a_tree_the_generator_builds_keep_the_fraction(seconds):
 
 def test_seconds_of_try_divide_are_whole():
     assert "MICROSECOND" not in duck("SELECT try_divide(extract(second from ts), 1) DIV 10 FROM t")
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "CAST(b + ROUND(2.5) AS INT)",
+        "CAST(b + FLOOR(2.5) AS INT)",
+        "CAST(b + CEIL(n / 2) AS INT)",
+        "CAST(b * FLOOR(n) AS INT)",
+        "CAST(b + FLOOR(7) AS INT)",
+    ],
+)
+def test_integer_cast_is_not_changed_only_on_the_way_back(sql):
+    there = duck(f"SELECT {sql} FROM t")
+    assert there.count("TRUNC(") == 0
+    back = spark(there)
+    assert "RINT(" not in back and back.count("ROUND(") == sql.count("ROUND(")
+
+
+@pytest.mark.parametrize("sql", ["CAST(TRUNC(x) AS INT)", "CAST(TRUNC(x + y) AS BIGINT)"])
+def test_trunc_of_an_unknown_fraction_survives_the_round_trip(sql):
+    there = spark(f"SELECT {sql} FROM t")
+    assert "BIGINT" in duck(there)
+
+
+@pytest.mark.parametrize(
+    "sql",
+    ["CAST(IF(TRUE, 0.5, -1.7 // 2) AS INT)", "CAST(7.5 // 1 AS INT)", "CAST(a // 2.5 AS INT)"],
+)
+def test_integer_division_of_fractions_is_a_double(sql):
+    assert "CAST(RINT(" in spark(f"SELECT {sql} FROM t")
