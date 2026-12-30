@@ -193,6 +193,10 @@ impl Parser {
         comments: Vec<String>,
     ) -> Res {
         let id = make!(self.ast, kind, this, expression);
+        // Spark's `DIV` truncates a fraction, DuckDB's `//` keeps it
+        if kind == Kind::IntDiv {
+            self.note_spark(id);
+        }
         self.finish(id, comments).map(Some)
     }
 

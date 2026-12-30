@@ -284,6 +284,7 @@ fn build_int_div(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
         this = operand(this),
         expression = operand(expression)
     );
+    p.note_spark(div);
     Ok(make!(p.ast, Kind::Paren, this = div))
 }
 

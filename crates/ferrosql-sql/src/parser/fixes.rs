@@ -109,7 +109,7 @@ const WORD_READINGS: &[Readings] = &[
 
 impl Parser {
     /// Marks what Spark or Databricks wrote, a call or a type.
-    pub(super) fn note_spark(&mut self, node: NodeId) {
+    pub(crate) fn note_spark(&mut self, node: NodeId) {
         if matches!(self.dialect.data.name, "spark" | "databricks") {
             self.ast[node].meta.insert(FROM_SPARK.into(), true);
         }

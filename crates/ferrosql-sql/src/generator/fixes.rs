@@ -1779,6 +1779,9 @@ impl Generator {
                 Ok(None)
             }
             Kind::Rint if self.ast[id].meta.get(FROM_SPARK).truthy() => self.rint_sql(id),
+            Kind::IntDiv if self.ast[id].meta.get(FROM_SPARK).truthy() => {
+                self.truncated_int_div(id)
+            }
             Kind::Extract | Kind::Anonymous if self.ast[id].meta.get(FROM_SPARK).truthy() => {
                 self.spark_date_part(id)
             }
@@ -2652,6 +2655,8 @@ impl Generator {
             | Kind::ToDouble
             | Kind::ToNumber => Number::DOUBLE,
             Kind::Add | Kind::Sub | Kind::Mul | Kind::Mod => part("this").with(part("expression")),
+            // Spark's `DIV` is written truncated
+            Kind::IntDiv if self.ast[id].meta.get(FROM_SPARK).truthy() => Number::WHOLE,
             // `DIV` becomes DuckDB's `//`, which keeps the fraction of fractions, in a DOUBLE
             Kind::IntDiv => {
                 let both = part("this").with(part("expression"));
@@ -2703,6 +2708,20 @@ impl Generator {
             },
             _ => Number::UNKNOWN,
         }
+    }
+
+    /// Spark's `DIV` gives a BIGINT also of fractions, which DuckDB's `//` keeps.
+    fn truncated_int_div(&mut self, id: NodeId) -> Result<Option<String>, super::SqlglotError> {
+        let operand = |key| {
+            self.ast
+                .child(id, key)
+                .map_or(Number::WHOLE, |part| self.number(part))
+        };
+        if operand("this").with(operand("expression")).fraction != Fraction::Visible {
+            return Ok(None);
+        }
+        let sql = self.intdiv_sql(id)?;
+        Ok(Some(format!("CAST(TRUNC({sql}) AS BIGINT)")))
     }
 
     /// `rint` gives a DOUBLE, `ROUND_EVEN` the type of its argument.
