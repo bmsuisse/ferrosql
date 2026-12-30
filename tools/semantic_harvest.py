@@ -161,8 +161,8 @@ def text(value, nested=False):
 
 
 def squeezed(line):
-    """Spaces, the quotes around a nested string and the arrow of a map are spelling."""
-    return re.sub(r'["\s]+', "", line).replace("->", ":")
+    """Spaces, the case of NULL, the quotes around a nested string and the arrow of a map are spelling."""
+    return re.sub(r'["\s]+', "", line).replace("->", ":").replace("NULL", "null")
 
 
 def matches(rows, expected):
@@ -188,7 +188,7 @@ def against_printed(engines, sql, expected):
         return "not-testable", "the translation reads a table or calls outside"
     status, value = engines.run("duckdb", there[0])
     if status == "error":
-        return "known-different", value
+        return "target-error", value
     if matches(value, expected):
         return "same", ""
     return "known-different", f"documented {expected[:2]}, DuckDB gives {value[:2]!r}"[:200]
@@ -238,14 +238,14 @@ def main():
     totals, failures = collections.defaultdict(collections.Counter), {}
     for kind, source, name, sql, expected, status, reason in run():
         totals[kind][status] += 1
-        if status in ("known-different", "refused"):
+        if status in ("known-different", "target-error", "refused"):
             key = hashlib.sha256(json.dumps([kind, sql, expected]).encode()).hexdigest()[:12]
             entry = {"id": key, "kind": kind, "function": name, "status": status, "source": source}
             failures[key] = entry, sql, reason
     for kind, counts in totals.items():
         print(f"{kind}: {dict(counts)}")
     old = [json.loads(line) for line in KNOWN.read_text().splitlines()] if KNOWN.exists() else []
-    known = {entry["id"] for entry in old}
+    known = {entry["id"]: entry["status"] for entry in old}
     if "--show" in sys.argv:
         for entry, sql, reason in list(failures.values())[: int(sys.argv[sys.argv.index("--show") + 1])]:
             print(f"{entry['kind']} {entry['function']}: {sql[:120]} | {reason[:160]}")
@@ -253,10 +253,15 @@ def main():
         lines = sorted((entry for entry, _, _ in failures.values()), key=lambda e: (e["kind"], e["function"], e["id"]))
         KNOWN.write_text("".join(json.dumps(entry) + "\n" for entry in lines))
         return
-    new = [failures[key] for key in failures.keys() - known]
+    # a loud failure which became a wrong result is new too
+    new = [
+        found
+        for key, found in failures.items()
+        if key not in known or found[0]["status"] == "known-different" != known[key]
+    ]
     for entry, sql, reason in new[:50]:
         print(f"NEW {entry['kind']} {entry['function']} ({entry['source']}): {sql[:120]} | {reason[:160]}")
-    print(f"{len(failures)} failures, {len(new)} new, {len(known - failures.keys())} gone")
+    print(f"{len(failures)} failures, {len(new)} new, {len(known.keys() - failures.keys())} gone")
     sys.exit(bool(new))
 
 
