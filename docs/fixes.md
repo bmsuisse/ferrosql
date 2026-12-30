@@ -247,6 +247,9 @@ sqlglot does the same as before these fixes in every case (`tests/hardening/test
 
 - A comment on the `(` of a CTE, `IN`, `EXISTS`, `ARRAY`, `WITH` or set operation query moves to the query's first word
   instead of being lost. Still lost before `VALUES` and a `FROM` first query.
+- A second pass writes what the first did (#24): a comment after `(` which opens a set operation belongs to its first
+  `SELECT`, one between the last CTE and the query to the query, one before `,` follows the joined table, and those of
+  `ARRAY[..]` and `{..}` are kept. `tests/hardening/test_hardening_comments.py` lists what still differs.
 - A comment after a word of a set operator (`UNION ALL`, `EXCEPT DISTINCT`, `UNION BY NAME`) stays: after `ALL` or
   `BY NAME` it goes to the following `SELECT`, otherwise before the operator. On one line, the comment of the query
   after a bare or `DISTINCT` operator goes before the operator too, where the next read would put it.

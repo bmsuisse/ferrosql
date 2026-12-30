@@ -867,6 +867,12 @@ impl Parser {
             self.match_text_seq(&["MATERIALIZED"]).then_some(true)
         };
         let this = self.parse_wrapped(false, |parser| parser.parse_statement())?;
+        // After the last CTE the comment on `)` belongs to the query, as one on its own line does
+        if !self.prev_comments.is_empty()
+            && !matches!(self.curr_type(), TokenType::COMMA | TokenType::SENTINEL)
+        {
+            self.comments_to_current();
+        }
         let id = create_compact(
             &mut self.ast,
             Kind::CTE,

@@ -466,6 +466,7 @@ impl Parser {
         self.reach("_parse_join");
         let flags = self.flags;
         if self.match_(TokenType::COMMA) {
+            let comments = self.prev_comments.clone();
             let table = self.try_parse(false, Option::is_some, |parser| {
                 parser.parse_table(TableArgs {
                     alias_tokens,
@@ -476,6 +477,7 @@ impl Parser {
                 return Ok(None);
             };
             let join = node!(self, Kind::Join, this = table)?;
+            self.ast.add_comments(join, &comments, false);
             if flags.joins_have_equal_precedence {
                 self.ast.set(join, "kind", "CROSS");
             }

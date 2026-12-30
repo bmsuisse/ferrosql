@@ -776,7 +776,9 @@ impl Generator {
             let mut out = String::with_capacity(this_sql.len() + 2);
             out.push_str(if applied { " " } else { ", " });
             out.push_str(&this_sql);
-            return Ok(out);
+            // a comment in front of the `,` would be read as one of the table before it
+            let comments = std::mem::take(&mut self.ast[id].comments);
+            return Ok(self.comment_with(out, None, &comments, false));
         }
 
         if let Some(join_op) = join_op.filter(|join_op| !join_op.is_empty()) {
