@@ -580,16 +580,18 @@ pub(crate) fn starter(tokens: &[Token], i: usize) -> Option<&'static str> {
         "FETCH" => {
             is(tokens, i + 2, "FROM") || !(is(tokens, i + 3, "ROWS") || is(tokens, i + 3, "ROW"))
         }
-        // Not reserved: with its number, or alone after a `;`, a block's start or on a line of its
-        // own, as `FROM t throw` names the table
+        // Not reserved: with its number, or alone where it names nothing, unlike in `SELECT throw`
+        // and `FROM t throw`
         "THROW" => {
-            let own = i == 0 || tokens[i - 1].line < token.line || {
-                use TokenType::{BEGIN, END, SEMICOLON};
-                matches!(tokens[i - 1].token_type, SEMICOLON | BEGIN | END)
-                    || is(tokens, i - 1, "CATCH")
-            };
-            next.map_or(own, |next| match next.token_type {
-                TokenType::SEMICOLON | TokenType::END => own,
+            use TokenType::{ALIAS, BEGIN, COMMA, END, FROM, JOIN, SELECT, SEMICOLON};
+            let names =
+                |at: usize| matches!(tokens[at].token_type, ALIAS | COMMA | FROM | JOIN | SELECT);
+            let alias = i > 0
+                && !matches!(tokens[i - 1].token_type, BEGIN | END | SEMICOLON)
+                && (names(i - 1)
+                    || i > 1 && (names(i - 2) || tokens[i - 2].token_type == TokenType::DOT));
+            next.map_or(!alias, |next| match next.token_type {
+                SEMICOLON | END => !alias,
                 TokenType::NUMBER => true,
                 _ => next.text.as_bytes().first() == Some(&b'@'),
             })

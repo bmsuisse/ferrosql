@@ -1078,3 +1078,8 @@ def test_what_is_left_open_hides_no_later_statement(bad, level):
 def test_throw_may_name_a_table(sql):
     [tree] = trees(sql)
     assert [table.alias for table in tree.find_all(exp.Table)] == ["throw"]
+
+
+@pytest.mark.parametrize("before", ["RETURN 1", "DECLARE @a INT", "FETCH NEXT FROM c INTO @x", "IF EXISTS (SELECT 1) PRINT 'x'"])
+def test_a_bare_throw_needs_no_semicolon_before_it(before):
+    assert "THROW" in [command.this.upper() for tree in trees(f"{before} THROW;") for command in tree.find_all(exp.Command)]
