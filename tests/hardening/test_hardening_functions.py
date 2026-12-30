@@ -592,3 +592,34 @@ def test_rint_rounds_the_fraction_of_seconds(sql, value):
 def test_integer_cast_beside_round_even_of_a_double_rounds_half_to_even():
     written = spark("SELECT CAST(greatest(round_even(CAST(a AS DOUBLE), 0), 0.5) AS INT) FROM t")
     assert "CAST(RINT(GREATEST(" in written
+
+
+@pytest.mark.parametrize(
+    "seconds",
+    [
+        "if(true, extract(second from ts), 0)",
+        "nvl2(ts, extract(second from ts), 0)",
+        "decode(1, 1, extract(second from ts), 0)",
+    ],
+)
+def test_seconds_in_a_tree_the_generator_builds_are_whole(seconds):
+    # an integer division of the fraction would keep it
+    out = duck(f"SELECT {seconds} DIV 10 FROM {SECONDS}")
+    assert duckdb.sql(out).fetchall() == [(5,)]
+
+
+@pytest.mark.parametrize(
+    "seconds",
+    [
+        "if(true, extract(second from ts), 0)",
+        "nvl2(ts, extract(second from ts), 0)",
+        "decode(1, 1, extract(second from ts), 0)",
+    ],
+)
+def test_seconds_in_a_tree_the_generator_builds_keep_the_fraction(seconds):
+    out = duck(f"SELECT {seconds} FROM {SECONDS}")
+    assert float(duckdb.sql(out).fetchall()[0][0]) == 59.999
+
+
+def test_seconds_of_try_divide_are_whole():
+    assert "MICROSECOND" not in duck("SELECT try_divide(extract(second from ts), 1) DIV 10 FROM t")

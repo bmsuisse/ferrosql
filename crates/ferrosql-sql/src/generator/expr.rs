@@ -1671,7 +1671,10 @@ impl Generator {
     pub fn if_sql(&mut self, id: NodeId) -> Sql {
         self.reach("if_sql");
         let default = self.ast.get(id, "false").clone();
+        // the CASE takes over `id`, so its place has to be read first
+        let parent = self.ast[id].parent;
         let case = make!(self.ast, Kind::Case, ifs = vec![id], default);
+        self.ast[case].parent = parent;
         self.case_sql(case)
     }
 
@@ -2845,14 +2848,20 @@ impl Generator {
         let condition = self.ast.binop(d, Kind::NEQ, &Convert::Node(zero), false);
         let quotient = self.ast.binop(n, Kind::Div, &Convert::Node(d), false);
         let null = make!(self.ast, Kind::Null);
-        self.generated(
+        let if_ = make!(
+            self.ast,
             Kind::If,
-            [
-                ("this", condition.into()),
-                ("true", quotient.into()),
-                ("false", null.into()),
-            ],
-        )
+            this = condition,
+            true = quotient,
+            false = null
+        );
+        self.in_place_of(if_, id);
+        self.sql(if_)
+    }
+
+    /// `new` is written instead of `id`: what is around it is what is around `id`.
+    fn in_place_of(&mut self, new: NodeId, id: NodeId) {
+        self.ast[new].parent = self.ast[id].parent;
     }
 
     fn wrapped_binary(&mut self, node: NodeId) -> NodeId {
@@ -3330,6 +3339,7 @@ impl Generator {
         if let Some(otherwise) = self.ast.child(id, "false") {
             self.ast.else_(case, otherwise, false);
         }
+        self.in_place_of(case, id);
         self.sql(case)
     }
 
@@ -3888,10 +3898,9 @@ impl Generator {
             ifs.push(make!(self.ast, Kind::If, this = condition, true = result));
         }
         let default = (rest.len() % 2 == 1).then(|| rest[rest.len() - 1]);
-        self.generated(
-            Kind::Case,
-            [("ifs", ifs.into()), ("default", default.into())],
-        )
+        let case = make!(self.ast, Kind::Case, ifs = ifs, default = default);
+        self.in_place_of(case, id);
+        self.sql(case)
     }
 
     // py: generator.py::Generator.semanticview_sql

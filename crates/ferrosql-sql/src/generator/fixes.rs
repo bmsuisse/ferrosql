@@ -2166,7 +2166,10 @@ impl Generator {
             }
             node = above;
         }
-        true
+        // no parent does not tell that nothing is around: the generator builds such trees, a
+        // `CASE` for `IF`
+        let queries = [Kind::Select, Kind::Union, Kind::Intersect, Kind::Except];
+        self.ast.is_any(node, &queries)
     }
 
     /// `reaches_as_is`, and the same for every like field of a SELECT which groups by one: the
