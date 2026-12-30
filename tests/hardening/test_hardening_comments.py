@@ -27,6 +27,7 @@ KNOWN = {
     "WITH x /* a */ AS": "T-SQL names the columns of a CTE: the comment before the new `AS` moves behind it",
     "a NVARCHAR(100))": "no comment: DuckDB's `TEXT(100)` is written as `TEXT` the second time",
     "v ARRAY)": "no comment: DuckDB gets `[]` for a bare `ARRAY`, which cannot be read",
+    "TABLE dbo.t SWITCH TO": "a comment after `ALTER` of a statement kept as text is written before it as well, as in sqlglot",
     "ARRAY(/* why */ SELECT 1)": "no comment: Snowflake gets `[SELECT 1]`, which cannot be read",
 }
 
