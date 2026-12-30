@@ -133,14 +133,20 @@ impl Generator {
             return Some(self.zero_based_position_sql(id));
         }
         match (self.dialect.data.name, self.ast[id].kind) {
-            // a time window of Spark's, which buckets rows
-            (_, Kind::Anonymous)
-                if !self.class.lineage().contains(&GeneratorClass::Spark2)
-                    && ["WINDOW", "SESSION_WINDOW"]
-                        .iter()
-                        .any(|name| self.ast.name(id).eq_ignore_ascii_case(name)) =>
+            // a time window of Spark's, which buckets rows: the parser marks those calls
+            (name, Kind::Anonymous)
+                if !name.is_empty()
+                    && !self.class.lineage().contains(&GeneratorClass::Spark2)
+                    && self.marked(id, FROM_SPARK) =>
             {
                 if let Err(error) = self.unsupported("Spark's time windows are not supported") {
+                    return Some(Err(error));
+                }
+            }
+            // no engine takes one, which an emulated `DISTINCT ON` can ask for under `*`
+            (_, Kind::Window) if self.window_over_window(id) => {
+                let message = "A window function in a window definition is not supported";
+                if let Err(error) = self.unsupported(message) {
                     return Some(Err(error));
                 }
             }
@@ -298,19 +304,31 @@ impl Generator {
     }
 
     /// Databricks has temporary tables from 18.1 on, and not on dedicated clusters. So a `CTAS`
-    /// stays one where it was written for Databricks or that version is asked for, and is a view,
-    /// which runs everywhere, otherwise.
+    /// is one as the version asked for says, or without one where it was written for Databricks,
+    /// and a view, which runs everywhere, otherwise.
     pub(crate) fn keeps_temporary_table(&self, id: NodeId) -> bool {
         self.ast.child(id, "expression").is_none()
-            || self.marked(id, FROM_SPARK)
-            || self.given_version_from((18, 1, 0))
+            || match self.dialect.version.0 {
+                i64::MAX => self.marked(id, FROM_SPARK),
+                _ => self.given_version_from((18, 1, 0)),
+            }
+    }
+
+    fn window_over_window(&self, id: NodeId) -> bool {
+        let partitions = self.ast.get(id, "partition_by").items().iter();
+        partitions
+            .filter_map(Value::as_node)
+            .chain(self.ast.child(id, "order"))
+            .any(|key| {
+                let inner = self.ast.find(key, &[Kind::Window, Kind::Query], true);
+                inner.is_some_and(|inner| self.ast.is(inner, Kind::Window))
+            })
     }
 
     /// Databricks has no `IF NOT EXISTS` or `ON COMMIT` on a temporary table, which keeps its rows.
+    /// The view written instead of one has neither.
     fn fit_temporary_table(&mut self, id: NodeId) -> Result<(), SqlglotError> {
-        if !self.ast.text(id, "kind").eq_ignore_ascii_case("TABLE")
-            || !self.keeps_temporary_table(id)
-        {
+        if !self.ast.text(id, "kind").eq_ignore_ascii_case("TABLE") {
             return Ok(());
         }
         let Some(properties) = self.ast.child(id, "properties") else {
@@ -1604,6 +1622,7 @@ impl Generator {
 
     /// Spark's `v:a::STRING` is the string itself, while DuckDB's `->` keeps the JSON quotes. And
     /// `:` on a string gives a string, so `123` is no BOOLEAN there, as the number of a VARIANT is.
+    /// A column may be either, so that one stays `->`.
     fn unquote_variant_string(&mut self, id: NodeId) {
         let text = [DType::TEXT, DType::VARCHAR, DType::CHAR];
         let Some(to) = self.ast.child(id, "to") else {
@@ -1616,11 +1635,18 @@ impl Generator {
         }) else {
             return;
         };
-        let variant = self.ast.child(extract, "this").is_some_and(|source| {
-            self.ast.is(source, Kind::ParseJSON) || self.ast.is_type(source, &[DType::VARIANT])
-        });
+        // the operand of `:a:b` is that of `:a`
+        let mut source = self.ast.child(extract, "this");
+        while let Some(inner) = source.filter(|&inner| {
+            self.ast.is(inner, Kind::Paren)
+                || self.ast.is(inner, Kind::JSONExtract) && self.flag(inner, "variant_extract")
+        }) {
+            source = self.ast.child(inner, "this");
+        }
+        let string = source
+            .is_some_and(|source| self.ast.is_string(source) || self.ast.is_type(source, &text));
         // `[*]` gives a list, which `->>` would not write as JSON.
-        if !(self.ast.is_type(to, &text) || !variant && self.ast.is_type(to, &[DType::BOOLEAN]))
+        if !(self.ast.is_type(to, &text) || string && self.ast.is_type(to, &[DType::BOOLEAN]))
             || self
                 .ast
                 .find(extract, &[Kind::JSONPathWildcard], true)

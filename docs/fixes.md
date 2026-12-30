@@ -95,10 +95,10 @@ Newer Databricks and DuckDB syntax (`tests/hardening/test_hardening_syntax.py`).
 - A DuckDB `MAP {k: v}` is `MAP(k, v)` for Spark and Databricks. sqlglot writes `MAP STRUCT(..)`, or raises `ValueError` for a key that is not a name.
 - Databricks and Spark `UPDATE` and `MERGE` towards DuckDB drop the target table in front of `SET` and insert columns, which DuckDB rejects.
 - Databricks `v:a::STRING` is `v ->> '$.a'` in DuckDB: `->` keeps the JSON quotes.
-- A cast of `v:a` to `BOOLEAN` is `v ->> '$.a'` too: `:` on a string gives a string, so the number `123` is no
-  boolean (<https://docs.databricks.com/aws/en/sql/language-manual/functions/try_variant_get>). The number of a
-  `VARIANT` is one, so `PARSE_JSON(x):a` and `CAST(x AS VARIANT):a` keep `->`; a `VARIANT` column is not known
-  as one.
+- A cast of `v:a` to `BOOLEAN` is `v ->> '$.a'` too where `v` is certainly a string, a literal or a value of a string
+  type: `:` on a string gives a string, so the number `123` is no `BOOLEAN`
+  (<https://docs.databricks.com/aws/en/sql/language-manual/functions/try_variant_get>). Any other `v` may be a
+  `VARIANT`, whose number is one, so it keeps `->`, as in sqlglot.
 - `window` and `session_window` of Spark and Databricks are reported as unsupported elsewhere.
 - Spark and Databricks read `TABLE t`, alone, as a set-operation operand, or in parentheses, as a query. sqlglot reads a column `TABLE` with the alias `t`.
 - `IDENTIFIER(..)` names a table in DDL. sqlglot drops the argument of `DROP TABLE IDENTIFIER(:t)`.
@@ -182,8 +182,8 @@ them unless said otherwise. No `FIXES` entry:
   With a limit the order goes outside also under `SELECT *`: a key which cannot be written there (a column of one
   side of a join, an aggregate, a window) is a helper column. T-SQL rejects an `ORDER BY` left inside.
   Where alias column names move into a query (SQLite), a sort or `DISTINCT ON` key naming an old column follows.
-  A window cannot partition by another, so where a `DISTINCT ON` key names one, a query below computes it first
-  (not under `SELECT *`).
+  A window cannot hold another, so where a `DISTINCT ON` or sort key is or names one, a query below computes it
+  first. Under `SELECT *` it cannot, which is reported as unsupported.
 - [#9605](https://github.com/tobymao/sqlglot/issues/9605): `lineage` follows a column of `UNION BY NAME` by its
   name, and knows the columns only the right operand has, also below other set operations. It still raises, as
   sqlglot's tests pin, where the query asked about has a narrower right operand which lacks a column of the left one.
@@ -412,9 +412,9 @@ Statements which sqlglot changes without a word, kept by ferrosql:
 - Databricks adds no `USING` to a temporary table, which it rejects there. Temporary tables need Databricks Runtime
   18.1 or Databricks SQL, and dedicated clusters have none
   (<https://docs.databricks.com/aws/en/tables/temporary-tables>). So `CREATE TEMPORARY TABLE .. AS` stays a table where
-  it is Databricks SQL or `databricks, version=18.1` or later is asked for, and is a temporary view otherwise, as in
-  sqlglot. On such a table `ON COMMIT PRESERVE ROWS` is what it does anyway and is left out; `IF NOT EXISTS` is left
-  out and `ON COMMIT DELETE ROWS` kept, both reported as unsupported. Spark gets a temporary view as before.
+  `databricks, version=18.1` or later is asked for, or no version and it is Databricks SQL, and is a temporary view
+  otherwise, as in sqlglot. `ON COMMIT PRESERVE ROWS` is what either does anyway and is left out of a table;
+  `IF NOT EXISTS` and `ON COMMIT DELETE ROWS` are reported as unsupported. Spark gets a temporary view as before.
 - Databricks `INSERT .. REPLACE ON <condition>` (also `(query) [AS] alias`) and `INSERT WITH SCHEMA EVOLUTION`
   (<https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-syntax-dml-insert-into>). To DuckDB and
   PostgreSQL, `REPLACE ON | USING | WHERE` and `INSERT OVERWRITE` are reported as unsupported.

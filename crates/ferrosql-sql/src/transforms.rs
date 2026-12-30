@@ -332,13 +332,18 @@ pub fn eliminate_distinct_on(ast: &mut Ast, expression: NodeId) -> Res {
         return Ok(expression);
     }
     // `QUALIFY` filters the rows of which `DISTINCT ON` picks one: a query around it picks
-    // a window cannot partition by another: a key which names one reads it from the query below
+    // a window cannot hold another: where a key is or names one, a query below computes it
     let outputs = nodes(ast, expression, "expressions");
+    let mut keys = nodes(ast, on, "expressions");
+    if let Some(order) = ast.child(expression, "order") {
+        let ordered = nodes(ast, order, "expressions").into_iter();
+        keys.extend(ordered.filter_map(|ordered| ast.child(ordered, "this")));
+    }
     // under a star the hidden sort columns of that query would come out, so not there
     let windowed = !outputs.iter().any(|&output| ast.is_star(output))
-        && nodes(ast, on, "expressions").into_iter().any(|key| {
+        && keys.into_iter().any(|key| {
             let read = output_read(ast, key, &outputs);
-            read != key && ast.find(read, &[Kind::Window], true).is_some()
+            ast.find(read, &[Kind::Window], true).is_some()
         });
     if windowed || ast.get(expression, "qualify").truthy() {
         let selects = nodes(ast, expression, "expressions");
