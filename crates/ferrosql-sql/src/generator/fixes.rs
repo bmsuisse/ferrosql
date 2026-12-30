@@ -2854,6 +2854,15 @@ impl Generator {
             }
             (value, call)
         };
+        let mut cast = "CAST";
+        if self.ast.is(id, Kind::TryCast) {
+            match self.dialect.data.name {
+                "postgres" => self.unsupported(
+                    "TRY_CAST is unsupported. CAST may not return NULL on conversion failure.",
+                )?,
+                _ => cast = "TRY_CAST",
+            }
+        }
         let (value, to) = (self.sql(value)?, self.sql(to)?);
         Ok(Some(match call {
             "" => format!("{cast}({value} AS {to})"),
