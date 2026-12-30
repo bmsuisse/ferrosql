@@ -2520,13 +2520,10 @@ impl Generator {
                 | Kind::Order
                 | Kind::Group => {}
                 Kind::Concat | Kind::DPipe if text => {}
+                // the cast truncates or rounds as its source did (`integer_cast_sql`)
                 Kind::Cast | Kind::TryCast if self.is_integer_cast(above) => {
-                    // the cast truncates or rounds as its source did (`integer_cast_sql`); of
-                    // Spark's seconds alone, DuckDB's whole `second` is exactly that
                     let meta = &self.ast[above].meta;
-                    let direct = self.unparen(self.ast.child(above, "this")) == Some(id);
-                    return meta.get(FROM_DUCKDB).truthy()
-                        || meta.get(FROM_SPARK).truthy() && !direct;
+                    return meta.get(FROM_DUCKDB).truthy() || meta.get(FROM_SPARK).truthy();
                 }
                 Kind::Cast | Kind::TryCast => {
                     let to = self.ast.child(above, "to");
@@ -2553,31 +2550,37 @@ impl Generator {
     }
 
     /// `reaches_as_is`, and the same for every like field of a SELECT which groups by one: the
-    /// GROUP BY has to repeat the projection.
-    fn exact_fraction(&self, id: NodeId, text: bool) -> bool {
+    /// GROUP BY has to repeat the projection. Decided once for all of them.
+    fn exact_fraction(&mut self, id: NodeId, text: bool) -> bool {
         if !self.reaches_as_is(id, text) {
             return false;
         }
         let Some((field, _)) = self.date_field(id) else {
             return true;
         };
-        let alike = |node: NodeId| {
-            self.date_field(node)
-                .is_some_and(|(other, _)| other == field)
-        };
         let select = self
             .ast
             .ancestors(id)
             .find(|&above| self.ast.is(above, Kind::Select));
-        let group = select.and_then(|select| self.ast.child(select, "group"));
-        let (Some(select), Some(group)) = (select, group) else {
+        let Some(select) = select else {
             return true;
         };
-        !self.ast.walk(group, false).any(alike)
+        let key = format!("exact_{field}");
+        if let &Value::Bool(exact) = self.ast[select].meta.get(&key) {
+            return exact;
+        }
+        let alike = |node: NodeId| {
+            self.date_field(node)
+                .is_some_and(|(other, _)| other == field)
+        };
+        let group = self.ast.child(select, "group");
+        let exact = !group.is_some_and(|group| self.ast.walk(group, false).any(alike))
             || self
                 .ast
                 .walk(select, false)
-                .all(|node| !alike(node) || self.reaches_as_is(node, text))
+                .all(|node| !alike(node) || self.reaches_as_is(node, text));
+        self.ast[select].meta.insert(key.into(), exact);
+        exact
     }
 
     /// Spark has no `EPOCH` field. `UNIX_MICROS` reads what is certainly a date or a timestamp, one
@@ -2833,13 +2836,7 @@ impl Generator {
         let truncation =
             self.ast.is(value, Kind::Trunc) && self.ast.child(value, "decimals").is_none();
         let (value, call) = if from_spark {
-            // PostgreSQL's keep the fraction
-            let second = self.dialect.data.name == "duckdb"
-                && self
-                    .date_field(value)
-                    .is_some_and(|(field, _)| SECONDS.contains(&field.as_str()));
-            // the whole `second` which DuckDB has is what the cast would give
-            if second || self.number(value).fraction != Fraction::Visible {
+            if self.number(value).fraction != Fraction::Visible {
                 return Ok(None);
             }
             (value, "TRUNC")
