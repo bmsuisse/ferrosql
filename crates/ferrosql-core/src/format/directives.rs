@@ -22,6 +22,7 @@ pub(super) fn fmt_directive(comment: &str) -> Option<bool> {
 /// A comment found inside whitespace between two tokens, with byte offsets into the gap.
 pub(super) struct RawComment<'a> {
     pub text: &'a str,
+    pub indent: &'a str,
     pub own: bool,
     pub ends: bool,
     pub blank: bool,
@@ -65,8 +66,10 @@ pub(super) fn scan_comments<'a>(
             None if gap[end..].starts_with(['\n', '\r']) => end + 1,
             None => end,
         };
+        let line_start = gap[..at].rfind(['\n', '\r']).map_or(0, |i| i + 1);
         comments.push(RawComment {
             text: gap[at..end].trim_end_matches('\r'),
+            indent: &gap[line_start..at],
             own: lines > 0,
             ends: close.is_none(),
             blank: lines > 1,

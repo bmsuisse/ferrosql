@@ -366,8 +366,25 @@ impl Parser {
                 Kind::TimestampTrunc,
                 Kind::ArrayFilter,
                 Kind::Transform,
+                Kind::MapContainsKey,
+                Kind::ArrayPosition,
+                Kind::TimeToStr,
+                Kind::FromJson,
+                Kind::StrToMap,
+                Kind::ZipWith,
+                Kind::Nanvl,
+                Kind::RegexpSubstr,
+                Kind::ArrayUnion,
+                Kind::Negative,
+                Kind::Elt,
+                Kind::SubstringIndex,
             ],
         ) {
+            self.note_spark(call);
+        }
+        if self.ast.is(call, Kind::Anonymous)
+            && crate::generator::fixes_duckdb::is_known_spark_fn(self.ast.name(call))
+        {
             self.note_spark(call);
         }
         // the fields of a date are named and counted differently; DuckDB has no `RINT`

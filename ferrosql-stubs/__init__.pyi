@@ -79,7 +79,7 @@ _DialectType = str | Dialect | builtins.type[Dialect] | None
 _Sql = str | Expr
 
 class _ParserArgs(TypedDict, total=False):
-    error_level: ErrorLevel | None
+    error_level: ErrorLevel | str | None
     error_message_context: int | None
     max_errors: int | None
     max_nodes: int | None
@@ -92,7 +92,7 @@ class _GeneratorArgs(TypedDict, total=False):
     pad: int | None
     indent: int | None
     normalize_functions: bool | str | None
-    unsupported_level: ErrorLevel | None
+    unsupported_level: ErrorLevel | str | None
     max_unsupported: int | None
     leading_comma: bool | None
     max_text_width: int | None
@@ -171,7 +171,7 @@ def transpile(
     read: _DialectType = None,
     write: _DialectType = None,
     identity: bool = True,
-    error_level: ErrorLevel | None = None,
+    error_level: ErrorLevel | str | None = None,
     **opts: Unpack[_TranspileArgs],
 ) -> list[str]:
     """Parses SQL in one dialect and writes it in another, one string per statement.
@@ -225,7 +225,7 @@ def transpile_many(
     read: _DialectType = None,
     write: _DialectType = None,
     identity: bool = True,
-    error_level: ErrorLevel | None = None,
+    error_level: ErrorLevel | str | None = None,
     *,
     threads: int = 0,
     return_errors: bool = False,
@@ -254,7 +254,7 @@ async def atranspile(
     read: _DialectType = None,
     write: _DialectType = None,
     identity: bool = True,
-    error_level: ErrorLevel | None = None,
+    error_level: ErrorLevel | str | None = None,
     **opts: Unpack[_TranspileArgs],
 ) -> list[str]: ...
 async def aparse(
@@ -284,7 +284,7 @@ async def atranspile_many(
     read: _DialectType = None,
     write: _DialectType = None,
     identity: bool = True,
-    error_level: ErrorLevel | None = None,
+    error_level: ErrorLevel | str | None = None,
     *,
     threads: int = 0,
     return_errors: bool = False,
@@ -318,7 +318,7 @@ class Transpiler:
         read: _DialectType = None,
         write: _DialectType = None,
         identity: bool = True,
-        error_level: ErrorLevel | None = None,
+        error_level: ErrorLevel | str | None = None,
         *,
         cache: int = 0,
         **opts: Unpack[_TranspileArgs],

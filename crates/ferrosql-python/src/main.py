@@ -21,10 +21,11 @@ def main():
         return
 
     parser = argparse.ArgumentParser(prog="ferrosql")
+    parser.add_argument("-V", "--version", action="version", version=f"%(prog)s {ferrosql.__version__}")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("lineage", help="serve the lineage web UI for a folder of SQL files")
     checker = commands.add_parser("check", help="report what cannot be read, with --names unknown names")
-    checker.add_argument("paths", nargs="+", type=pathlib.Path, help="SQL files or folders")
+    checker.add_argument("paths", nargs="+", type=pathlib.Path, help="SQL files, folders, or - for stdin")
     checker.add_argument("--dialect", default="", help="such as databricks or duckdb")
     checker.add_argument("--names", action="store_true", help="also report unknown tables and columns")
     checker.add_argument("--schema", type=pathlib.Path, help="folder whose SQL defines the tables, for --names")

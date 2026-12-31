@@ -791,3 +791,50 @@ def test_the_resolver_reads_many_sources_at_once():
     assert resolver.get_source_columns("t7") == ["ct7"]
     query = parse_one("SELECT 1 AS x UNION ALL SELECT 2 AS y")
     assert Resolver(build_scope(query), schema).get_source_columns_from_set_op(query) == ["x"]
+
+
+def test_error_level_accepts_strings():
+    import ferrosql
+
+    assert ferrosql.parse_one("SELECT 1 FROM t", read="databricks", error_level="ignore").sql() == "SELECT 1 FROM t"
+    assert len(ferrosql.parse("SELECT 1 FROM t", read="databricks", error_level="IGNORE")) == 1
+    assert ferrosql.transpile("SELECT 1 FROM t", read="databricks", write="databricks", error_level="ignore") == [
+        "SELECT 1 FROM t"
+    ]
+    assert ferrosql.transpile_many(["SELECT 1"], read="databricks", write="databricks", error_level="warn") == [
+        ["SELECT 1"]
+    ]
+    with pytest.raises(ValueError, match="unknown error level"):
+        ferrosql.parse_one("SELECT 1", error_level="bogus")
+    with pytest.raises(ferrosql.UnsupportedError):
+        ferrosql.transpile("SELECT APPROX_QUANTILES(x, 0)", read="duckdb", write="duckdb", unsupported_level="raise")
+
+
+def test_expressions_without_nested_ctes_custom_dialect():
+    import ferrosql
+    from ferrosql.dialects.databricks import Databricks
+
+    class Fabricks(Databricks):
+        class Generator(Databricks.Generator):
+            EXPRESSIONS_WITHOUT_NESTED_CTES = {exp.Insert, exp.Union}
+
+    sql = "SELECT 1 AS a UNION ALL (WITH c AS (SELECT 2 AS a) SELECT a FROM c)"
+    out = parse_one(sql, read="databricks").sql(dialect=Fabricks)
+    assert out == "WITH c AS (SELECT 2 AS a) SELECT 1 AS a UNION ALL (SELECT a FROM c)"
+    assert ferrosql.transpile(sql, read="fabricks", write="fabricks")[0] == out
+    ins = "INSERT INTO t WITH c AS (SELECT 1 AS a) SELECT a FROM c"
+    assert ferrosql.transpile(ins, read="fabricks", write="fabricks")[0] == (
+        "WITH c AS (SELECT 1 AS a) INSERT INTO t SELECT a FROM c"
+    )
+
+    class Extended(Databricks):
+        class Generator(Databricks.Generator):
+            EXPRESSIONS_WITHOUT_NESTED_CTES = {*Databricks.Generator.EXPRESSIONS_WITHOUT_NESTED_CTES, exp.Union}
+
+    assert parse_one(sql, read="databricks").sql(dialect=Extended) == out
+
+    class Empty(Databricks):
+        class Generator(Databricks.Generator):
+            EXPRESSIONS_WITHOUT_NESTED_CTES = set()
+
+    assert parse_one(sql, read="databricks").sql(dialect=Empty).startswith("SELECT 1 AS a UNION ALL")

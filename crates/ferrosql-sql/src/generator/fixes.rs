@@ -254,6 +254,25 @@ pub(super) fn fixed_kinds(dialect: FixDialect) -> &'static [bool; KIND_INFO.len(
                                 | Kind::ArrayFilter
                                 | Kind::Transform
                                 | Kind::Quantile
+                                | Kind::MapContainsKey
+                                | Kind::StrToUnix
+                                | Kind::SafeAdd
+                                | Kind::SafeMultiply
+                                | Kind::SafeSubtract
+                                | Kind::RegexpSplit
+                                | Kind::ArraySize
+                                | Kind::FromJson
+                                | Kind::AtTimeZone
+                                | Kind::FromTimeZone
+                                | Kind::ArrayPosition
+                                | Kind::ArrayUnion
+                                | Kind::ZipWith
+                                | Kind::Nanvl
+                                | Kind::RegexpSubstr
+                                | Kind::Negative
+                                | Kind::Elt
+                                | Kind::SubstringIndex
+                                | Kind::StrToMap
                         )
                 }
                 FixDialect::Spark | FixDialect::Databricks => {
@@ -337,7 +356,8 @@ impl Generator {
             (name, Kind::Anonymous)
                 if !name.is_empty()
                     && !self.class.lineage().contains(&GeneratorClass::Spark2)
-                    && self.marked(id, FROM_SPARK) =>
+                    && self.marked(id, FROM_SPARK)
+                    && !super::fixes_duckdb::is_known_spark_fn(self.ast.name(id)) =>
             {
                 if let Err(error) = self.unsupported("Spark's time windows are not supported") {
                     return Some(Err(error));
@@ -960,7 +980,7 @@ impl Generator {
 
     /// Whether `value` may be written twice. One with a query inside may hold the same rewrite,
     /// and the text would double with each level.
-    fn repeatable(&mut self, value: NodeId) -> Result<bool, SqlglotError> {
+    pub(super) fn repeatable(&mut self, value: NodeId) -> Result<bool, SqlglotError> {
         let nests = [Kind::Query, Kind::AggFunc];
         Ok(self.ast.find(value, &nests, true).is_none() && !self.volatile(value)?)
     }
@@ -2088,7 +2108,10 @@ impl Generator {
                 self.truncated_int_div(id)
             }
             Kind::Extract | Kind::Anonymous if self.ast[id].meta.get(FROM_SPARK).truthy() => {
-                self.spark_date_part(id)
+                match self.spark_date_part(id)? {
+                    Some(sql) => Ok(Some(sql)),
+                    None => self.duckdb_extra_sql(id),
+                }
             }
             Kind::ArrayFilter | Kind::Transform if self.ast[id].meta.get(FROM_SPARK).truthy() => {
                 self.rebase_lambda_index(id, Kind::Sub)?;
@@ -2102,7 +2125,7 @@ impl Generator {
                 let args = ["this", "quantile"].map(|key| self.ast.get(id, key).clone());
                 self.func("QUANTILE_CONT", &args).map(Some)
             }
-            _ => Ok(None),
+            _ => self.duckdb_extra_sql(id),
         }
     }
 

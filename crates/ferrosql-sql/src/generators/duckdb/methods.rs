@@ -903,6 +903,7 @@ fn replace(g: &mut Generator, id: NodeId) -> Sql {
     for key in ["this", "expression", "replacement"] {
         args.push(match g.ast.child(id, key) {
             Some(side) => cast_to_varchar(&mut g.ast, side)?.into(),
+            None if key == "replacement" => g.ast.string("").into(),
             None => Value::None,
         });
     }

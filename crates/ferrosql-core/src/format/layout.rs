@@ -10,6 +10,7 @@ use crate::tokens::TokenType;
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Comment<'a> {
     pub text: &'a str,
+    pub indent: &'a str,
     /// It starts its line.
     pub own: bool,
     /// Nothing follows it on its line.

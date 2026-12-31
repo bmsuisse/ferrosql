@@ -6,7 +6,7 @@ use std::ops::Deref;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use super::{Dialect, GeneratorClass, GeneratorFlags};
-use crate::ast::DType;
+use crate::ast::{DType, Kind};
 use crate::errors::SqlglotError as Error;
 use crate::generator::Generator;
 
@@ -20,6 +20,8 @@ pub enum FlagValue {
     Strs(Vec<String>),
     /// A mapping such as `TYPE_MAPPING`.
     DTypes(Vec<(DType, String)>),
+    /// A set of expression kinds, such as `EXPRESSIONS_WITHOUT_NESTED_CTES`.
+    Kinds(Vec<Kind>),
 }
 
 /// A field of [`GeneratorFlags`] as a [`FlagValue`].
@@ -73,6 +75,18 @@ fn mapping(value: &[(DType, String)]) -> Option<&'static [(DType, &'static str)]
     keep(&KEPT, &value?)
 }
 
+fn kinds(value: &[Kind]) -> Option<&'static [Kind]> {
+    static KEPT: Kept<[Kind]> = LazyLock::new(Mutex::default);
+    keep(&KEPT, value)
+}
+
+fn flag_mut_ext<'a>(flags: &'a mut GeneratorFlags, name: &str) -> Option<&'a mut dyn ClassFlag> {
+    match name {
+        "EXPRESSIONS_WITHOUT_NESTED_CTES" => Some(&mut flags.expressions_without_nested_ctes),
+        _ => flags.flag_mut(name),
+    }
+}
+
 macro_rules! class_flag {
     ($type:ty, $value:ident => $get:expr, $found:pat => $set:expr) => {
         impl ClassFlag for $type {
@@ -109,6 +123,14 @@ class_flag!(
     &'static [(DType, &'static str)],
     v => FlagValue::DTypes(v.iter().map(|&(dtype, name)| (dtype, name.to_owned())).collect()),
     FlagValue::DTypes(v) => match mapping(v) {
+        Some(found) => found,
+        None => return false,
+    }
+);
+class_flag!(
+    &'static [Kind],
+    v => FlagValue::Kinds(v.to_vec()),
+    FlagValue::Kinds(v) => match kinds(v) {
         Some(found) => found,
         None => return false,
     }
@@ -166,7 +188,7 @@ fn custom(
 ) -> Result<Arc<CustomGenerator>, Error> {
     let mut flags = class.flags().clone();
     for (name, value) in &set {
-        if !flags.flag_mut(name).is_some_and(|flag| flag.set(value)) {
+        if !flag_mut_ext(&mut flags, name).is_some_and(|flag| flag.set(value)) {
             return Err(crate::not_ported(&format!("a generator's own {name}")));
         }
     }
@@ -178,7 +200,7 @@ impl Dialect {
     /// The `Generator` class attribute `name`; `None` for one that a subclass cannot set.
     pub fn generator_flag(&self, name: &str) -> Option<FlagValue> {
         let mut flags = GeneratorFlags::clone(&self.generator_flags());
-        flags.flag_mut(name).map(|flag| flag.value())
+        flag_mut_ext(&mut flags, name).map(|flag| flag.value())
     }
 
     pub(crate) fn generator_flags(&self) -> Flags {
@@ -242,5 +264,23 @@ impl Generator {
             .set_generator_flags([(name.to_owned(), value)])?;
         self.flags = self.dialect.generator_flags();
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sets_expressions_without_nested_ctes() {
+        let mut dialect = Dialect::get_or_raise("databricks").unwrap();
+        let kinds = FlagValue::Kinds(vec![Kind::Insert, Kind::Union]);
+        dialect
+            .set_generator_flags([("EXPRESSIONS_WITHOUT_NESTED_CTES".to_owned(), kinds.clone())])
+            .unwrap();
+        assert_eq!(
+            dialect.generator_flag("EXPRESSIONS_WITHOUT_NESTED_CTES"),
+            Some(kinds)
+        );
     }
 }

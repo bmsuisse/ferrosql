@@ -85,6 +85,8 @@ def _value(kind, value):
         return {expressions.DType[name]: text for name, text in value.items()}
     if kind == "kinds":
         return tuple(getattr(expressions, name) for name in value)
+    if kind == "kind_set":
+        return {getattr(expressions, name) for name in value}
     return value
 
 
