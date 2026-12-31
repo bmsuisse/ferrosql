@@ -660,10 +660,11 @@ def format_sql(
     sql: str,
     dialect: Any = None,
     *,
-    indent: int = 2,
-    width: int = 88,
-    keyword_case: Literal["preserve", "upper", "lower"] = "preserve",
-    comma: Literal["trailing", "leading"] = "trailing",
+    indent: int | None = None,
+    width: int | None = None,
+    keyword_case: Literal["preserve", "upper", "lower"] | None = None,
+    comma: Literal["trailing", "leading"] | None = None,
+    style: Literal["default", "sqlfmt"] = "default",
 ) -> Formatted: ...
 
 @final

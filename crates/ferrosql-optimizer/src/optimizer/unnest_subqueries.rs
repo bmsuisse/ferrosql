@@ -170,6 +170,14 @@ fn join(
     Ok(())
 }
 
+fn is_plain_inner_join(ast: &Ast, join: NodeId, parent_select: NodeId) -> bool {
+    ast[join].parent == Some(parent_select)
+        && ast.side(join).is_empty()
+        && ["", "INNER"].contains(&ast.text(join, "kind").to_uppercase().as_str())
+        && ast.join_method(join).is_empty()
+        && !ast.get(join, "match_condition").truthy()
+}
+
 // py: optimizer/unnest_subqueries.py::unnest
 fn unnest(
     ast: &mut Ast,
@@ -201,14 +209,7 @@ fn unnest(
     let clause = ast
         .find_ancestor(predicate, &clauses)
         .ok_or_else(|| missing("clause"))?;
-    if ast.is(clause, Kind::Join)
-        && (ast[clause].parent != Some(parent_select)
-            || !ast.side(clause).is_empty()
-            || !["", "INNER"].contains(&ast.text(clause, "kind").to_uppercase().as_str())
-            || !ast.join_method(clause).is_empty()
-            || ast.get(clause, "match_condition").truthy()
-            || !member)
-    {
+    if ast.is(clause, Kind::Join) && (!is_plain_inner_join(ast, clause, parent_select) || !member) {
         return Ok(());
     }
     if ast.is(select, Kind::SetOperation) {
@@ -344,20 +345,44 @@ fn unnest(
         ast.replace(predicate, replacement);
     }
     let value_this = ast.child(value, "this");
-    if let Some(group) = ast.child(select, "group") {
+    let windows = nodes(ast, select, "windows");
+    let has_having = ast.get(select, "having").truthy();
+    let wrap_value = ast.get(select, "qualify").truthy()
+        || value_this.is_some_and(|this| {
+            in_scope(
+                ast,
+                this,
+                &[Kind::Window, Kind::UDTF, Kind::ExplodingGenerateSeries],
+            )
+        });
+    let group = ast.child(select, "group");
+    let need_wrap = if let Some(group) = group {
         let keys = nodes(ast, group, "expressions");
-        let only_value = value_this
-            .is_some_and(|this| !keys.is_empty() && keys.iter().all(|&key| ast.eq(key, this)));
-        if !only_value {
-            let column = alias_column(ast, &name, "_q")?;
-            let column = aliased(ast, column, &name, None)?;
-            let outer = ast.select(&[column], true)?;
-            let subquery = ast.subquery(select, Some(Name::Str("_q")), false)?;
-            let outer = ast.from_(outer, subquery, false);
-            let key = alias_column(ast, &name, "_q")?;
-            select = ast.group_by(outer, Kind::Group, &[key], true, false)?;
-        }
-    } else if let Some(mut key) = value_this.filter(|this| !in_scope(ast, *this, &[Kind::AggFunc]))
+        let complex_group = ["grouping_sets", "rollup", "cube", "totals", "all"]
+            .iter()
+            .any(|key| ast.get(group, key).truthy())
+            || keys
+                .iter()
+                .any(|&key| ast.is_any(key, &[Kind::Rollup, Kind::Cube, Kind::GroupingSets]));
+        let only_value = !wrap_value
+            && !complex_group
+            && value_this
+                .is_some_and(|this| !keys.is_empty() && keys.iter().all(|&key| ast.eq(key, this)));
+        !only_value
+    } else {
+        has_having || wrap_value
+    };
+    if need_wrap {
+        let column = alias_column(ast, &name, "_q")?;
+        let column = aliased(ast, column, &name, None)?;
+        let outer = ast.select(&[column], true)?;
+        let subquery = ast.subquery(select, Some(Name::Str("_q")), false)?;
+        let outer = ast.from_(outer, subquery, false);
+        let key = alias_column(ast, &name, "_q")?;
+        select = ast.group_by(outer, Kind::Group, &[key], true, false)?;
+    } else if group.is_none()
+        && let Some(mut key) =
+            value_this.filter(|this| !projection_has_aggregate(ast, *this, &windows, None))
     {
         if ast.is(key, Kind::Expression) && ast.is_int(key) {
             let number = zero(ast);
@@ -376,13 +401,7 @@ fn on_clause_join(
     on_clause: NodeId,
     external: &[NodeId],
 ) -> Option<usize> {
-    if !(ast[on_clause].parent == Some(parent_select)
-        && ast.get(on_clause, "on").truthy()
-        && ast.side(on_clause).is_empty()
-        && ["", "INNER"].contains(&ast.text(on_clause, "kind").to_uppercase().as_str())
-        && ast.join_method(on_clause).is_empty()
-        && !ast.get(on_clause, "match_condition").truthy())
-    {
+    if !is_plain_inner_join(ast, on_clause, parent_select) || !ast.get(on_clause, "on").truthy() {
         return None;
     }
     let mut available: Vec<&str> = ast
@@ -481,7 +500,12 @@ fn decorrelate(
     if (is_in || any || all)
         && (ast.get(select, "group").truthy()
             || ast.get(select, "having").truthy()
-            || in_scope(ast, select, &[Kind::AggFunc, Kind::Anonymous])
+            || ast.get(select, "qualify").truthy()
+            || in_scope(
+                ast,
+                select,
+                &[Kind::AggFunc, Kind::Anonymous, Kind::Window, Kind::UDTF],
+            )
             || (is_in
                 && parent_predicate.and_then(|p| ast.child(p, "query")) != ast[select].parent)
             // Hoisting the other operand can suppress scalar errors
@@ -507,8 +531,8 @@ fn decorrelate(
     }
     // The join which owns the ON clause whose subquery is decorrelated
     let mut on_clause_index = None;
-    let on_clause = parent_predicate
-        .and_then(|p| ast.find_ancestor(p, &[Kind::Join, Kind::Select]))
+    let on_clause = ast
+        .find_ancestor(select, &[Kind::Join, Kind::Select])
         .filter(|node| ast.is(*node, Kind::Join));
     if let Some(on_clause) = on_clause {
         on_clause_index = on_clause_join(ast, parent_select, on_clause, external);

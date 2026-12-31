@@ -252,29 +252,38 @@ fn qualify_derived_table_outputs(
         return Ok(expression);
     }
 
-    // The unaliased column projections, which are replaced by new aliases
+    // The unaliased projections, which may be replaced by new aliases
     let selects = ast.selects(query)?;
-    let unaliased: Vec<usize> = selects
+    let unaliased: Vec<(usize, bool)> = selects
         .iter()
         .enumerate()
-        .filter(|&(_, &select)| ast.is(select, Kind::Column))
-        .map(|(index, _)| index)
+        .filter(|&(_, &select)| !ast.is(select, Kind::Alias))
+        .map(|(index, &select)| (index, ast.is(select, Kind::Column)))
         .collect();
     qualify_outputs(ast, query, &tsql()?)?;
 
-    // Preserve the quoting information of columns for newly added Alias nodes
+    // Preserve quoting and comments for newly added Alias nodes
     let selects = ast.selects(query)?;
-    for index in unaliased {
+    for (index, was_column) in unaliased {
         let Some(&alias) = selects.get(index) else {
             continue;
         };
-        if let Some(column) = ast.child(alias, "this")
-            && let Some(identifier) = ast.child(column, "this")
-            && ast.is(identifier, Kind::Identifier)
-            && let Some(name) = ast.child(alias, "alias")
-        {
-            let quoted = ast.get(identifier, "quoted").clone();
-            ast.set(name, "quoted", quoted);
+        if !ast.is(alias, Kind::Alias) {
+            continue;
+        }
+        if let Some(inner) = ast.child(alias, "this") {
+            if was_column
+                && let Some(identifier) = ast.child(inner, "this")
+                && ast.is(identifier, Kind::Identifier)
+                && let Some(name) = ast.child(alias, "alias")
+            {
+                let quoted = ast.get(identifier, "quoted").clone();
+                ast.set(name, "quoted", quoted);
+            }
+            if ast[alias].comments.is_empty() && !ast[inner].comments.is_empty() {
+                let comments = ast.pop_comments(inner);
+                ast.add_comments(alias, &comments, false);
+            }
         }
     }
     Ok(expression)

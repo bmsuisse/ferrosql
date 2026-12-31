@@ -347,7 +347,7 @@ impl<R: BufRead> Statements<R> {
             let (Some(first), Some(last)) = (own.first(), own.last()) else {
                 continue;
             };
-            let (start, stop) = (first.start, last.end + 1);
+            let (start, stop) = (first.start, last.end.saturating_add(1));
             let span = byte(start)..byte(stop);
             let bytes = from_byte..span.end;
             for token in &mut own {
@@ -382,17 +382,14 @@ impl<R: BufRead> Statements<R> {
 /// Whether this statement opens a trigger, whose body may end with a bare `END`.
 fn is_trigger(statement: &[Token]) -> bool {
     let kind = |at: usize| statement.get(at).map(|token| token.token_type);
-    let explained = || statement.get(1).map(|token| token.text.to_uppercase());
     match kind(0) {
         Some(TokenType::CREATE) => {
-            let at = if kind(1) == Some(TokenType::TEMPORARY) {
-                2
-            } else {
-                1
-            };
+            let at = 1 + usize::from(kind(1) == Some(TokenType::TEMPORARY));
             kind(at) == Some(TokenType::TRIGGER)
         }
-        Some(TokenType::COMMAND) => explained().is_some_and(|text| text.contains("TRIGGER")),
+        Some(TokenType::COMMAND) => statement
+            .get(1)
+            .is_some_and(|token| token.text.to_uppercase().contains("TRIGGER")),
         _ => false,
     }
 }
@@ -400,13 +397,10 @@ fn is_trigger(statement: &[Token]) -> bool {
 /// Line breaks as the tokenizer counts them: `\n`, `\r\n` and a lone `\r`.
 fn newlines(text: &str) -> usize {
     let bytes = text.as_bytes();
-    let ends_line = |(at, &byte): (usize, &u8)| {
-        byte == b'\n' || byte == b'\r' && bytes.get(at + 1) != Some(&b'\n')
-    };
     bytes
         .iter()
         .enumerate()
-        .filter(|&found| ends_line(found))
+        .filter(|&(at, &byte)| byte == b'\n' || byte == b'\r' && bytes.get(at + 1) != Some(&b'\n'))
         .count()
 }
 
@@ -461,21 +455,18 @@ fn parse(
         return (trees, false);
     }
     let begins = tokens.iter().any(|t| t.token_type == TokenType::BEGIN);
-    let add = |tokens: &mut Vec<Token>| {
-        if later {
-            tokens.splice(0..0, before());
+    if later {
+        tokens.splice(0..0, before());
+    }
+    if probe {
+        if tokens
+            .last()
+            .is_none_or(|t| t.token_type != TokenType::SEMICOLON)
+        {
+            tokens.push(made(TokenType::SEMICOLON, ";"));
         }
-        if probe {
-            if tokens
-                .last()
-                .is_none_or(|t| t.token_type != TokenType::SEMICOLON)
-            {
-                tokens.push(made(TokenType::SEMICOLON, ";"));
-            }
-            tokens.push(made(TokenType::STRING, SENTINEL));
-        }
-    };
-    add(&mut tokens);
+        tokens.push(made(TokenType::STRING, SENTINEL));
+    }
     // Trino's routine parser fails, rather than stops, where a block is cut
     let cuts = dialect.data.parser == ParserClass::Trino;
     let mut open = false;

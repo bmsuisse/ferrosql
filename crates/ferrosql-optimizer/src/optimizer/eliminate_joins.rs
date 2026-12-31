@@ -186,10 +186,29 @@ fn unique_outputs(ast: &mut Ast, query: NodeId) -> Res<Vec<String>> {
         return ast.named_selects(query).map_err(super::scope::expr_error);
     }
     if let Some(group) = ast.child(query, "group") {
+        if ["grouping_sets", "rollup", "cube", "totals", "all"]
+            .iter()
+            .any(|key| ast.get(group, key).truthy())
+        {
+            return Ok(Vec::new());
+        }
         let grouped = nodes(ast, group, "expressions");
+        if grouped
+            .iter()
+            .any(|&key| ast.is_any(key, &[Kind::Rollup, Kind::Cube, Kind::GroupingSets]))
+        {
+            return Ok(Vec::new());
+        }
         let mut grouped_outputs = Vec::new();
         let mut unique = Vec::new();
+        let returning = [Kind::UDTF, Kind::ExplodingGenerateSeries];
         for select in ast.selects(query).map_err(super::scope::expr_error)? {
+            if walk_in_scope(ast, select)
+                .iter()
+                .any(|&node| ast.is_any(node, &returning))
+            {
+                return Ok(Vec::new());
+            }
             let output = ast.unalias(select);
             if grouped.iter().any(|&key| ast.eq(key, output)) {
                 grouped_outputs.push(output);
@@ -232,10 +251,22 @@ fn has_single_output_row(ast: &Ast, query: NodeId) -> bool {
 
 // py: optimizer/eliminate_joins.py::_is_limit_1
 fn is_limit_1(ast: &Ast, query: NodeId) -> bool {
-    ast.child(query, "limit")
+    let Some(limit) = ast
+        .child(query, "limit")
         .filter(|limit| ast.is(*limit, Kind::Limit))
-        .and_then(|limit| ast.child(limit, "expression"))
-        .is_some_and(|count| ast.this(count).as_str() == Some("1"))
+    else {
+        return false;
+    };
+    if ast.get(limit, "expressions").truthy() {
+        return false;
+    }
+    if ast.child(limit, "limit_options").is_some_and(|opts| {
+        ast.get(opts, "percent").truthy() || ast.get(opts, "with_ties").truthy()
+    }) {
+        return false;
+    }
+    ast.child(limit, "expression")
+        .is_some_and(|count| ast.is_int(count) && ast.this(count).as_str() == Some("1"))
 }
 
 /// The source keys, the join keys and the remaining predicate of a join condition.
@@ -254,6 +285,9 @@ pub fn join_condition(ast: &mut Ast, join: NodeId) -> Res<(Vec<NodeId>, Vec<Node
                 "not enough values to unpack (expected 2)".to_owned(),
             ));
         };
+        if ast.is_any(left, &[Kind::Any, Kind::All]) || ast.is_any(right, &[Kind::Any, Kind::All]) {
+            return Ok(());
+        }
         let in_left = ast.column_table_names(left, "").contains(&&*name);
         let in_right = ast.column_table_names(right, "").contains(&&*name);
         let (own, other) = match (in_left, in_right) {

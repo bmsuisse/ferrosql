@@ -97,6 +97,14 @@ WRONG_RESULTS = (
     "F(1 + 1, a % b, a || b, a = b <> c, -a, +a, ~a, NOT a) + 0",
     # a `USING` after a comma reads the table after it, sqlglot reads the one before
     ("qualify_columns", "SELECT zz FROM x, y JOIN unknown USING (b)"),
+    # 1.0.0 optimizer fixes: do not hoist correlated derived tables or reorder duplicate join aliases
+    "SELECT (SELECT s.v FROM (SELECT y.b + x.a AS v FROM y) AS s JOIN x ON 1) AS q FROM x",
+    "SELECT (SELECT (SELECT s.v FROM x) FROM (SELECT y.b + x.a AS v FROM y) AS s) AS q FROM x",
+    ("optimize_joins", "SELECT x.a FROM x JOIN y ON x.b = y.b JOIN x AS x2 ON x2.a = x.a JOIN y ON 1"),
+    ("eliminate_subqueries", "SELECT x.a, (SELECT MAX(q.b) FROM (SELECT y.b FROM y WHERE y.c = x.c) AS q) AS m FROM x"),
+    ("eliminate_subqueries", "SELECT (SELECT MAX(q.v) FROM (SELECT x.a + y.d AS v FROM y) AS q) AS m FROM x"),
+    # 1.0.0 unnest_subqueries fix: do not decorrelate IN subqueries with UDTFs (e.g. BigQuery ARRAY_AGG fails on NULL)
+    "SELECT a FROM x WHERE a IN (SELECT e FROM w, UNNEST(w.arr) AS e WHERE w.n = x.b)",
 )
 
 # test_hardening_wrong_results.py: ORDER BY and LIMIT stay outside the DISTINCT ON emulation
@@ -145,6 +153,13 @@ DIFFERENT = {
     # #24: a comment between the last CTE and the query is the query's (test_hardening_comments.py)
     "/* a */ WITH x AS (SELECT 1) /* b */ SELECT 1": None,
     ";WITH a AS (SELECT 1) /* c */ MERGE t USING a ON 1 = 1 WHEN MATCHED THEN DELETE;": None,
+    # 1.0.0 Wave 1 comment fixes: preserve comments across `.` and `::` (docs/fixes.md)
+    "SELECT /* a */ a /* b */ . /* c */ b": None,
+    "SELECT x::INT./* c */y": None,
+    "SELECT a.b./* c */c": None,
+    "SELECT f(x)./* c */y, a./* d */f()": None,
+    "SELECT a . /* c */ b.c": None,
+    "SELECT a /* b */ :: /* c */ INT": None,
 }
 
 

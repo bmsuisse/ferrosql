@@ -37,7 +37,7 @@ pub mod ast {
 
 /// Parallel batches and opt-in result caches.
 pub mod batch {
-    pub use ferrosql_core::batch::{Optimizer, Outcome, Transpiler};
+    pub use ferrosql_core::batch::{Optimizer, Outcome, Transpiler, parallel_arc};
 }
 
 /// Dialects, looked up by name.
@@ -62,7 +62,7 @@ pub mod generator {
 
 /// Warnings logged per thread.
 pub mod log {
-    pub use ferrosql_core::log::{Source, take};
+    pub use ferrosql_core::log::{Source, quietly, take};
 }
 
 /// The optimizer and its rules.

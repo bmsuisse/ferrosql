@@ -253,6 +253,20 @@ struct ParsedFile {
     body: Result<Body, String>,
 }
 
+impl ParsedFile {
+    fn error(err: String) -> Self {
+        Self {
+            base_name: None,
+            meta: BTreeMap::new(),
+            writes: Vec::new(),
+            created: Vec::new(),
+            functions: Functions::default(),
+            shapes: BTreeMap::new(),
+            body: Err(err),
+        }
+    }
+}
+
 impl LineageGraph {
     /// `given`, or the folder's dialect when it is missing or blank.
     pub(crate) fn dialect_or<'a>(&'a self, given: Option<&'a str>) -> &'a str {
@@ -352,7 +366,7 @@ impl LineageGraph {
 
     /// The pre and post run files which may name the table.
     pub(crate) fn hooks_naming<'a>(&'a self, id: &'a str) -> Vec<&'a String> {
-        let last = id.rsplit('.').next().unwrap_or(id).to_ascii_lowercase();
+        let last = last_part(id).to_ascii_lowercase();
         let Some(indices) = self.hooks_by_last.get(&last) else {
             return Vec::new();
         };
@@ -367,7 +381,7 @@ impl LineageGraph {
 
     /// The files which name a table that may be `id` under another name.
     pub(crate) fn mentioned_as_other(&self, id: &str) -> Vec<(&String, &String)> {
-        let last = id.rsplit('.').next().unwrap_or(id).to_ascii_lowercase();
+        let last = last_part(id).to_ascii_lowercase();
         let Some(candidates) = self.mentions_by_last.get(&last) else {
             return Vec::new();
         };
@@ -802,7 +816,7 @@ pub(crate) fn analyze_capped(
     }
 
     for (name, idx) in hook_writes {
-        let last = name.rsplit('.').next().unwrap_or(&name).to_owned();
+        let last = last_part(&name).to_owned();
         written.entry(last).or_default().push((name, idx, false));
     }
 
@@ -812,7 +826,7 @@ pub(crate) fn analyze_capped(
             (file.rel_path.clone(), file.abs_path.clone()),
         );
         for (name, defines) in result.writes {
-            let last = name.rsplit('.').next().unwrap_or(&name).to_owned();
+            let last = last_part(&name).to_owned();
             written.entry(last).or_default().push((name, idx, defines));
         }
         let local = result.created;
@@ -921,16 +935,22 @@ pub(crate) fn analyze_capped(
     let run_job =
         |idx: usize, ast: Ast, stmt: NodeId, dep_schemas: Vec<(&str, Arc<TableSchema>)>| {
             let file_id = &files_ref[idx].id;
-            analyze_one(ast, stmt, dialect_ref, &dep_schemas).map(|out_cols| {
-                build_analyzed_file(
-                    out_cols,
-                    file_id,
-                    file_ids_ref,
-                    &table_reads_ref[idx],
-                    notes_ref[idx].as_deref(),
-                    &guessed_ref[idx],
-                )
-            })
+            let caught = catch_unwind(AssertUnwindSafe(|| {
+                analyze_one(ast, stmt, dialect_ref, &dep_schemas).map(|out_cols| {
+                    build_analyzed_file(
+                        out_cols,
+                        file_id,
+                        file_ids_ref,
+                        &table_reads_ref[idx],
+                        notes_ref[idx].as_deref(),
+                        &guessed_ref[idx],
+                    )
+                })
+            }));
+            match caught {
+                Ok(res) => res,
+                Err(_) => Err(format!("internal panic while analyzing {file_id}")),
+            }
         };
 
     type DagJob<'a> = (usize, Ast, NodeId, Vec<(&'a str, Arc<TableSchema>)>);
@@ -946,9 +966,12 @@ pub(crate) fn analyze_capped(
     // Run the coordinator on the caller thread so all worker threads stay free for tasks.
     thread::scope(|s| {
         let mut spawned = 0_usize;
+        let mut coord_tx = Some(tx);
         if left > 0 {
             for _ in 0..workers {
-                let tx = tx.clone();
+                let Some(tx) = coord_tx.as_ref().cloned() else {
+                    break;
+                };
                 let res = thread::Builder::new()
                     .stack_size(WORKER_STACK_BYTES)
                     .spawn_scoped(s, move || {
@@ -981,6 +1004,10 @@ pub(crate) fn analyze_capped(
                 }
             }
         }
+        if spawned > 0 {
+            // Drop coordinator's sender so `rx.recv()` exits cleanly if all workers exit.
+            drop(coord_tx.take());
+        }
         while left > 0 {
             while let Some(idx) = ready.pop_front() {
                 let Some((ast, stmt)) = pending_ast[idx].take() else {
@@ -999,7 +1026,7 @@ pub(crate) fn analyze_capped(
                         cvar_ref.notify_one();
                         in_flight += 1;
                     }
-                } else {
+                } else if let Some(tx) = coord_tx.as_ref() {
                     let _ = tx.send((idx, run_job(idx, ast, stmt, dep_schemas)));
                     in_flight += 1;
                 }
@@ -1111,7 +1138,7 @@ pub(crate) fn analyze_capped(
         let name = id.split(" (").next().unwrap_or(id);
         let name = name.split(" #").next().unwrap_or(name);
         let own = id_to_idx.get(id).copied();
-        let last = name.rsplit('.').next().unwrap_or(name);
+        let last = last_part(name);
         let others: BTreeSet<usize> = written
             .get(last)
             .into_iter()
@@ -1224,13 +1251,13 @@ pub(crate) fn analyze_capped(
 
     let mut mentions_by_last: HashMap<String, Vec<String>> = HashMap::new();
     for name in mentions.keys() {
-        let last = name.rsplit('.').next().unwrap_or(name).to_ascii_lowercase();
+        let last = last_part(name).to_ascii_lowercase();
         mentions_by_last.entry(last).or_default().push(name.clone());
     }
     let mut hooks_by_last: HashMap<String, Vec<usize>> = HashMap::new();
     for (idx, (_, words)) in hook_words.iter().enumerate() {
         for word in words {
-            let last = word.rsplit('.').next().unwrap_or(word).to_ascii_lowercase();
+            let last = last_part(word).to_ascii_lowercase();
             let entry = hooks_by_last.entry(last).or_default();
             if entry.last().copied() != Some(idx) {
                 entry.push(idx);
@@ -1244,16 +1271,11 @@ pub(crate) fn analyze_capped(
             format!("file could not be analyzed: {error}")
         })
     };
-    let index: HashMap<&str, usize> = files
-        .iter()
-        .enumerate()
-        .map(|(i, f)| (f.id.as_str(), i))
-        .collect();
     let mut error_tables: Vec<(String, Option<String>, String)> = tables
         .values()
         .filter_map(|t| {
             let error = t.error.as_ref()?;
-            let why = why(*index.get(t.id.as_str())?, Some(error));
+            let why = why(*id_to_idx.get(t.id.as_str())?, Some(error));
             Some((t.id.clone(), t.file.clone(), why))
         })
         .collect();
@@ -1710,7 +1732,7 @@ fn match_notebooks(
     tables: &BTreeMap<String, TableInfo>,
     names: Vec<(String, NotebookPlace)>,
 ) -> HashMap<String, Vec<NotebookPlace>> {
-    let last = |name: &str| name.rsplit('.').next().unwrap_or(name).to_ascii_lowercase();
+    let last = |name: &str| last_part(name).to_ascii_lowercase();
     let mut by_last: HashMap<String, Vec<&String>> = HashMap::new();
     if !names.is_empty() {
         for id in tables.keys() {
@@ -1805,17 +1827,7 @@ fn parse_one(file: &SqlFile, dialect: &Dialect, max_bytes: u64) -> ParsedFile {
     match catch_unwind(AssertUnwindSafe(|| {
         let sql = match std::fs::read_to_string(&file.abs_path) {
             Ok(sql) => sql,
-            Err(e) => {
-                return ParsedFile {
-                    base_name: None,
-                    meta: BTreeMap::new(),
-                    writes: Vec::new(),
-                    created: Vec::new(),
-                    functions: Functions::default(),
-                    shapes: BTreeMap::new(),
-                    body: Err(e.to_string()),
-                };
-            }
+            Err(e) => return ParsedFile::error(e.to_string()),
         };
         let meta = meta::parse_sql_comments(&sql);
         let parsed = match sql.len() as u64 > max_bytes {
@@ -1832,7 +1844,6 @@ fn parse_one(file: &SqlFile, dialect: &Dialect, max_bytes: u64) -> ParsedFile {
                     .into_iter()
                     .map(|name| (name, Shape::unknown()));
                 return ParsedFile {
-                    base_name: None,
                     meta,
                     shapes: unparsed.collect(),
                     // only `check` caps the size, and it needs no writes
@@ -1843,9 +1854,7 @@ fn parse_one(file: &SqlFile, dialect: &Dialect, max_bytes: u64) -> ParsedFile {
                     .into_iter()
                     .map(|name| (name, false))
                     .collect(),
-                    created: Vec::new(),
-                    functions: Functions::default(),
-                    body: Err(error),
+                    ..ParsedFile::error(error)
                 };
             }
         };
@@ -1923,15 +1932,7 @@ fn parse_one(file: &SqlFile, dialect: &Dialect, max_bytes: u64) -> ParsedFile {
         }
     })) {
         Ok(res) => res,
-        Err(payload) => ParsedFile {
-            base_name: None,
-            meta: BTreeMap::new(),
-            writes: Vec::new(),
-            created: Vec::new(),
-            functions: Functions::default(),
-            shapes: BTreeMap::new(),
-            body: Err(format!("panic: {}", panic_message(payload))),
-        },
+        Err(payload) => ParsedFile::error(format!("panic: {}", panic_message(payload))),
     }
 }
 
@@ -1947,7 +1948,7 @@ fn proves_columns(body: &ParsedBody, id: &str) -> bool {
         return false;
     }
     // `customers.sql` which reads `customers` reads another table than the one it makes
-    let last = id.rsplit('.').next().unwrap_or(id);
+    let last = last_part(id);
     if !create && body.reads.iter().any(|r| !r.cte && r.table == last) {
         return false;
     }
@@ -2003,7 +2004,7 @@ fn is_function(ast: &Ast, stmt: NodeId) -> bool {
 
 /// A function is known by the last part of its name: `p.ds.f` is also written as one quoted name.
 fn function_name(name: &str) -> String {
-    name.rsplit('.').next().unwrap_or(name).to_lowercase()
+    last_part(name).to_lowercase()
 }
 
 /// Every kind of quoted literal; a number is none.
@@ -2074,15 +2075,14 @@ fn functions_of(ast: &Ast, statements: &[Option<NodeId>]) -> Functions {
             None => unseen = Some("a function without a name is not read"),
         }
         match ast.child(stmt, "expression") {
-            None => unseen = Some("a procedural function body is not read"),
-            Some(body) if ast.is(body, Kind::Declare) => {
-                unseen = Some("a procedural function body is not read");
-            }
             // code in a language which is not read
             Some(body) if is_string_literal(ast, body) => {
                 unseen = Some("a function body which is a string is not read");
             }
-            Some(_) => {}
+            body if body.is_none_or(|b| ast.is(b, Kind::Declare)) => {
+                unseen = Some("a procedural function body is not read");
+            }
+            _ => {}
         }
         for node in ast.walk(stmt, true) {
             if ast.is(node, Kind::Command) {
@@ -2314,18 +2314,13 @@ pub(crate) fn defining(
     statements: &[Option<NodeId>],
     id: &str,
 ) -> Result<Defining, String> {
+    let created = create_target_name(ast, statements);
     let statements: Vec<NodeId> = statements
         .iter()
         .flatten()
         .copied()
         .filter(|&s| !ast.is(s, Kind::Semicolon))
         .collect();
-    let created = statements
-        .iter()
-        .copied()
-        .filter(|&s| !writes::is_temporary(ast, s))
-        .filter_map(|s| create_target_of(ast, s))
-        .next_back();
     let target = created
         .clone()
         .unwrap_or_else(|| id.split(" (").next().unwrap_or(id).to_owned());

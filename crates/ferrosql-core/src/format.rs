@@ -3,7 +3,9 @@
 //! The rule is "refuse rather than change": every statement written is parsed again and compared with
 //! the source. One that would differ in anything else stays as it was and is reported.
 
+mod directives;
 mod layout;
+mod print;
 
 use std::borrow::Cow;
 use std::collections::HashSet;
@@ -17,9 +19,19 @@ use crate::parser::ParserOptions;
 use crate::split::statements;
 use crate::tokenizer_core::py_isspace;
 use crate::tokens::{Token, TokenType, TokenizerConfig};
+use directives::{fmt_directive, scan_comments, write_gap};
 use layout::{Comment, Word, layout};
 
-/// How [`format_sql`] writes keywords. The names of functions and types always stay as they are.
+/// Preset formatting style.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Style {
+    #[default]
+    Default,
+    /// Layout compatible with `shandy-sqlfmt` (defaults: `indent=4`, `width=88`, `keyword_case=Lower`).
+    Sqlfmt,
+}
+
+/// How [`format_sql`] writes keywords. Function names also lowercase under [`Style::Sqlfmt`].
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum KeywordCase {
     #[default]
@@ -45,6 +57,7 @@ pub struct Options {
     pub width: usize,
     pub keyword_case: KeywordCase,
     pub comma: Comma,
+    pub style: Style,
 }
 
 impl Default for Options {
@@ -54,6 +67,20 @@ impl Default for Options {
             width: 88,
             keyword_case: KeywordCase::default(),
             comma: Comma::default(),
+            style: Style::default(),
+        }
+    }
+}
+
+impl Options {
+    /// Preset matching `shandy-sqlfmt` defaults (`indent: 4`, `width: 88`, `keyword_case: Lower`).
+    pub fn sqlfmt() -> Self {
+        Self {
+            indent: 4,
+            width: 88,
+            keyword_case: KeywordCase::Lower,
+            comma: Comma::Trailing,
+            style: Style::Sqlfmt,
         }
     }
 }
@@ -217,11 +244,20 @@ fn format_script(
         unchanged: Vec::new(),
     };
     let mut end = 0;
+    let mut fmt_off = false;
     for statement in statements(dialect.clone(), sql.as_bytes(), ParserOptions::default())? {
         let statement = statement.map_err(|error| SqlglotError::Value(error.to_string()))?;
         let gap = &sql[end..statement.span.start];
         end = statement.span.end;
         found.statements += 1;
+        write_gap(gap, config, &mut fmt_off, &mut found.sql, |part, out| {
+            formatter.between(part, out, true);
+        });
+        if fmt_off && !statement.sql.contains("--") {
+            found.sql.push_str(&statement.sql);
+            continue;
+        }
+        let started_off = fmt_off;
         let mut failed = None;
         let written = formatter.statement(
             &statement.sql,
@@ -230,28 +266,40 @@ fn format_script(
                 failed = Some(error);
                 Reason::Parse
             }),
+            &mut fmt_off,
         );
-        formatter.between(gap, &mut found.sql, true);
         match written {
             Ok(written) => found.sql.push_str(&written),
             Err(reason) => {
                 found.sql.push_str(&statement.sql);
-                let unchanged = Unchanged::new(statement.line, reason);
-                // lines of the errors of `statements` are the script's
-                found.unchanged.push(match &failed {
-                    Some(error) => unchanged.at(sql, error),
-                    None => unchanged,
-                });
+                if !started_off {
+                    let unchanged = Unchanged::new(statement.line, reason);
+                    // lines of the errors of `statements` are the script's
+                    found.unchanged.push(match &failed {
+                        Some(error) => unchanged.at(sql, error),
+                        None => unchanged,
+                    });
+                }
             }
         }
     }
-    if formatter.between(&sql[end..], &mut found.sql, false) {
-        found.sql.push_str(formatter.newline);
-    }
+    let tail = &sql[end..];
+    write_gap(tail, config, &mut fmt_off, &mut found.sql, |part, out| {
+        if formatter.between(part, out, false) {
+            out.push_str(formatter.newline);
+        }
+    });
     Ok(found)
 }
 
 type Trees = (Ast, Vec<Option<NodeId>>);
+
+struct WordMode<'a> {
+    options: &'a Options,
+    heredocs: usize,
+    start_off: bool,
+    recase: bool,
+}
 
 struct Formatter<'a> {
     dialect: &'a Dialect,
@@ -267,13 +315,20 @@ impl Formatter<'_> {
         sql: &str,
         offset: usize,
         trees: Result<Trees, Reason>,
+        fmt_off: &mut bool,
     ) -> Result<String, Reason> {
         let trees = trees?;
-        let (written, trees) = self.rewrite(sql, offset, &trees)?;
+        let start_off = *fmt_off;
+        let (written, trees, end_off) = self.rewrite(sql, offset, &trees, start_off)?;
         // What is not stable is not formatted
         match trees {
-            Some(trees) if self.rewrite(&written, 0, &trees)?.0 != written => Err(Reason::Changed),
-            _ => Ok(written),
+            Some(trees) if self.rewrite(&written, 0, &trees, start_off)?.0 != written => {
+                Err(Reason::Changed)
+            }
+            _ => {
+                *fmt_off = end_off;
+                Ok(written)
+            }
         }
     }
 
@@ -283,7 +338,8 @@ impl Formatter<'_> {
         sql: &str,
         offset: usize,
         trees: &Trees,
-    ) -> Result<(String, Option<Trees>), Reason> {
+        start_off: bool,
+    ) -> Result<(String, Option<Trees>, bool), Reason> {
         let (ast, roots) = trees;
         let mut names = HashSet::new();
         let mut heredocs = 0;
@@ -310,19 +366,32 @@ impl Formatter<'_> {
         let name = |start: usize, text: &str| {
             i64::try_from(start + offset).is_ok_and(|at| names.contains(&(at, text)))
         };
-        for (options, verbatim) in [(self.options, false), (&preserve, false), (&preserve, true)] {
-            let words = self
-                .words(sql, &tokens, options, heredocs, name)
+        for (options, verbatim, recase) in [
+            (self.options, false, true),
+            (&preserve, false, false),
+            (&preserve, true, false),
+        ] {
+            let mode = WordMode {
+                options,
+                heredocs,
+                start_off,
+                recase,
+            };
+            let (words, raw_tail, end_off) = self
+                .words(sql, &tokens, mode, name)
                 .ok_or(Reason::Changed)?;
-            let written = layout(&words, options, verbatim, self.newline);
+            let written = layout(&words, raw_tail, options, verbatim, self.newline);
             if written == sql {
-                return Ok((written, None));
+                return Ok((written, None, end_off));
             }
             let Ok(again) = self.dialect.parse(&written, ParserOptions::default()) else {
                 continue;
             };
-            if same_trees(trees, &again) && same_tokens(&tokens, &written, self.dialect, options) {
-                return Ok((written, Some(again)));
+            let lowercase_fns = recase && options.style == Style::Sqlfmt;
+            if same_trees(trees, &again, lowercase_fns)
+                && same_tokens(&tokens, &written, self.dialect, options)
+            {
+                return Ok((written, Some(again), end_off));
             }
         }
         Err(Reason::Changed)
@@ -353,10 +422,15 @@ impl Formatter<'_> {
         &self,
         sql: &'a str,
         tokens: &[Token],
-        options: &Options,
-        mut heredocs: usize,
+        mode: WordMode<'_>,
         is_name: impl Fn(usize, &str) -> bool,
-    ) -> Option<Vec<Word<'a>>> {
+    ) -> Option<(Vec<Word<'a>>, Option<&'a str>, bool)> {
+        let WordMode {
+            options,
+            mut heredocs,
+            start_off,
+            recase,
+        } = mode;
         let mut chars = sql.char_indices().map(|(at, _)| at).chain([sql.len()]);
         let mut next_char = 0;
         // The byte at a character. These never go back.
@@ -367,6 +441,8 @@ impl Formatter<'_> {
         };
         let mut words: Vec<Word<'a>> = Vec::with_capacity(tokens.len());
         let (mut end, mut end_char) = (0, 0);
+        let mut fmt_off = start_off;
+        let mut raw_start = start_off.then_some(0_usize);
         for token in tokens {
             // `1L` is three tokens in one place
             if token.start < end_char {
@@ -379,6 +455,7 @@ impl Formatter<'_> {
                 byte(token.start)?
             };
             let gap = &sql[end..start];
+            let gap_start = end;
             end_char = token.end + 1;
             // Some dialects read `$$ .. $$` token by token, and the parser takes its text
             if heredocs > 0 && token.text == "$" {
@@ -388,14 +465,37 @@ impl Formatter<'_> {
             }
             end = byte(end_char)?;
             let text = &sql[start..end];
-            let (comments, lines) = self.gap(gap)?;
+            let (raw_comments, lines) = scan_comments(gap, self.config)?;
+            let mut comments = Vec::new();
+            let mut raw_before = None;
+            for comment in raw_comments {
+                let directive = fmt_directive(comment.text);
+                if !fmt_off {
+                    comments.push(Comment {
+                        text: comment.text,
+                        own: comment.own,
+                        ends: comment.ends,
+                        blank: comment.blank,
+                    });
+                    if directive == Some(true) {
+                        fmt_off = true;
+                        raw_start = Some(gap_start + comment.after_line);
+                    }
+                } else if directive == Some(false) {
+                    if let Some(rs) = raw_start.take() {
+                        raw_before = Some(sql[rs..gap_start + comment.end].trim_end_matches('\r'));
+                    }
+                    fmt_off = false;
+                }
+            }
+            let raw = fmt_off;
             let is_word = !matches!(token.token_type, TokenType::IDENTIFIER | TokenType::NUMBER)
                 && text.starts_with(|c: char| c.is_ascii_alphabetic())
                 && text
                     .chars()
                     .all(|c| c.is_ascii_alphanumeric() || c == '_' || py_isspace(c));
             let is_word = is_word && !is_name(token.start, text);
-            let text = match is_word && text.contains(py_isspace) {
+            let text = match !raw && is_word && text.contains(py_isspace) {
                 true => Cow::from(
                     text.split(py_isspace)
                         .filter(|s| !s.is_empty())
@@ -415,100 +515,67 @@ impl Formatter<'_> {
                 comments,
                 gap: !gap.is_empty(),
                 newline: lines > 0,
+                raw,
+                raw_before,
             });
         }
+        let sqlfmt = options.style == Style::Sqlfmt;
+        let type_tokens = self.dialect.data.parser.flags().type_tokens;
         for at in 0..words.len() {
+            if words[at].raw {
+                continue;
+            }
             let keyword = words[at].keyword.as_str();
+            let is_call = words.get(at + 1).is_some_and(|next| next.text == "(");
             // `LEFT(a, 1)`, but not `WHEN NOT MATCHED THEN INSERT (a)`
             if FUNCTIONS.contains(&keyword)
-                && words.get(at + 1).is_some_and(|next| next.text == "(")
+                && is_call
                 && (keyword != "INSERT" || words[0].keyword != "MERGE")
             {
+                if recase && sqlfmt {
+                    words[at].text = Cow::from(keyword.to_ascii_lowercase());
+                }
                 words[at].keyword.clear();
             } else if KEYWORDS.contains(&keyword) {
-                match options.keyword_case {
-                    KeywordCase::Preserve => {}
-                    KeywordCase::Upper => words[at].text = Cow::from(keyword.to_owned()),
-                    KeywordCase::Lower => words[at].text = Cow::from(keyword.to_ascii_lowercase()),
+                if recase {
+                    match options.keyword_case {
+                        KeywordCase::Preserve => {}
+                        KeywordCase::Upper => words[at].text = Cow::from(keyword.to_owned()),
+                        KeywordCase::Lower => {
+                            words[at].text = Cow::from(keyword.to_ascii_lowercase())
+                        }
+                    }
+                }
+            } else if recase && sqlfmt && !keyword.is_empty() {
+                let is_type = options.keyword_case == KeywordCase::Lower
+                    && words[at].kind != TokenType::VAR
+                    && type_tokens.contains(words[at].kind);
+                if is_call || is_type {
+                    words[at].text = Cow::from(keyword.to_ascii_lowercase());
                 }
             }
         }
         move_comments(&mut words, options.comma);
-        Some(words)
-    }
-
-    /// The comments between two tokens and the number of line breaks after the last one. `None` if
-    /// there is anything else but blanks, or a comment without an end.
-    fn gap<'a>(&self, gap: &'a str) -> Option<(Vec<Comment<'a>>, usize)> {
-        let mut comments: Vec<Comment<'a>> = Vec::new();
-        let (mut at, mut lines) = (0, 0);
-        while let Some(next) = gap[at..].chars().next() {
-            if py_isspace(next) {
-                at += next.len_utf8();
-                lines += usize::from(next == '\n');
-                continue;
-            }
-            let rest = &gap[at..];
-            let known = self.config.comments.iter();
-            let (open, close) = known
-                .filter(|(open, _)| rest.starts_with(open.as_str()))
-                .max_by_key(|(open, _)| open.len())?;
-            let length = match close {
-                Some(close) => self.block_comment(rest, open, close)?,
-                None if self.config.comments_terminate_at_newline_only => {
-                    rest.find('\n').unwrap_or(rest.len())
-                }
-                None => rest.find(['\n', '\r']).unwrap_or(rest.len()),
-            };
-            if let Some(last) = comments.last_mut() {
-                last.ends |= lines > 0;
-            }
-            comments.push(Comment {
-                text: rest[..length].trim_end_matches('\r'),
-                own: lines > 0,
-                ends: close.is_none(),
-                blank: lines > 1,
-            });
-            at += length;
-            lines = 0;
-        }
-        if let Some(last) = comments.last_mut() {
-            last.ends |= lines > 0;
-        }
-        Some((comments, lines))
-    }
-
-    /// The length of the comment that `text` starts with.
-    fn block_comment(&self, text: &str, open: &str, close: &str) -> Option<usize> {
-        let (mut at, mut depth) = (open.len(), 1);
-        loop {
-            let rest = &text[at..];
-            if rest.starts_with(close) {
-                at += close.len();
-                depth -= 1;
-                if depth == 0 {
-                    return Some(at);
-                }
-            } else if self.config.nested_comments && rest.starts_with(open) {
-                at += open.len();
-                depth += 1;
-            } else {
-                at += rest.chars().next()?.len_utf8();
-            }
-        }
+        let raw_tail = raw_start.map(|rs| sql[rs..].trim_end_matches('\r'));
+        Some((words, raw_tail, fmt_off))
     }
 
     /// Writes what stands between two statements, up to where the next one starts if there is one.
     /// Returns whether a line break ends it.
     fn between(&self, gap: &str, out: &mut String, more: bool) -> bool {
-        let Some((comments, lines)) = self.gap(gap) else {
+        let Some((comments, lines)) = scan_comments(gap, self.config) else {
             out.push_str(gap);
             return false;
         };
+        let two_spaces = self.options.style == Style::Sqlfmt;
         for comment in &comments {
             if !out.is_empty() {
                 let breaks = usize::from(comment.own) + usize::from(comment.blank);
-                self.separate(out, breaks);
+                if breaks == 0 && two_spaces && comment.ends {
+                    out.push_str("  ");
+                } else {
+                    self.separate(out, breaks);
+                }
             }
             out.push_str(comment.text);
         }
@@ -544,8 +611,13 @@ fn move_comments(words: &mut [Word<'_>], comma: Comma) {
             comment.text.starts_with("/*!") || comment.text.starts_with("/*M!")
         };
         if words[at - 1].text != ","
+            || words[at - 1].raw
+            || words[at].raw
+            || words[at].raw_before.is_some()
             || comments.last().is_none_or(|last| !last.ends)
-            || comments.iter().any(runs)
+            || comments
+                .iter()
+                .any(|comment| runs(comment) || fmt_directive(comment.text).is_some())
         {
             continue;
         }
@@ -576,7 +648,7 @@ fn heredoc(text: &str) -> Option<usize> {
 }
 
 /// Whether both hold the same statements, comments and positions aside.
-fn same_trees((a, a_roots): &Trees, (b, b_roots): &Trees) -> bool {
+fn same_trees((a, a_roots): &Trees, (b, b_roots): &Trees, lowercase_fns: bool) -> bool {
     // A comment behind a semicolon is a node of its own
     let roots = |ast: &Ast, roots: &[Option<NodeId>]| -> Vec<NodeId> {
         let roots = roots.iter().flatten().copied();
@@ -603,6 +675,11 @@ fn same_trees((a, a_roots): &Trees, (b, b_roots): &Trees) -> bool {
         }
         // These keep the text of a keyword
         let any_case = matches!(x.kind, Kind::WindowSpec | Kind::Var);
+        let any_fn = lowercase_fns
+            && matches!(
+                x.kind,
+                Kind::Anonymous | Kind::AnonymousAggFunc | Kind::CombinedAggFunc
+            );
         for ((x_key, x), (y_key, y)) in x.args.iter().zip(y.args.iter()) {
             if x_key != y_key {
                 return false;
@@ -616,6 +693,8 @@ fn same_trees((a, a_roots): &Trees, (b, b_roots): &Trees) -> bool {
                     values.extend(x.iter().zip(y));
                 }
                 (Value::Str(x), Value::Str(y)) if any_case && same_keyword(x, y) => {}
+                (Value::Str(x), Value::Str(y))
+                    if any_fn && x.eq_ignore_ascii_case(y) && y == &x.to_ascii_lowercase() => {}
                 (x, y) if x == y => {}
                 _ => return false,
             }
@@ -642,14 +721,26 @@ fn same_tokens(a: &[Token], b: &str, dialect: &Dialect, options: &Options) -> bo
         all.sort_unstable();
         all
     };
-    let same_text = |x: &Token, y: &Token| {
+    let sqlfmt = options.style == Style::Sqlfmt;
+    let type_tokens = dialect.data.parser.flags().type_tokens;
+    let same_text = |i: usize, x: &Token, y: &Token| {
         x.text == y.text
             || options.keyword_case != KeywordCase::Preserve && same_keyword(&x.text, &y.text)
+            || sqlfmt
+                && !matches!(x.token_type, TokenType::IDENTIFIER | TokenType::NUMBER)
+                && y.text.eq_ignore_ascii_case(&x.text)
+                && (a
+                    .get(i + 1)
+                    .is_some_and(|next| next.token_type == TokenType::L_PAREN)
+                    || options.keyword_case == KeywordCase::Lower
+                        && x.token_type != TokenType::VAR
+                        && type_tokens.contains(x.token_type))
     };
     a.len() == b.len()
         && a.iter()
             .zip(&b)
-            .all(|(x, y)| x.token_type == y.token_type && same_text(x, y))
+            .enumerate()
+            .all(|(i, (x, y))| x.token_type == y.token_type && same_text(i, x, y))
         && comments(a) == comments(&b)
 }
 

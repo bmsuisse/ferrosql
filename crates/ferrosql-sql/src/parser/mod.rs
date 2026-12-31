@@ -320,6 +320,7 @@ pub(crate) struct ParserTables {
 
 fn parser_tables(class: ParserClass) -> &'static ParserTables {
     // Boxed here and below: tables held in the array would add 200 KB to the library file
+    const _: () = assert!((ParserClass::Teradata as usize) < 64);
     static CACHE: [OnceLock<Box<ParserTables>>; 64] = [const { OnceLock::new() }; 64];
     CACHE[class as usize].get_or_init(|| {
         let flags = class.flags();
@@ -581,6 +582,7 @@ pub struct Parser {
 
 /// The hook table of `class`, built once per class.
 fn parser_hooks(class: ParserClass) -> &'static ParserHooks {
+    const _: () = assert!((ParserClass::Teradata as usize) < 64);
     static CACHE: [OnceLock<Box<ParserHooks>>; 64] = [const { OnceLock::new() }; 64];
     CACHE[class as usize].get_or_init(|| {
         let mut hooks = ParserHooks::BASE;
@@ -1495,14 +1497,14 @@ impl Parser {
             .is_some_and(|t| t.token_type == TokenType::SEMICOLON && t.comments.is_empty());
         let prefix = &raw_tokens[..raw_tokens.len() - usize::from(trailing_bare_semi)];
         let single_stmt = !self.script && !prefix.iter().any(splits);
-        if single_stmt && self.tables.default_batch_statements {
+        let statements = if single_stmt && self.tables.default_batch_statements {
             if trailing_bare_semi {
                 raw_tokens.pop();
             }
             self.tokens = raw_tokens;
             self.index = -1;
             self.advance();
-            let statements = (|| -> Res<Vec<Option<NodeId>>> {
+            (|| -> Res<Vec<Option<NodeId>>> {
                 if self.peek(TokenType::ELSE) {
                     if self.dialect.data.name == "bigquery" {
                         let start = self.curr().clone();
@@ -1524,70 +1526,61 @@ impl Parser {
                 let mut statements = vec![statement];
                 self.parse_remaining_chunks(parse_method, false, &mut statements)?;
                 Ok(statements)
-            })();
-            let statements = self.unported.finish("Parser", statements)?;
-            if let Some(word) = unseen(&self.ast, expected, &statements) {
-                self.raise_error(&format!("{word} was not parsed as a statement"))?;
-                self.check_errors()?;
-            }
-            self.ast.set_limit(0);
-            if value_words {
-                self.note_value_words(&statements);
-            }
-            return Ok((self.ast, statements));
-        }
-        let (mut chunks, raw_tokens) = match !single_stmt {
-            true => (vec![Vec::new()], raw_tokens),
-            false => {
-                if trailing_bare_semi {
-                    raw_tokens.pop();
+            })()
+        } else {
+            let (mut chunks, raw_tokens) = match !single_stmt {
+                true => (vec![Vec::new()], raw_tokens),
+                false => {
+                    if trailing_bare_semi {
+                        raw_tokens.pop();
+                    }
+                    (vec![raw_tokens], Vec::new())
                 }
-                (vec![raw_tokens], Vec::new())
-            }
-        };
-        let mut tokens = raw_tokens.into_iter().enumerate().peekable();
-        while let Some((i, mut token)) = tokens.next() {
-            if heads.binary_search(&i).is_ok() {
-                chunks.push(Vec::new());
-            }
-            let last = chunks.len() - 1;
-            // `kept` is in order, as the tokens are
-            if token.token_type == TokenType::SEMICOLON
-                && kept
-                    .get(kept.partition_point(|module| module.end <= i))
-                    .is_none_or(|module| i < module.start)
-            {
-                if !token.comments.is_empty() {
-                    chunks.push(vec![token]);
-                }
-                if i + 1 < total {
+            };
+            let mut tokens = raw_tokens.into_iter().enumerate().peekable();
+            while let Some((i, mut token)) = tokens.next() {
+                if heads.binary_search(&i).is_ok() {
                     chunks.push(Vec::new());
                 }
-            } else if token.token_type == TokenType::UESCAPE && !chunks[last].is_empty() {
-                // One identifier covers the whole clause, including its comments
-                if let Some(identifier) = chunks[last].pop() {
-                    let mut comments = identifier.comments;
-                    comments.append(&mut token.comments);
-                    while let Some((_, next)) =
-                        tokens.next_if(|(_, next)| next.token_type == TokenType::UESCAPE)
-                    {
-                        token = next;
-                        comments.append(&mut token.comments);
+                let last = chunks.len() - 1;
+                // `kept` is in order, as the tokens are
+                if token.token_type == TokenType::SEMICOLON
+                    && kept
+                        .get(kept.partition_point(|module| module.end <= i))
+                        .is_none_or(|module| i < module.start)
+                {
+                    if !token.comments.is_empty() {
+                        chunks.push(vec![token]);
                     }
-                    chunks[last].push(Token {
-                        token_type: TokenType::IDENTIFIER,
-                        text: identifier.text,
-                        start: identifier.start,
-                        comments,
-                        ..token
-                    });
+                    if i + 1 < total {
+                        chunks.push(Vec::new());
+                    }
+                } else if token.token_type == TokenType::UESCAPE && !chunks[last].is_empty() {
+                    // One identifier covers the whole clause, including its comments
+                    if let Some(identifier) = chunks[last].pop() {
+                        let mut comments = identifier.comments;
+                        comments.append(&mut token.comments);
+                        while let Some((_, next)) =
+                            tokens.next_if(|(_, next)| next.token_type == TokenType::UESCAPE)
+                        {
+                            token = next;
+                            comments.append(&mut token.comments);
+                        }
+                        chunks[last].push(Token {
+                            token_type: TokenType::IDENTIFIER,
+                            text: identifier.text,
+                            start: identifier.start,
+                            comments,
+                            ..token
+                        });
+                    }
+                } else {
+                    chunks[last].push(token);
                 }
-            } else {
-                chunks[last].push(token);
             }
-        }
-        self.chunks = chunks;
-        let statements = self.parse_batch_statements(parse_method, false);
+            self.chunks = chunks;
+            self.parse_batch_statements(parse_method, false)
+        };
         let statements = self.unported.finish("Parser", statements)?;
         if let Some(word) = unseen(&self.ast, expected, &statements) {
             self.raise_error(&format!("{word} was not parsed as a statement"))?;

@@ -128,8 +128,8 @@ impl Transpiler {
     }
 
     fn transpile<'py>(&self, py: Python<'py>, sql: &str) -> PyResult<Bound<'py, PyAny>> {
-        // Warm cache hits avoid releasing and re-acquiring the GIL.
-        let outcome = match self.0.get_cached(sql) {
+        // Warm uncontended cache hits avoid releasing and re-acquiring the GIL.
+        let outcome = match self.0.try_get_cached(sql) {
             Some(found) => found,
             None => py.detach(|| self.0.transpile(sql)),
         };
@@ -173,7 +173,7 @@ impl Optimizer {
     }
 
     fn optimize<'py>(&self, py: Python<'py>, sql: &str) -> PyResult<Bound<'py, PyAny>> {
-        let outcome = match self.0.get_cached(sql) {
+        let outcome = match self.0.try_get_cached(sql) {
             Some(found) => found,
             None => py.detach(|| self.0.optimize(sql)),
         };
@@ -293,35 +293,46 @@ fn _optimize_many<'py>(
 }
 
 /// An awaitable for `function(*args, **kwargs)`, run on a tokio blocking thread. The GIL is held
-/// only where the function itself holds it.
+/// only where the function itself holds it. Batches pass `pooled=false` so they do not hold a
+/// `POOL` permit while waiting on `WorkPool`.
 #[pyfunction]
-#[pyo3(signature = (function, *args, **kwargs))]
+#[pyo3(signature = (pooled, function, /, *args, **kwargs))]
 fn _spawn<'py>(
     py: Python<'py>,
+    pooled: bool,
     function: Py<PyAny>,
     args: Py<PyTuple>,
     kwargs: Option<Py<PyDict>>,
 ) -> PyResult<Bound<'py, PyAny>> {
     static POOL: LazyLock<Pool> = LazyLock::new(|| Pool::new(0));
+    let call = move || {
+        // `None` while the interpreter shuts down
+        Python::try_attach(|py| {
+            let kwargs = kwargs.as_ref().map(|kwargs| kwargs.bind(py));
+            function.call(py, args, kwargs)
+        })
+    };
     pyo3_async_runtimes::tokio::future_into_py(py, async move {
-        let job = POOL.run(move || {
-            // `None` while the interpreter shuts down
-            Python::try_attach(|py| {
-                let kwargs = kwargs.as_ref().map(|kwargs| kwargs.bind(py));
-                function.call(py, args, kwargs)
-            })
-        });
-        let found = job.await;
+        let found = if pooled {
+            POOL.run(call).await
+        } else {
+            tokio::task::spawn_blocking(call)
+                .await
+                .map_err(|error| PyRuntimeError::new_err(format!("batch task failed: {error}")))?
+        };
         found.unwrap_or_else(|| Err(PyRuntimeError::new_err("the interpreter is shutting down")))
     })
 }
 
 pub fn register(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = parent.py();
-    let mut builder = tokio::runtime::Builder::new_multi_thread();
-    // Jobs run on the blocking threads, which need a main thread's stack for Python callbacks
-    builder.worker_threads(1).thread_stack_size(8 << 20);
-    pyo3_async_runtimes::tokio::init(builder);
+    static INIT: std::sync::Once = std::sync::Once::new();
+    INIT.call_once(|| {
+        let mut builder = tokio::runtime::Builder::new_multi_thread();
+        // Jobs run on the blocking threads, which need a main thread's stack for Python callbacks
+        builder.worker_threads(1).thread_stack_size(8 << 20);
+        pyo3_async_runtimes::tokio::init(builder);
+    });
     parent.add_class::<Transpiler>()?;
     parent.add_class::<Optimizer>()?;
     let module = PyModule::new(py, "ferrosql._batch")?;

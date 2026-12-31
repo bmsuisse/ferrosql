@@ -60,10 +60,10 @@ impl Pool {
             let _permit = permit;
             fun()
         });
-        loop {
-            if let Some(job) = jobs.join_next().await {
-                return job.unwrap_or_else(resume);
-            }
+        match jobs.join_next().await {
+            Some(job) => resolve_or_park(job).await,
+            // Unexpectedly empty: park rather than panic/spin.
+            None => std::future::pending().await,
         }
     }
 
@@ -75,16 +75,19 @@ impl Pool {
     ) -> Vec<T> {
         let fun = Arc::new(fun);
         let mut jobs = JoinSet::new();
+        let mut done = Vec::with_capacity(items.len());
         for (at, item) in items.into_iter().enumerate() {
+            while let Some(job) = jobs.try_join_next() {
+                done.push(resolve_or_park(job).await);
+            }
             let (permit, fun) = (self.permit().await, Arc::clone(&fun));
             jobs.spawn_blocking(move || {
                 let _permit = permit;
                 (at, fun(item))
             });
         }
-        let mut done = Vec::with_capacity(jobs.len());
         while let Some(job) = jobs.join_next().await {
-            done.push(job.unwrap_or_else(resume));
+            done.push(resolve_or_park(job).await);
         }
         done.sort_unstable_by_key(|(at, _)| *at);
         done.into_iter().map(|(_, result)| result).collect()
@@ -145,7 +148,80 @@ fn parse(dialect: &Dialect, sql: &str) -> Outcome<(Ast, Vec<Option<NodeId>>)> {
     Outcome::of(|| dialect.parse(sql, ParserOptions::default()))
 }
 
-fn resume<T>(error: JoinError) -> T {
-    // Jobs are never aborted while awaited, so a failed one has panicked
-    panic::resume_unwind(error.into_panic())
+async fn resolve_or_park<T>(job: Result<T, JoinError>) -> T {
+    match job {
+        Ok(value) => value,
+        Err(error) if error.is_panic() => panic::resume_unwind(error.into_panic()),
+        Err(_) => std::future::pending().await,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    #[test]
+    fn pool_run_map_order_panic_and_cancel() {
+        let rt = ::tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let pool = Pool::new(2);
+
+        rt.block_on(async {
+            assert_eq!(pool.run(|| 40 + 2).await, 42);
+
+            let out = pool
+                .map((0..8).collect(), |i| {
+                    if i % 2 == 0 {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    i * 3
+                })
+                .await;
+            assert_eq!(out, [0, 3, 6, 9, 12, 15, 18, 21]);
+
+            // Panic propagates to caller and leaves the pool healthy afterwards.
+            let panicked = ::tokio::spawn({
+                let pool = pool.clone();
+                async move { pool.run(|| panic!("boom")).await }
+            })
+            .await;
+            assert!(panicked.is_err());
+            assert_eq!(pool.run(|| 99).await, 99);
+
+            // Dropping a pending future leaves the queued job unexecuted.
+            let single = Pool::new(1);
+            let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+            let (release_tx, release_rx) = std::sync::mpsc::channel();
+            let blocker = ::tokio::spawn({
+                let single = single.clone();
+                async move {
+                    single
+                        .run(move || {
+                            entered_tx.send(()).unwrap();
+                            release_rx.recv().unwrap();
+                        })
+                        .await
+                }
+            });
+            ::tokio::task::yield_now().await;
+            entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            let queued_ran = Arc::new(AtomicBool::new(false));
+            let queued_flag = Arc::clone(&queued_ran);
+            {
+                let mut pending = Box::pin(single.run(move || {
+                    queued_flag.store(true, Ordering::SeqCst);
+                }));
+                let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+                assert!(pending.as_mut().poll(&mut cx).is_pending());
+            }
+            release_tx.send(()).unwrap();
+            blocker.await.unwrap();
+            // Ensure semaphore permit returned cleanly and queued job never ran.
+            assert_eq!(single.run(|| 7).await, 7);
+            assert!(!queued_ran.load(Ordering::SeqCst));
+        });
+    }
 }

@@ -1303,16 +1303,27 @@ impl Generator {
         if key.is_some_and(|key| self.ast.is(key, Kind::Rand)) {
             return Ok(());
         }
-        let target = match self.resolve_ordered_for_null_ordering_simulation(id)? {
+        let resolved = self.resolve_ordered_for_null_ordering_simulation(id)?;
+        let target = match resolved {
             Some(resolved) => self.sql(resolved)?,
             None => this.clone(),
+        };
+        let cond_target = match resolved.or(key) {
+            Some(node) => {
+                let prev = std::mem::replace(&mut self.options.comments, false);
+                let out = self.sql(node);
+                self.options.comments = prev;
+                out?
+            }
+            None => target.clone(),
         };
         let order = if change == " NULLS FIRST" {
             " DESC"
         } else {
             ""
         };
-        *this = format!("CASE WHEN {target} IS NULL THEN 1 ELSE 0 END{order}, {target}");
+        let sep = self.sep(", ");
+        *this = format!("CASE WHEN {cond_target} IS NULL THEN 1 ELSE 0 END{order}{sep}{target}");
         Ok(())
     }
 

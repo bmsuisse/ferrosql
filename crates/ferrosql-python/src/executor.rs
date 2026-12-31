@@ -34,6 +34,21 @@ thread_local! {
     static RAISED: RefCell<Option<PyErr>> = const { RefCell::new(None) };
 }
 
+struct RaisedGuard;
+
+impl RaisedGuard {
+    fn enter() -> Self {
+        RAISED.take();
+        Self
+    }
+}
+
+impl Drop for RaisedGuard {
+    fn drop(&mut self) {
+        RAISED.take();
+    }
+}
+
 fn micros(delta: &Bound<'_, PyAny>) -> PyResult<i128> {
     let part = |name: &str| -> PyResult<i128> { delta.getattr(name)?.extract() };
     Ok((part("days")? * 86_400 + part("seconds")?) * 1_000_000 + part("microseconds")?)
@@ -514,7 +529,7 @@ fn _execute<'py>(
     options.dialect = spec;
     options.tables = tables.map(data).transpose()?.unwrap_or_default();
     options.functions = functions(env)?;
-    RAISED.take();
+    let _raised = RaisedGuard::enter();
     let result = match sql.cast::<Node>() {
         Ok(node) => {
             let (mut ast, root) = copied(node)?;
@@ -612,6 +627,12 @@ impl PyPlan {
         let found = self.ast.lock_py_attached(py);
         found.unwrap_or_else(PoisonError::into_inner)
     }
+
+    fn copy<'py>(&self, py: Python<'py>, id: NodeId) -> PyResult<Bound<'py, Node>> {
+        let mut ast = Ast::new();
+        let root = ast.copy_from(&self.ast(py), id);
+        wrap(py, &ferrosql_core::ast::Handle::new(ast, root))
+    }
 }
 
 #[pymethods]
@@ -629,18 +650,12 @@ impl PyPlan {
     /// A copy of the planned expression.
     #[getter]
     fn expression<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, Node>> {
-        let mut ast = Ast::new();
-        let root = ast.copy_from(&self.ast(py), self.plan.expression);
-        wrap(py, &ferrosql_core::ast::Handle::new(ast, root))
+        self.copy(py, self.plan.expression)
     }
 
     /// The root's index, and every step with copies of its expressions.
     fn _steps<'py>(&self, py: Python<'py>) -> PyResult<(usize, Vec<Bound<'py, PyDict>>)> {
-        let copy = |id: NodeId| -> PyResult<Bound<'py, Node>> {
-            let mut ast = Ast::new();
-            let root = ast.copy_from(&self.ast(py), id);
-            wrap(py, &ferrosql_core::ast::Handle::new(ast, root))
-        };
+        let copy = |id: NodeId| self.copy(py, id);
         let copies = |ids: &[NodeId]| ids.iter().map(|&id| copy(id)).collect::<PyResult<Vec<_>>>();
         let steps = self
             .plan
@@ -755,7 +770,7 @@ impl PyExecutor {
         for (name, function) in functions {
             executor.set_function(name, function);
         }
-        RAISED.take();
+        let _raised = RaisedGuard::enter();
         let result = executor.execute(&plan.plan);
         *self.runs(py) = executor.subquery_runs();
         emit_logs(py)?;
@@ -774,7 +789,7 @@ impl PyExecutor {
         for (name, function) in functions {
             executor.set_function(name, function);
         }
-        RAISED.take();
+        let _raised = RaisedGuard::enter();
         let value = executor.evaluate(root).map_err(cause_of)?;
         to_object(py, &value)
     }

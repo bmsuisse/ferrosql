@@ -63,10 +63,19 @@ items or conditions each get their own line.
 
 | Option | Default | |
 | --- | --- | --- |
-| `indent` | 2 | Spaces per level, up to 120 columns in all |
+| `style` | `default` | or `sqlfmt` (defaults: `indent=4`, `width=88`, `keyword_case="lower"`, compatible with `shandy-sqlfmt`) |
+| `indent` | 2 (4 for `sqlfmt`) | Spaces per level, up to 120 columns in all |
 | `width` | 88 | Longest line, where there is a place to break it |
-| `keyword_case` | `preserve` | or `upper`, `lower`. Functions and types keep their case |
+| `keyword_case` | `preserve` (`lower` for `sqlfmt`) | or `upper`, `lower`. Functions and types keep their case in `default` and lowercase in `sqlfmt` |
 | `comma` | `trailing` | or `leading` |
+
+With `style="sqlfmt"`, `CASE` stays on one line when short and breaks each `when`, `then`, `else`
+and `end` onto its own line when long; set operations and the query after CTEs always break;
+`IN (...)` and `OVER (...)` fill across lines; trailing line comments get two spaces before them;
+and `-- fmt: off` / `-- fmt: on` preserve spans verbatim (both between and within statements).
+Because ferrosql parses and checks every statement rather than re-flowing arbitrary tokens, rare
+dialect edge cases or statements that do not parse (such as unrendered Jinja blocks) stay unchanged
+instead of matching `shandy-sqlfmt` character for character.
 
 A comment stays on its own line or at the end of its line. At the end of a list item it moves behind
 the comma, or before it with `leading`. One blank line is kept between statements and before comments.

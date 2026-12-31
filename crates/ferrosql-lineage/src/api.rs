@@ -221,19 +221,14 @@ async fn ws_route(
 
 fn with_security_headers(mut resp: Response) -> Response {
     let headers = resp.headers_mut();
-    headers.insert(
-        header::X_CONTENT_TYPE_OPTIONS,
-        HeaderValue::from_static("nosniff"),
-    );
-    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
-    headers.insert(
-        header::REFERRER_POLICY,
-        HeaderValue::from_static("no-referrer"),
-    );
-    headers.insert(
-        header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static(CSP_HEADER),
-    );
+    for (name, value) in [
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        (header::X_FRAME_OPTIONS, "DENY"),
+        (header::REFERRER_POLICY, "no-referrer"),
+        (header::CONTENT_SECURITY_POLICY, CSP_HEADER),
+    ] {
+        headers.insert(name, HeaderValue::from_static(value));
+    }
     resp
 }
 
@@ -258,49 +253,74 @@ async fn host_guard(State(state): State<Arc<RouterState>>, req: Request, next: N
 
 async fn health(State(state): State<Arc<RouterState>>) -> Response {
     let cache = state.current_cache();
-    let summary = cache.graph.codebase_summary();
+    let summary = tokio::task::spawn_blocking(move || {
+        let s = cache.graph.codebase_summary();
+        (
+            cache.graph.file_count(),
+            s.tables,
+            s.columns,
+            s.unresolved,
+            s.errors,
+        )
+    })
+    .await;
+    let Ok((files, tables, columns, unresolved, errors)) = summary else {
+        return internal_error("internal error while reading health");
+    };
     Json(json!({
         "status": "ok",
         "version": env!("CARGO_PKG_VERSION"),
-        "files": cache.graph.file_count(),
-        "tables": summary.tables,
-        "columns": summary.columns,
-        "unresolved": summary.unresolved,
-        "errors": summary.errors,
+        "files": files,
+        "tables": tables,
+        "columns": columns,
+        "unresolved": unresolved,
+        "errors": errors,
     }))
     .into_response()
 }
 
-fn json_bytes_response(body: Bytes) -> Response {
-    (
-        StatusCode::OK,
-        [(header::CONTENT_TYPE, "application/json")],
-        body,
-    )
-        .into_response()
+async fn cached_json<T: Serialize>(
+    cache: Arc<GraphCache>,
+    slot: fn(&GraphCache) -> &OnceLock<Bytes>,
+    build: impl FnOnce(&LineageGraph) -> T + Send + 'static,
+) -> Response {
+    let body = tokio::task::spawn_blocking(move || {
+        slot(&cache)
+            .get_or_init(|| {
+                Bytes::from(serde_json::to_string(&build(&cache.graph)).unwrap_or_default())
+            })
+            .clone()
+    })
+    .await;
+    match body {
+        Ok(body) => (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "application/json")],
+            body,
+        )
+            .into_response(),
+        Err(err) => internal_error(err),
+    }
 }
 
 async fn tables(State(state): State<Arc<RouterState>>) -> Response {
-    let cache = state.current_cache();
-    let body = cache.tables_json.get_or_init(|| {
-        Bytes::from(serde_json::to_string(&cache.graph.summaries()).unwrap_or_default())
-    });
-    json_bytes_response(body.clone())
+    cached_json(state.current_cache(), |c| &c.tables_json, |g| g.summaries()).await
 }
 
 async fn graph(State(state): State<Arc<RouterState>>) -> Response {
-    let cache = state.current_cache();
-    let body = cache.graph_json.get_or_init(|| {
-        Bytes::from(
-            serde_json::to_string(&json!({
-                "tables": cache.graph.summaries(),
-                "edges": cache.graph.edges(),
-                "terminal": state.app.terminal,
-            }))
-            .unwrap_or_default(),
-        )
-    });
-    json_bytes_response(body.clone())
+    let terminal = state.app.terminal;
+    cached_json(
+        state.current_cache(),
+        |c| &c.graph_json,
+        move |g| {
+            json!({
+                "tables": g.summaries(),
+                "edges": g.edges(),
+                "terminal": terminal,
+            })
+        },
+    )
+    .await
 }
 
 async fn neighborhood(
@@ -387,11 +407,12 @@ async fn impact(State(state): State<Arc<RouterState>>, Query(q): Query<ImpactQue
 }
 
 async fn summary(State(state): State<Arc<RouterState>>) -> Response {
-    let cache = state.current_cache();
-    let body = cache.summary_json.get_or_init(|| {
-        Bytes::from(serde_json::to_string(&cache.graph.codebase_summary()).unwrap_or_default())
-    });
-    json_bytes_response(body.clone())
+    cached_json(
+        state.current_cache(),
+        |c| &c.summary_json,
+        |g| g.codebase_summary(),
+    )
+    .await
 }
 
 async fn transpile(
@@ -406,24 +427,23 @@ async fn transpile(
     let write = body.write.trim().to_owned();
     let pretty = body.pretty;
     let sql = body.sql;
-    let read_out = read.clone();
-    let write_out = write.clone();
     let res = tokio::task::spawn_blocking(move || {
         let mut gen_opts = GeneratorOptions::default();
         gen_opts.pretty = pretty;
-        catch_unwind(AssertUnwindSafe(|| {
+        let res = catch_unwind(AssertUnwindSafe(|| {
             ferrosql::transpile(&sql, &read, &write, ParserOptions::default(), gen_opts)
-        }))
+        }));
+        (read, write, res)
     })
     .await;
     match res {
-        Ok(Ok(Ok(statements))) => Json(json!({
-            "read": read_out,
-            "write": write_out,
+        Ok((read, write, Ok(Ok(statements)))) => Json(json!({
+            "read": read,
+            "write": write,
             "statements": statements,
         }))
         .into_response(),
-        Ok(Ok(Err(err))) => error(StatusCode::BAD_REQUEST, err),
+        Ok((_, _, Ok(Err(err)))) => error(StatusCode::BAD_REQUEST, err),
         _ => internal_error("internal error while transpiling SQL"),
     }
 }
@@ -459,20 +479,20 @@ async fn optimize(
     let dialect_name = cache.graph.dialect_or(body.dialect.as_deref()).to_owned();
     let pretty = body.pretty;
     let sql = body.sql;
-    let dialect_out = dialect_name.clone();
     let res = tokio::task::spawn_blocking(move || {
-        cache
+        let res = cache
             .optimizer
-            .run(&cache.graph, &dialect_name, &sql, pretty)
+            .run(&cache.graph, &dialect_name, &sql, pretty);
+        (dialect_name, res)
     })
     .await;
     match res {
-        Ok(Ok(sql)) => Json(json!({
-            "dialect": dialect_out,
+        Ok((dialect, Ok(sql))) => Json(json!({
+            "dialect": dialect,
             "sql": sql,
         }))
         .into_response(),
-        Ok(Err(err)) => error(StatusCode::BAD_REQUEST, err),
+        Ok((_, Err(err))) => error(StatusCode::BAD_REQUEST, err),
         Err(err) => internal_error(err),
     }
 }
@@ -542,30 +562,23 @@ async fn static_fallback(State(state): State<Arc<RouterState>>, uri: Uri) -> Res
     StatusCode::NOT_FOUND.into_response()
 }
 
+fn cached_asset(mime: &'static str, body: &'static str) -> Response {
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, mime),
+            (header::CACHE_CONTROL, "public, max-age=3600"),
+        ],
+        body,
+    )
+        .into_response()
+}
+
 fn serve_embedded(path: &str) -> Response {
     match path {
         "/" | "/index.html" => html_response(INDEX_HTML),
-        "/app.js" => (
-            StatusCode::OK,
-            [
-                (
-                    header::CONTENT_TYPE,
-                    "application/javascript; charset=utf-8",
-                ),
-                (header::CACHE_CONTROL, "public, max-age=3600"),
-            ],
-            APP_JS,
-        )
-            .into_response(),
-        "/app.css" => (
-            StatusCode::OK,
-            [
-                (header::CONTENT_TYPE, "text/css; charset=utf-8"),
-                (header::CACHE_CONTROL, "public, max-age=3600"),
-            ],
-            APP_CSS,
-        )
-            .into_response(),
+        "/app.js" => cached_asset("application/javascript; charset=utf-8", APP_JS),
+        "/app.css" => cached_asset("text/css; charset=utf-8", APP_CSS),
         _ => {
             let rel_path = Path::new(path.trim_start_matches('/'));
             if rel_path

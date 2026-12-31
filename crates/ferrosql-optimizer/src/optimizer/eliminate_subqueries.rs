@@ -74,9 +74,12 @@ pub fn eliminate_subqueries(ast: &mut Ast, expression: NodeId) -> Res<NodeId> {
     }
     let mut existing = ExistingCtes(Vec::new());
     let root_expression = scopes[root].expression;
-    let mut recursive = Value::Bool(false);
+    let mut recursive = Some(false);
     if let Some(with) = ast.child(root_expression, "with_") {
-        recursive = ast.get(with, "recursive").clone();
+        recursive = match ast.get(with, "recursive") {
+            Value::Bool(flag) => Some(*flag),
+            _ => None,
+        };
         for cte in ast.expressions(with).iter().filter_map(Value::as_node) {
             if let Some(this) = ast.child(cte, "this") {
                 existing.set(ast, this, ast.alias(cte).to_owned());
@@ -94,6 +97,7 @@ pub fn eliminate_subqueries(ast: &mut Ast, expression: NodeId) -> Res<NodeId> {
                     scope,
                     &mut existing,
                     &mut taken,
+                    &mut recursive,
                 )?);
             }
         }
@@ -117,6 +121,7 @@ pub fn eliminate_subqueries(ast: &mut Ast, expression: NodeId) -> Res<NodeId> {
                 child,
                 &mut existing,
                 &mut taken,
+                &mut recursive,
             )?);
         }
     }
@@ -130,8 +135,10 @@ pub fn eliminate_subqueries(ast: &mut Ast, expression: NodeId) -> Res<NodeId> {
             Some(query) => query,
             None => ast.unnest(root_expression),
         };
-        let args = [("expressions", new_ctes.into()), ("recursive", recursive)];
-        let with = ast.create(Kind::With, args);
+        let with = ast.create(Kind::With, [("expressions", new_ctes.into())]);
+        if let Some(recursive) = recursive {
+            ast.set(with, "recursive", recursive);
+        }
         ast.set(query, "with_", with);
     }
     Ok(expression)
@@ -144,10 +151,11 @@ fn eliminate(
     scope: ScopeId,
     existing: &mut ExistingCtes,
     taken: &mut Dict<()>,
+    recursive: &mut Option<bool>,
 ) -> Res<Option<NodeId>> {
     match scopes[scope].scope_type {
         ScopeType::DerivedTable => eliminate_derived_table(ast, scopes, scope, existing, taken),
-        ScopeType::Cte => eliminate_cte(ast, scopes, scope, existing, taken),
+        ScopeType::Cte => eliminate_cte(ast, scopes, scope, existing, taken, recursive),
         _ => Ok(None),
     }
 }
@@ -166,6 +174,37 @@ fn eliminate_derived_table(
         !scopes.pivots(ast, parent).is_empty() || ast.is(scopes[parent].expression, Kind::Lateral)
     }) {
         return Ok(None);
+    }
+    // A correlated derived table cannot be hoisted to a top-level CTE.
+    let subtree = scopes.traverse(scope);
+    for &desc in &subtree {
+        for col in scopes.external_columns(ast, desc)? {
+            let table = ast.text(col, "table");
+            if table.is_empty() {
+                continue;
+            }
+            let in_inner = subtree
+                .iter()
+                .any(|&d| scopes[d].sources.get(table).is_some());
+            if !in_inner {
+                let mut outer_bound = false;
+                let mut ancestor = scopes[scope].parent;
+                while let Some(a) = ancestor {
+                    if scopes
+                        .ensure_references(ast, a)
+                        .iter()
+                        .any(|(name, _)| name == table)
+                    {
+                        outer_bound = true;
+                        break;
+                    }
+                    ancestor = scopes[a].parent;
+                }
+                if outer_bound {
+                    return Ok(None);
+                }
+            }
+        }
     }
     // A wrapper which is the parent scope's root is not one of its derived tables
     let Some(wrapper) = ast[scopes[scope].expression].parent.filter(|wrapper| {
@@ -195,6 +234,7 @@ fn eliminate_cte(
     scope: ScopeId,
     existing: &mut ExistingCtes,
     taken: &mut Dict<()>,
+    recursive: &mut Option<bool>,
 ) -> Res<Option<NodeId>> {
     let Some(parent) = ast[scopes[scope].expression].parent else {
         return Ok(None);
@@ -202,10 +242,13 @@ fn eliminate_cte(
     let (name, cte) = new_cte(ast, scopes, scope, existing, taken)?;
     let with = ast[parent].parent;
     ast.pop(parent);
-    if let Some(with) = with
-        && ast.expressions(with).is_empty()
-    {
-        ast.pop(with);
+    if let Some(with) = with {
+        if ast.recursive(with) {
+            *recursive = Some(true);
+        }
+        if ast.expressions(with).is_empty() {
+            ast.pop(with);
+        }
     }
     let outer = scopes[scope].parent;
     for child in outer.map_or_else(Vec::new, |outer| scopes.traverse(outer)) {
@@ -215,7 +258,13 @@ fn eliminate_cte(
                 ast.set(argument, "this", identifier);
             }
         }
-        for (_, (table, source)) in scopes.selected_sources(ast, child)?.0 {
+        let selected = scopes
+            .selected_sources(ast, child)?
+            .0
+            .into_iter()
+            .map(|(_, entry)| entry);
+        let semi_anti = scopes.semi_anti_sources(ast, child);
+        for (table, source) in selected.chain(semi_anti) {
             if source == Source::Scope(scope) {
                 let new_table = ast.table_(Some(Name::Str(&name)), None, None, None, None)?;
                 let alias = ast.alias_or_name(table).to_owned();

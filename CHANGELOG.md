@@ -1,5 +1,52 @@
 # Changelog
 
+## 1.0.0
+
+First stable production release: API stability declared (`Development Status :: 5 - Production/Stable`).
+
+- **Formatter (`#20`):**
+  - Added `style="sqlfmt"` (`Options::sqlfmt()`, CLI `--style sqlfmt`) matching `shandy-sqlfmt` defaults
+    (`indent=4`, `width=88`, `keyword_case="lower"`): lowercases function names and type names while
+    preserving identifier case, formats `CASE` inline when short and broken when long, breaks set ops and
+    queries after CTEs, wraps `IN (...)` and `OVER (...)`, puts two spaces before trailing line comments,
+    and supports `-- fmt: off` / `-- fmt: on` between and within statements (skipping string literals and
+    block comments when scanning for `-- fmt: on`).
+  - Fixed a double-newline instability bug on `-- fmt: off` in `format/directives.rs`.
+  - Unblocked formatter round-trip xfails (`test_comment_before_a_qualified_star`,
+    `test_format_commented_join_condition`).
+- **Optimizer and executor correctness:**
+  - `ARRAY_ANY(arr, x -> pred)` returns `FALSE` on an empty array instead of `TRUE` (matching DuckDB,
+    Spark, Trino `ANY_MATCH`, and sqlglot's Python executor). Recorded the 11 pinned cases in
+    `tests/conformance/deviations.json` and documented details in `docs/fixes.md`.
+  - Tracked `SEMI`/`ANTI` join sources across `Scope::rename_source`, `merge_ctes`, `eliminate_cte`,
+    and `eliminate_ctes`, and excluded `SEMI`/`ANTI` joins and duplicate aliases from join reordering.
+  - Guarded `eliminate_joins` against `GROUPING SETS`/`ROLLUP`/`CUBE`/`TOTALS`/`ALL`,
+    `UDTF`/`ExplodingGenerateSeries`, `LIMIT 1 PERCENT`/`WITH TIES`, and `ANY`/`ALL` join conditions.
+  - Prevented hoisting correlated derived tables in `eliminate_subqueries`, propagated `recursive` from
+    nested `WITH` clauses, guarded `Sub` equality rewriting for non-exact floating arithmetic, skipped
+    `CASE` rewriting for nondeterministic or subquery discriminants, and fixed `unnest_subqueries`
+    wrapping for `HAVING`, `QUALIFY`, `Window`, `UDTF`, and complex `GROUP BY`.
+  - Enabled all optimizer tests in `tests/hardening/test_hardening_engine.py` (`NO_OPTIMIZE = []`).
+- **Comments:**
+  - Fixed remaining comment stability bugs for `MASK` clauses, T-SQL `ORDER BY ... NULLS LAST`, T-SQL
+    CTE `AS`, `ALTER ... SWITCH TO` commands, dot comments, and column op comments; removed the 4
+    resolved entries from `tests/hardening/test_hardening_comments.py`.
+- **Concurrency and production safety:**
+  - Replaced single-wave barrier `WorkPool` with a concurrent MPMC queue (`MAX_THREADS = 64`) with
+    post-fork recovery and sharded `Cache<V>` (16 shards, soft key-byte cap, `try_get_existing`).
+  - Added `ferrosql::batch::parallel_arc` and `ferrosql::log::quietly` re-exports; avoided holding
+    `POOL` permits across Python batch spawns; released `PySchema` mutex before Python object
+    construction and guarded `calls_back` for custom dialects; registered CPython GC traversal on
+    `TokenList`; added RAII drop guards for `PENDING` and `RAISED` thread-local exceptions; shrank
+    oversized tokenizer scratch buffers; removed panics/busy-loops from `tokio::Pool`; wrapped sync
+    Node-API and C FFI entrypoints in `log::quietly`; moved `duplicates` in `ferrosql-lineage` MCP to
+    `spawn_blocking` and capped PTY sessions and dialect optimizer caches.
+  - Split `crates/ferrosql-node/src/template.rs` out of `lib.rs` to keep files under 1,000 lines.
+- **Docs and benchmarks:**
+  - Removed the early-work API instability warning from `README.md` and `book/src/index.md`.
+  - Refreshed benchmark tables in `README.md` and `book/src/performance.md` on Apple Silicon (M2).
+  - Updated `plugin.json` from `0.4.0` to `1.0.0` and added it to `docs/RELEASING.md`.
+
 ## 0.8.0
 
 - **As a drop-in for sqlglot:**

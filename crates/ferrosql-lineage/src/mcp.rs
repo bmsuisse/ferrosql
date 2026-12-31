@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use ferrosql::ast::{Ast, Kind, NodeId};
 use ferrosql::dialects::Dialect;
@@ -28,6 +28,8 @@ const MAX_TABLES_LIMIT: usize = 500;
 const DEFAULT_DUPLICATES_LIMIT: usize = 20;
 const MAX_DUPLICATES_LIMIT: usize = 100;
 const MAX_DUP_OCCURRENCES: usize = 20;
+
+type DuplicateInputs = (Dialect, Vec<(String, String, PathBuf)>);
 const MAX_DUP_SQL_BYTES: usize = 2048;
 const MIN_DUP_SQL_BYTES: usize = 40;
 const MAX_SQL_BYTES: usize = 48 * 1024;
@@ -312,7 +314,7 @@ struct PathCollector {
 pub struct LineageMcp {
     graph: LineageGraph,
     optimizer: Optimizer,
-    duplicates: OnceLock<Vec<DuplicateGroup>>,
+    duplicates: Arc<OnceLock<Vec<DuplicateGroup>>>,
     tool_router: ToolRouter<Self>,
 }
 
@@ -321,7 +323,7 @@ impl LineageMcp {
         Self {
             graph,
             optimizer: Optimizer::default(),
-            duplicates: OnceLock::new(),
+            duplicates: Arc::new(OnceLock::new()),
             tool_router: Self::tool_router(),
         }
     }
@@ -466,10 +468,8 @@ impl LineageMcp {
         format!("unknown table: {id}; {label}: {}", near.join(", "))
     }
 
-    fn compute_duplicates(&self) -> Vec<DuplicateGroup> {
-        let Ok(dialect) = Dialect::get_or_raise(self.graph.dialect()) else {
-            return Vec::new();
-        };
+    fn duplicate_inputs(&self) -> Option<DuplicateInputs> {
+        let dialect = Dialect::get_or_raise(self.graph.dialect()).ok()?;
         let mut files: Vec<(String, String, PathBuf)> = self
             .graph
             .tables()
@@ -480,10 +480,16 @@ impl LineageMcp {
             })
             .collect();
         files.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+        Some((dialect, files))
+    }
 
+    fn compute_duplicates(
+        dialect: &Dialect,
+        files: &[(String, String, PathBuf)],
+    ) -> Vec<DuplicateGroup> {
         let per_file: Vec<Vec<(String, String, DuplicateOccurrence)>> =
-            analyze::par_map(&files, analyze::WORKER_STACK_BYTES, |(table, rel, abs)| {
-                extract_file_nodes(table, rel, abs, &dialect)
+            analyze::par_map(files, analyze::WORKER_STACK_BYTES, |(table, rel, abs)| {
+                extract_file_nodes(table, rel, abs, dialect)
             });
 
         // the spelling of a group is that of its first file
@@ -768,10 +774,7 @@ impl LineageMcp {
             Ok(text) => text,
             Err(err) => return tool_error(format!("failed to read {rel}: {err}")),
         };
-        let mut offset = params.offset.unwrap_or(0).min(text.len());
-        while !text.is_char_boundary(offset) {
-            offset -= 1;
-        }
+        let offset = truncate_utf8(&text, params.offset.unwrap_or(0)).0.len();
         let (sql, cut) = truncate_utf8(&text[offset..], MAX_SQL_BYTES);
         ok_json(&SqlResponse {
             table: params.table,
@@ -792,12 +795,28 @@ impl LineageMcp {
             open_world_hint = false
         )
     )]
-    fn duplicates(&self, Parameters(params): Parameters<DuplicatesParams>) -> CallToolResult {
+    async fn duplicates(&self, Parameters(params): Parameters<DuplicatesParams>) -> CallToolResult {
         let limit = params
             .limit
             .unwrap_or(DEFAULT_DUPLICATES_LIMIT)
             .clamp(1, MAX_DUPLICATES_LIMIT);
-        let all = self.duplicates.get_or_init(|| self.compute_duplicates());
+        if self.duplicates.get().is_none() {
+            let cache = Arc::clone(&self.duplicates);
+            let inputs = self.duplicate_inputs();
+            let init = tokio::task::spawn_blocking(move || {
+                cache.get_or_init(|| match inputs {
+                    Some((dialect, files)) => Self::compute_duplicates(&dialect, &files),
+                    None => Vec::new(),
+                });
+            })
+            .await;
+            if init.is_err() {
+                return tool_error("failed to compute duplicate queries".to_owned());
+            }
+        }
+        let Some(all) = self.duplicates.get() else {
+            return tool_error("failed to compute duplicate queries".to_owned());
+        };
         let total = all.len();
         let offset = params.offset.unwrap_or(0);
         let skip = params.occurrence_offset.unwrap_or(0);
@@ -1078,16 +1097,13 @@ pub async fn serve_stdio_with_dialect(folder: &Path, dialect: &str) -> Result<()
         .serve(rmcp::transport::stdio())
         .await
         .map_err(|e| format!("mcp server failed to start: {e}"))?;
-    // Python's SIGINT handler only sets a flag, and the runtime would wait for the read of stdin
-    tokio::spawn(async {
-        if tokio::signal::ctrl_c().await.is_ok() {
-            std::process::exit(130);
+    // Gracefully stop waiting on Ctrl-C without terminating an embedding host process.
+    tokio::select! {
+        res = running.waiting() => {
+            res.map_err(|e| format!("mcp server failed: {e}"))?;
         }
-    });
-    running
-        .waiting()
-        .await
-        .map_err(|e| format!("mcp server failed: {e}"))?;
+        _ = tokio::signal::ctrl_c() => {}
+    }
     Ok(())
 }
 
@@ -1115,17 +1131,11 @@ fn extract_file_nodes(
             }
             let mut candidates: Vec<(&'static str, Option<String>, NodeId)> = Vec::new();
             for node in ast.walk(stmt, true) {
-                if ast.is(node, Kind::CTE) {
+                let (kind, body) = if ast.is(node, Kind::CTE) {
                     let Some(this) = ast.child(node, "this") else {
                         continue;
                     };
-                    let body = ast.unnest(this);
-                    if !ast.is_any(body, &[Kind::Select, Kind::SetOperation]) {
-                        continue;
-                    }
-                    let alias = ast.alias(node);
-                    let name = (!alias.is_empty()).then(|| alias.to_owned());
-                    candidates.push(("cte", name, body));
+                    ("cte", ast.unnest(this))
                 } else if ast.is(node, Kind::Subquery) {
                     if ast[node]
                         .parent
@@ -1133,14 +1143,16 @@ fn extract_file_nodes(
                     {
                         continue;
                     }
-                    let body = ast.unnest(node);
-                    if !ast.is_any(body, &[Kind::Select, Kind::SetOperation]) {
-                        continue;
-                    }
-                    let alias = ast.alias(node);
-                    let name = (!alias.is_empty()).then(|| alias.to_owned());
-                    candidates.push(("subquery", name, body));
+                    ("subquery", ast.unnest(node))
+                } else {
+                    continue;
+                };
+                if !ast.is_any(body, &[Kind::Select, Kind::SetOperation]) {
+                    continue;
                 }
+                let alias = ast.alias(node);
+                let name = (!alias.is_empty()).then(|| alias.to_owned());
+                candidates.push((kind, name, body));
             }
 
             // shown as written; matched with the names normalized
@@ -1339,16 +1351,24 @@ impl Optimizer {
         };
         let found = catch_unwind(AssertUnwindSafe(|| {
             let dialect = Dialect::get_or_raise(dialect_name)?;
-            let found = cache().get(dialect_name).cloned();
+            let key = format!(
+                "{}:{:?}:{:?}:{:?}",
+                dialect.data.name,
+                dialect.version,
+                dialect.normalization_strategy,
+                dialect.settings
+            );
+            let found = cache().get(&key).cloned();
             let mut schema = match found {
                 Some(found) => found,
                 None => {
                     let schemas = self.schemas.get_or_init(|| graph.schemas());
                     let built = build_mapping_schema(schemas, dialect.clone())?;
-                    cache()
-                        .entry(dialect_name.to_owned())
-                        .or_insert(built)
-                        .clone()
+                    let mut map = cache();
+                    if map.len() >= 16 && !map.contains_key(&key) {
+                        map.clear();
+                    }
+                    map.entry(key).or_insert(built).clone()
                 }
             };
             let (mut ast, root) = dialect.parse_one(sql, ParserOptions::default())?;

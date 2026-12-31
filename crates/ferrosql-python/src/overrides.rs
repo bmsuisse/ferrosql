@@ -18,7 +18,7 @@ use pyo3::exceptions::{
 };
 use pyo3::intern;
 use pyo3::prelude::*;
-use pyo3::types::{PyBool, PyDict, PyInt, PyList, PyString, PyTuple};
+use pyo3::types::{IntoPyDict, PyBool, PyDict, PyInt, PyList, PyString, PyTuple};
 
 use super::{Node, class_of, dtype_name, dtype_of, handle, wrap};
 use crate::errors::{TokenError, to_py};
@@ -35,6 +35,22 @@ thread_local! {
 
 pub fn take_pending() -> Option<PyErr> {
     PENDING.with_borrow_mut(Option::take)
+}
+
+/// Clears any unconsumed override exception when leaving a core call boundary.
+pub struct PendingGuard;
+
+impl PendingGuard {
+    pub fn enter() -> Self {
+        take_pending();
+        Self
+    }
+}
+
+impl Drop for PendingGuard {
+    fn drop(&mut self) {
+        take_pending();
+    }
 }
 
 /// Keeps the Python exception for the caller of the core, which gets a stand in.
@@ -152,10 +168,10 @@ fn flag_object<'py>(
         FlagValue::Str(value) => ("str", value.into_pyobject(py)?.into_any()),
         FlagValue::Strs(value) => ("tuple", PyTuple::new(py, value)?.into_any()),
         FlagValue::DTypes(value) => {
-            let found = PyDict::new(py);
-            for (dtype, text) in value {
-                found.set_item(dtype_name(dtype), text)?;
-            }
+            let found = value
+                .into_iter()
+                .map(|(dtype, text)| (dtype_name(dtype), text))
+                .into_py_dict(py)?;
             ("dtypes", found.into_any())
         }
     })
@@ -248,10 +264,10 @@ fn _class_attribute<'py>(
         None => None,
         Some(Attribute::Str(text)) => Some(("str", text.into_pyobject(py)?.into_any())),
         Some(Attribute::DTypes(pairs)) => {
-            let found = PyDict::new(py);
-            for &(key, value) in pairs {
-                found.set_item(dtype_name(key), value)?;
-            }
+            let found = pairs
+                .iter()
+                .map(|&(key, value)| (dtype_name(key), value))
+                .into_py_dict(py)?;
             Some(("dtypes", found.into_any()))
         }
         Some(Attribute::Names(found)) => {
@@ -263,11 +279,7 @@ fn _class_attribute<'py>(
             Some(("tokens", names(tokens)?))
         }
         Some(Attribute::Pairs(pairs)) => {
-            let found = PyDict::new(py);
-            for &(key, value) in pairs {
-                found.set_item(key, value)?;
-            }
-            Some(("dict", found.into_any()))
+            Some(("dict", pairs.iter().copied().into_py_dict(py)?.into_any()))
         }
         Some(Attribute::Int(value)) => Some(("int", value.into_pyobject(py)?.into_any())),
         Some(Attribute::Null) => Some(("none", py.None().into_bound(py))),
@@ -279,11 +291,7 @@ fn _class_attribute<'py>(
             Some(("kinds", names(kinds)?))
         }
         Some(Attribute::Chars(chars)) => {
-            let found = PyDict::new(py);
-            for &(char, code) in chars {
-                found.set_item(char, code)?;
-            }
-            Some(("dict", found.into_any()))
+            Some(("dict", chars.iter().copied().into_py_dict(py)?.into_any()))
         }
     })
 }
@@ -466,15 +474,22 @@ impl PyOverrides {
                 instance.0 = Some(mem::replace(generator, placeholder));
                 instance.1 = Some(top);
             }
+            struct DepthGuard(usize);
+            impl Drop for DepthGuard {
+                fn drop(&mut self) {
+                    NESTED_OVERRIDES.set(self.0);
+                }
+            }
             let depth = NESTED_OVERRIDES.get();
             NESTED_OVERRIDES.set(depth + 1);
+            let _guard = DepthGuard(depth);
             let result = match depth < MAX_NESTED_OVERRIDES {
                 true => fun.bind(py).call1((&instance, expression)),
                 false => Err(PyRecursionError::new_err(
                     "maximum recursion depth exceeded",
                 )),
             };
-            NESTED_OVERRIDES.set(depth);
+            drop(_guard);
             let result = result.and_then(|sql| sql.extract::<String>());
             // Python cannot keep the borrow past the call, so the generator is still there
             let returned = instance
@@ -751,10 +766,7 @@ impl PyGenerator {
         py: Python<'_>,
         expression: &Bound<'_, PyAny>,
     ) -> PyResult<String> {
-        let (generator, id) = self.adopted(expression)?;
-        generator
-            .function_fallback_sql(id)
-            .map_err(|error| to_py(py, &error))
+        self.on_node(py, expression, Generator::function_fallback_sql)
     }
 
     fn binary(
@@ -763,8 +775,7 @@ impl PyGenerator {
         expression: &Bound<'_, PyAny>,
         op: &str,
     ) -> PyResult<String> {
-        let (generator, id) = self.adopted(expression)?;
-        generator.binary(id, op).map_err(|error| to_py(py, &error))
+        self.on_node(py, expression, |generator, id| generator.binary(id, op))
     }
 
     #[pyo3(signature = (op, expression, flat=false))]
@@ -775,10 +786,9 @@ impl PyGenerator {
         expression: &Bound<'_, PyAny>,
         flat: bool,
     ) -> PyResult<String> {
-        let (generator, id) = self.adopted(expression)?;
-        generator
-            .op_expressions(op, id, flat)
-            .map_err(|error| to_py(py, &error))
+        self.on_node(py, expression, |generator, id| {
+            generator.op_expressions(op, id, flat)
+        })
     }
 
     fn naked_property(
@@ -786,10 +796,7 @@ impl PyGenerator {
         py: Python<'_>,
         expression: &Bound<'_, PyAny>,
     ) -> PyResult<String> {
-        let (generator, id) = self.adopted(expression)?;
-        generator
-            .naked_property(id)
-            .map_err(|error| to_py(py, &error))
+        self.on_node(py, expression, Generator::naked_property)
     }
 
     fn prepend_ctes(
@@ -798,10 +805,9 @@ impl PyGenerator {
         expression: &Bound<'_, PyAny>,
         sql: String,
     ) -> PyResult<String> {
-        let (generator, id) = self.adopted(expression)?;
-        generator
-            .prepend_ctes(id, sql)
-            .map_err(|error| to_py(py, &error))
+        self.on_node(py, expression, |generator, id| {
+            generator.prepend_ctes(id, sql)
+        })
     }
 
     #[pyo3(signature = (expression, *sqls))]
@@ -811,18 +817,16 @@ impl PyGenerator {
         expression: &Bound<'_, PyAny>,
         sqls: Vec<String>,
     ) -> PyResult<String> {
-        let (generator, id) = self.adopted(expression)?;
-        generator
-            .query_modifiers(id, sqls)
-            .map_err(|error| to_py(py, &error))
+        self.on_node(py, expression, |generator, id| {
+            generator.query_modifiers(id, sqls)
+        })
     }
 
     fn wrap(&mut self, py: Python<'_>, expression: &Bound<'_, PyAny>) -> PyResult<String> {
         if let Ok(text) = expression.extract::<String>() {
             return Ok(self.running()?.wrap_sql(&text));
         }
-        let (generator, id) = self.adopted(expression)?;
-        generator.wrap(id).map_err(|error| to_py(py, &error))
+        self.on_node(py, expression, Generator::wrap)
     }
 
     #[pyo3(signature = (sep=" "))]
@@ -882,6 +886,16 @@ impl PyGenerator {
         let generator = self.running()?;
         let id = adopt(expression.cast()?, &mut generator.ast, shown.as_ref())?;
         Ok((generator, id))
+    }
+
+    fn on_node(
+        &mut self,
+        py: Python<'_>,
+        expression: &Bound<'_, PyAny>,
+        fun: impl FnOnce(&mut Generator, NodeId) -> Sql,
+    ) -> PyResult<String> {
+        let (generator, id) = self.adopted(expression)?;
+        fun(generator, id).map_err(|error| to_py(py, &error))
     }
 
     /// The `*args` of a generator method: expressions, strings, and what gets skipped.

@@ -680,18 +680,17 @@ impl Parser {
                 return Ok(None);
             }
 
-            if had_comments {
+            if has_dot && !self.prev_comments.is_empty() {
+                comments.extend(self.prev_comments.iter().cloned());
+            }
+            if !comments.is_empty() {
                 all_comments.append(&mut comments);
                 self.prev_comments.clear();
             }
 
             let part = make!(self.ast, Kind::Identifier, this = text, quoted);
             self.update_positions_raw(part, line, col, start, end);
-            let part = if !had_comments && self.prev_comments.is_empty() {
-                part
-            } else {
-                self.finish(part, Vec::new())?
-            };
+            let part = self.finish(part, Vec::new())?;
             if head_len < 4 {
                 head[head_len] = Some(part);
                 head_len += 1;
@@ -767,6 +766,7 @@ impl Parser {
             };
             let has_op = op != Entry::Null;
             self.advance();
+            let op_comments = std::mem::take(&mut self.prev_comments);
 
             let mut field;
             if flags.cast_column_operators.contains(op_token) {
@@ -850,6 +850,11 @@ impl Parser {
             {
                 let comments = self.ast.pop_comments(node);
                 self.ast.add_comments(target, &comments, false);
+            }
+            if let Some(target) = this
+                && !op_comments.is_empty()
+            {
+                self.ast.add_comments(target, &op_comments, false);
             }
 
             this = self.parse_bracket(this)?;

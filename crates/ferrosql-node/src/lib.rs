@@ -1,10 +1,11 @@
 //! Node-API bindings over the public `ferrosql` crate. Only types are converted here; `index.js`
 //! turns the thrown JSON into `FerrosqlError`.
 
-use std::any::Any;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
 
-use std::borrow::Cow;
+mod template;
+pub use template::{BoundTemplate, JoinedTemplate, template_bind, template_join, template_render};
 
 use ferrosql::ast::{Meta, Value};
 use ferrosql::batch::Transpiler;
@@ -18,9 +19,6 @@ use ferrosql::partial_lineage::{
     LineageOptions as CoreLineageOptions, NamedTables, TableSchema, partial_lineage_with,
 };
 use ferrosql::serde::{Content, DATA_TYPE, Payload, class_name, dump};
-use ferrosql::template::{
-    Arg, Fragment, Param, ParamStyle, Template, TemplateError, join_fragments,
-};
 use napi::bindgen_prelude::{AsyncTask, Env, Task};
 use napi::{Error, Result};
 use napi_derive::napi;
@@ -50,10 +48,14 @@ fn count(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
 }
 
+pub(crate) fn error_reason(kind: &str, message: impl Into<String>) -> Error {
+    Error::from_reason(json!({"kind": kind, "message": message.into()}).to_string())
+}
+
 /// The reason of the thrown error is JSON, which `index.js` reads back.
 fn thrown(error: &SqlglotError) -> Error {
     let message = error.to_string();
-    let body = match error {
+    match error {
         SqlglotError::Parse(parse) => {
             let details: Vec<Json> = parse
                 .errors
@@ -67,35 +69,27 @@ fn thrown(error: &SqlglotError) -> Error {
                 })
                 .collect();
             let first = parse.errors.first();
-            json!({
-                "kind": "parse", "message": message, "errors": details,
-                "line": first.and_then(|e| e.line), "col": first.and_then(|e| e.col),
-            })
+            Error::from_reason(
+                json!({
+                    "kind": "parse", "message": message, "errors": details,
+                    "line": first.and_then(|e| e.line), "col": first.and_then(|e| e.col),
+                })
+                .to_string(),
+            )
         }
-        SqlglotError::Token(_) => json!({"kind": "tokenize", "message": message}),
-        SqlglotError::Unsupported(_) => json!({"kind": "unsupported", "message": message}),
-        SqlglotError::Value(_) => json!({"kind": "value", "message": message}),
-        _ => json!({"kind": "other", "message": message}),
-    };
-    Error::from_reason(body.to_string())
-}
-
-fn panicked(panic: Box<dyn Any + Send>) -> Error {
-    let message = panic
-        .downcast_ref::<&str>()
-        .map(|s| (*s).to_owned())
-        .or_else(|| panic.downcast_ref::<String>().cloned())
-        .unwrap_or_default();
-    Error::from_reason(json!({"kind": "panic", "message": message}).to_string())
-}
-
-/// No panic may cross into the runtime.
-fn guard<T>(fun: impl FnOnce() -> Result<T>) -> Result<T> {
-    catch_unwind(AssertUnwindSafe(fun)).unwrap_or_else(|panic| Err(panicked(panic)))
+        SqlglotError::Token(_) => error_reason("tokenize", message),
+        SqlglotError::Unsupported(_) => error_reason("unsupported", message),
+        SqlglotError::Value(_) => error_reason("value", message),
+        _ => error_reason("other", message),
+    }
 }
 
 fn dialect(name: Option<&str>) -> Result<Dialect> {
     Dialect::get_or_raise(name.unwrap_or_default()).map_err(|error| thrown(&error))
+}
+
+fn with_dialect<T>(name: Option<&str>, fun: impl FnOnce(Dialect) -> Result<T>) -> Result<T> {
+    ferrosql::log::quietly(|| fun(dialect(name)?))
 }
 
 #[napi(object)]
@@ -117,32 +111,43 @@ pub struct TranspileOptions {
     pub strict: Option<bool>,
 }
 
-/// Read, write and how to write.
-fn settings(options: TranspileOptions) -> Result<(Dialect, Dialect, GeneratorOptions)> {
+pub(crate) fn gen_options(
+    pretty: Option<bool>,
+    identify: Option<bool>,
+    strict: Option<bool>,
+) -> GeneratorOptions {
     let mut generator = GeneratorOptions::default();
-    generator.pretty = options.pretty.unwrap_or(false);
-    if options.identify == Some(true) {
+    generator.pretty = pretty.unwrap_or(false);
+    if identify == Some(true) {
         generator.identify = Identify::Always;
     }
-    if options.strict == Some(true) {
+    if strict == Some(true) {
         generator.unsupported_level = ErrorLevel::Raise;
     }
+    generator
+}
+
+/// Read, write and how to write.
+fn settings(options: TranspileOptions) -> Result<(Dialect, Dialect, GeneratorOptions)> {
+    let generator = gen_options(options.pretty, options.identify, options.strict);
     let read = dialect(options.read.as_deref())?;
     Ok((read, dialect(options.write.as_deref())?, generator))
 }
 
 #[napi(catch_unwind)]
 pub fn transpile(sql: String, options: Option<TranspileOptions>) -> Result<Vec<String>> {
-    let (read, write, generator) = settings(options.unwrap_or_default())?;
-    read.transpile(&sql, &write, Default::default(), &generator)
-        .map_err(|error| thrown(&error))
+    ferrosql::log::quietly(|| {
+        let (read, write, generator) = settings(options.unwrap_or_default())?;
+        read.transpile(&sql, &write, Default::default(), &generator)
+            .map_err(|error| thrown(&error))
+    })
 }
 
 type Transpiled = std::result::Result<Vec<String>, SqlglotError>;
 
 pub struct Batch {
-    sqls: Vec<String>,
-    transpiler: Transpiler,
+    sqls: Arc<[String]>,
+    transpiler: Arc<Transpiler>,
     threads: usize,
 }
 
@@ -158,9 +163,22 @@ impl Task for Batch {
     type JsValue = Vec<BatchItem>;
 
     fn compute(&mut self) -> Result<Self::Output> {
-        guard(|| {
-            let found = self.transpiler.transpile_many(&self.sqls, self.threads);
-            Ok(found.iter().map(|o| o.replay().clone()).collect())
+        let transpiler = Arc::clone(&self.transpiler);
+        let sqls = Arc::clone(&self.sqls);
+        let threads = self.threads;
+        catch_unwind(AssertUnwindSafe(move || {
+            let found = ferrosql::batch::parallel_arc(sqls, threads, move |sql| {
+                transpiler.transpile_uncached(sql)
+            });
+            Ok(found.iter().map(|o| o.result().clone()).collect())
+        }))
+        .unwrap_or_else(|panic| {
+            let message = panic
+                .downcast_ref::<&str>()
+                .map(|s| (*s).to_owned())
+                .or_else(|| panic.downcast_ref::<String>().cloned())
+                .unwrap_or_default();
+            Err(error_reason("panic", message))
         })
     }
 
@@ -187,12 +205,14 @@ pub fn transpile_batch(
     threads: Option<u32>,
 ) -> Result<AsyncTask<Batch>> {
     let (read, write, generator) = settings(options.unwrap_or_default())?;
-    let transpiler = Transpiler::new(read, write, Default::default(), generator, 0)
-        .map_err(|error| thrown(&error))?;
+    let transpiler = Arc::new(
+        Transpiler::new(read, write, Default::default(), generator, 0)
+            .map_err(|error| thrown(&error))?,
+    );
     // More than this is only more stacks
     let threads = threads.map_or(0, |n| n.min(64) as usize);
     Ok(AsyncTask::new(Batch {
-        sqls,
+        sqls: sqls.into(),
         transpiler,
         threads,
     }))
@@ -212,22 +232,23 @@ pub struct Token {
 
 #[napi(catch_unwind)]
 pub fn tokenize(sql: String, options: Option<DialectOptions>) -> Result<Vec<Token>> {
-    let dialect = dialect(options.unwrap_or_default().dialect.as_deref())?;
-    let tokens = dialect.tokenize(&sql).map_err(|error| thrown(&error))?;
-    let offsets = Utf16(&sql).of_chars();
-    let at = |char: usize| offsets[char.min(offsets.len() - 1)];
-    Ok(tokens
-        .into_iter()
-        .map(|t| Token {
-            r#type: format!("{:?}", t.token_type),
-            text: t.text.as_str().to_owned(),
-            start: at(t.start),
-            end: at(t.end + 1),
-            line: count(t.line),
-            col: count(t.col),
-            comments: t.comments,
-        })
-        .collect())
+    with_dialect(options.unwrap_or_default().dialect.as_deref(), |dialect| {
+        let tokens = dialect.tokenize(&sql).map_err(|error| thrown(&error))?;
+        let offsets = Utf16(&sql).of_chars();
+        let at = |char: usize| offsets[char.min(offsets.len() - 1)];
+        Ok(tokens
+            .into_iter()
+            .map(|t| Token {
+                r#type: format!("{:?}", t.token_type),
+                text: t.text.as_str().to_owned(),
+                start: at(t.start),
+                end: at(t.end.saturating_add(1)),
+                line: count(t.line),
+                col: count(t.col),
+                comments: t.comments,
+            })
+            .collect())
+    })
 }
 
 fn plain(value: &Value) -> Json {
@@ -298,18 +319,19 @@ fn payload_json(payload: &Payload) -> Json {
 /// The syntax tree of every statement, as JSON; `null` for an empty one.
 #[napi(catch_unwind)]
 pub fn parse(sql: String, options: Option<DialectOptions>) -> Result<String> {
-    let dialect = dialect(options.unwrap_or_default().dialect.as_deref())?;
-    let (ast, statements) = dialect
-        .parse(&sql, Default::default())
-        .map_err(|error| thrown(&error))?;
-    let trees: Vec<Json> = statements
-        .into_iter()
-        .map(|root| match root {
-            Some(root) => dump(&ast, root).iter().map(payload_json).collect(),
-            None => Json::Null,
-        })
-        .collect();
-    Ok(Json::from(trees).to_string())
+    with_dialect(options.unwrap_or_default().dialect.as_deref(), |dialect| {
+        let (ast, statements) = dialect
+            .parse(&sql, Default::default())
+            .map_err(|error| thrown(&error))?;
+        let trees: Vec<Json> = statements
+            .into_iter()
+            .map(|root| match root {
+                Some(root) => dump(&ast, root).iter().map(payload_json).collect(),
+                None => Json::Null,
+            })
+            .collect();
+        Ok(Json::from(trees).to_string())
+    })
 }
 
 #[napi(object)]
@@ -356,19 +378,20 @@ pub fn check(
     tables: Vec<Table>,
     options: Option<DialectOptions>,
 ) -> Result<Vec<Diagnostic>> {
-    let dialect = dialect(options.unwrap_or_default().dialect.as_deref())?;
-    let found = check_tables(&sql, &dialect, &schema(tables));
-    let at = Utf16(&sql);
-    Ok(found
-        .into_iter()
-        .map(|d| Diagnostic {
-            kind: d.kind.as_str().to_owned(),
-            start: at.of_byte(d.span.start),
-            end: at.of_byte(d.span.end),
-            message: d.message,
-            suggestions: d.suggestions,
-        })
-        .collect())
+    with_dialect(options.unwrap_or_default().dialect.as_deref(), |dialect| {
+        let found = check_tables(&sql, &dialect, &schema(tables));
+        let at = Utf16(&sql);
+        Ok(found
+            .into_iter()
+            .map(|d| Diagnostic {
+                kind: d.kind.as_str().to_owned(),
+                start: at.of_byte(d.span.start),
+                end: at.of_byte(d.span.end),
+                message: d.message,
+                suggestions: d.suggestions,
+            })
+            .collect())
+    })
 }
 
 #[napi(object)]
@@ -401,23 +424,25 @@ pub fn lineage(
     options: Option<LineageOptions>,
 ) -> Result<Vec<OutputColumn>> {
     let options = options.unwrap_or_default();
-    let dialect = dialect(options.dialect.as_deref())?;
-    let tables = NamedTables::new(schema(tables), &dialect);
-    let core_options = CoreLineageOptions {
-        strict_shadowing: options.strict_shadowing.unwrap_or(false),
-    };
-    let found = partial_lineage_with(&sql, &dialect, |c, d, n| tables.get(c, d, n), core_options)
-        .map_err(|error| thrown(&error))?;
-    Ok(found
-        .columns
-        .into_iter()
-        .map(|c| OutputColumn {
-            complete: c.is_complete(),
-            sources: texts(&c.sources),
-            unresolved: texts(&c.unresolved),
-            name: c.name,
-        })
-        .collect())
+    with_dialect(options.dialect.as_deref(), |dialect| {
+        let tables = NamedTables::new(schema(tables), &dialect);
+        let core_options = CoreLineageOptions {
+            strict_shadowing: options.strict_shadowing.unwrap_or(false),
+        };
+        let found =
+            partial_lineage_with(&sql, &dialect, |c, d, n| tables.get(c, d, n), core_options)
+                .map_err(|error| thrown(&error))?;
+        Ok(found
+            .columns
+            .into_iter()
+            .map(|c| OutputColumn {
+                complete: c.is_complete(),
+                sources: texts(&c.sources),
+                unresolved: texts(&c.unresolved),
+                name: c.name,
+            })
+            .collect())
+    })
 }
 
 #[napi(object)]
@@ -502,43 +527,44 @@ fn hidden(error: SqlglotError, redact: bool, what: &str) -> Error {
 #[napi(catch_unwind)]
 pub fn query_facts(sql: String, options: Option<FactsOptions>) -> Result<Vec<StatementFacts>> {
     let options = options.unwrap_or_default();
-    let dialect = dialect(options.dialect.as_deref())?;
-    let redact = options.redact.unwrap_or(true);
-    let known = options.known_functions.unwrap_or_default();
-    let found = query_facts_with(
-        &sql,
-        &dialect,
-        |_, _, _| None,
-        |name| function_matches(&known, name),
-    )
-    .map_err(|error| hidden(error, redact, "query facts"))?;
-    let mut written = found.predicate_sql(&dialect, redact);
-    let statements = found.statements.iter().map(|s| StatementFacts {
-        kind: s.kind.as_str().to_owned(),
-        reads: names(&s.reads),
-        writes: names(&s.writes),
-        columns: s
-            .columns
-            .iter()
-            .map(|c| ColumnFacts {
-                name: c.name.clone(),
-                reads: names(&c.reads),
-                complete: c.complete,
-            })
-            .collect(),
-        predicates: s
-            .predicates
-            .iter()
-            .map(|p| Predicate {
-                clause: p.clause.as_str().to_owned(),
-                sql: written.next().flatten(),
-                columns: p.columns.iter().map(read_column).collect(),
-            })
-            .collect(),
-        complete: s.is_complete(),
-        incomplete: texts(&s.incomplete),
-    });
-    Ok(statements.collect())
+    with_dialect(options.dialect.as_deref(), |dialect| {
+        let redact = options.redact.unwrap_or(true);
+        let known = options.known_functions.unwrap_or_default();
+        let found = query_facts_with(
+            &sql,
+            &dialect,
+            |_, _, _| None,
+            |name| function_matches(&known, name),
+        )
+        .map_err(|error| hidden(error, redact, "query facts"))?;
+        let mut written = found.predicate_sql(&dialect, redact);
+        let statements = found.statements.iter().map(|s| StatementFacts {
+            kind: s.kind.as_str().to_owned(),
+            reads: names(&s.reads),
+            writes: names(&s.writes),
+            columns: s
+                .columns
+                .iter()
+                .map(|c| ColumnFacts {
+                    name: c.name.clone(),
+                    reads: names(&c.reads),
+                    complete: c.complete,
+                })
+                .collect(),
+            predicates: s
+                .predicates
+                .iter()
+                .map(|p| Predicate {
+                    clause: p.clause.as_str().to_owned(),
+                    sql: written.next().flatten(),
+                    columns: p.columns.iter().map(read_column).collect(),
+                })
+                .collect(),
+            complete: s.is_complete(),
+            incomplete: texts(&s.incomplete),
+        });
+        Ok(statements.collect())
+    })
 }
 
 #[napi(object)]
@@ -711,293 +737,22 @@ pub fn blocks(
     options: Option<BlocksOptions>,
 ) -> Result<QueryBlocks> {
     let options = options.unwrap_or_default();
-    let dialect = dialect(options.dialect.as_deref())?;
-    let redact = options.redact.unwrap_or(true);
-    let tables = NamedTables::new(schema(tables), &dialect);
-    let core_options = CoreLineageOptions {
-        strict_shadowing: options.strict_shadowing.unwrap_or(false),
-    };
-    let found = query_blocks_with(&sql, &dialect, |c, d, n| tables.get(c, d, n), core_options)
-        .map_err(|error| hidden(error, redact, "query blocks"))?;
-    let mut writer = found.sql_writer(redact);
-    Ok(QueryBlocks {
-        blocks: found
-            .blocks
-            .iter()
-            .map(|block| query_block(block, &mut writer))
-            .collect(),
-        incomplete: texts(&found.incomplete),
-    })
-}
-
-fn template_err(error: TemplateError) -> Error {
-    match error {
-        TemplateError::Sql(sql) => thrown(&sql),
-        other => bad_arg(other.to_string()),
-    }
-}
-
-fn bad_arg(message: impl Into<String>) -> Error {
-    Error::from_reason(json!({"kind": "value", "message": message.into()}).to_string())
-}
-
-enum OwnedTemplateArg {
-    Plain(Arg<'static>),
-    List(Vec<OwnedTemplateArg>),
-    Fragment(Vec<String>, Vec<(String, String)>, Vec<OwnedTemplateArg>),
-}
-
-impl OwnedTemplateArg {
-    fn as_arg(&self) -> Arg<'_> {
-        match self {
-            Self::Plain(arg) => arg.clone(),
-            Self::List(items) => Arg::List(items.iter().map(Self::as_arg).collect()),
-            Self::Fragment(texts, slots, args) => {
-                let args = args.iter().map(Self::as_arg).collect();
-                Arg::Fragment(fragment(texts, slots, args))
-            }
-        }
-    }
-}
-
-fn fragment<'a>(
-    texts: &'a [String],
-    slots: &'a [(String, String)],
-    args: Vec<Arg<'a>>,
-) -> Fragment<'a> {
-    Fragment {
-        texts: texts.iter().map(|s| Cow::Borrowed(s.as_str())).collect(),
-        slots: slots
-            .iter()
-            .map(|(n, s)| (Cow::Borrowed(n.as_str()), Cow::Borrowed(s.as_str())))
-            .collect(),
-        args,
-    }
-}
-
-/// Every item of the array `value`; `wanted` is the error if it is none.
-fn each<T>(
-    value: Option<&Json>,
-    wanted: &str,
-    item: impl Fn(&Json) -> Result<T>,
-) -> Result<Vec<T>> {
-    let found = value
-        .and_then(Json::as_array)
-        .ok_or_else(|| bad_arg(wanted))?;
-    found.iter().map(item).collect()
-}
-
-type TextsAndSlots = (Vec<String>, Vec<(String, String)>);
-type TemplateParts = (Vec<String>, Vec<(String, String)>, Vec<OwnedTemplateArg>);
-
-fn parse_texts_and_slots(value: &Json) -> Result<TextsAndSlots> {
-    let texts = each(value.get("texts"), "template texts must be an array", |v| {
-        v.as_str()
-            .map(str::to_owned)
-            .ok_or_else(|| bad_arg("template text must be a string"))
-    })?;
-    let slots = each(
-        value.get("slots"),
-        "template slots must be an array",
-        |pair| {
-            let arr = pair
-                .as_array()
-                .filter(|a| a.len() == 2)
-                .ok_or_else(|| bad_arg("template slot must be [name, spec]"))?;
-            let name = arr[0]
-                .as_str()
-                .ok_or_else(|| bad_arg("slot name must be a string"))?;
-            let spec = arr[1]
-                .as_str()
-                .ok_or_else(|| bad_arg("slot spec must be a string"))?;
-            Ok((name.to_owned(), spec.to_owned()))
-        },
-    )?;
-    Ok((texts, slots))
-}
-
-fn parse_template_parts(value: &Json) -> Result<TemplateParts> {
-    let (texts, slots) = parse_texts_and_slots(value)?;
-    let wanted = "template args must be an array";
-    let args = each(value.get("args"), wanted, parse_template_arg)?;
-    Ok((texts, slots, args))
-}
-
-fn parse_template_arg(value: &Json) -> Result<OwnedTemplateArg> {
-    let kind = value
-        .get("kind")
-        .and_then(Json::as_str)
-        .ok_or_else(|| bad_arg("template arg missing kind"))?;
-    let val = value.get("value");
-    let plain = |arg| Ok(OwnedTemplateArg::Plain(arg));
-    let text = |wanted: &str| {
-        val.and_then(Json::as_str)
-            .map(str::to_owned)
-            .ok_or_else(|| bad_arg(wanted))
-    };
-    match kind {
-        "null" => plain(Arg::Null),
-        "bool" => plain(Arg::Bool(
-            val.and_then(Json::as_bool)
-                .ok_or_else(|| bad_arg("bool arg needs boolean value"))?,
-        )),
-        "number" => plain(Arg::Number(text("number arg needs decimal string")?)),
-        "str" => plain(Arg::Str(text("str arg needs string value")?.into())),
-        "bytes" => {
-            let bytes = each(val, "bytes arg needs byte array", |b| {
-                b.as_u64()
-                    .and_then(|n| u8::try_from(n).ok())
-                    .ok_or_else(|| bad_arg("bytes element must be 0..=255"))
-            })?;
-            plain(Arg::Bytes(bytes.into()))
-        }
-        "date" => plain(Arg::Date(text("date arg needs ISO string")?.into())),
-        "datetime" => plain(Arg::DateTime(text("datetime arg needs ISO string")?.into())),
-        "bind" => {
-            let idx = val
-                .and_then(Json::as_u64)
-                .and_then(|n| usize::try_from(n).ok())
-                .ok_or_else(|| bad_arg("bind arg needs non-negative integer index"))?;
-            plain(Arg::Bind(idx))
-        }
-        "list" => {
-            let items = each(val, "list arg needs array value", parse_template_arg)?;
-            Ok(OwnedTemplateArg::List(items))
-        }
-        "fragment" => {
-            let inner = val.ok_or_else(|| bad_arg("fragment arg needs value"))?;
-            let (t, s, a) = parse_template_parts(inner)?;
-            Ok(OwnedTemplateArg::Fragment(t, s, a))
-        }
-        other => Err(bad_arg(format!("unknown template arg kind {other:?}"))),
-    }
-}
-
-fn parse_request(request: &str) -> Result<Json> {
-    serde_json::from_str(request).map_err(|e| bad_arg(format!("invalid request: {e}")))
-}
-
-fn prepare<'a>(
-    (texts, slots, args): &'a TemplateParts,
-    dialect: &Dialect,
-) -> Result<(Template, Vec<Arg<'a>>)> {
-    let texts: Vec<_> = texts.iter().map(String::as_str).collect();
-    let slots: Vec<_> = slots
-        .iter()
-        .map(|(n, s)| (n.as_str(), s.as_str()))
-        .collect();
-    let args: Vec<_> = args.iter().map(OwnedTemplateArg::as_arg).collect();
-    Template::prepare(&texts, &slots, &args, dialect).map_err(template_err)
-}
-
-fn template_gen_options(req: &Json) -> GeneratorOptions {
-    let mut options = GeneratorOptions::default();
-    options.pretty = req.get("pretty").and_then(Json::as_bool).unwrap_or(false);
-    if req.get("identify").and_then(Json::as_bool) == Some(true) {
-        options.identify = Identify::Always;
-    }
-    options
-}
-
-#[napi(object)]
-pub struct BoundTemplate {
-    pub sql: String,
-    pub param_order: Vec<u32>,
-}
-
-#[napi(object)]
-pub struct JoinedTemplate {
-    pub texts: Vec<String>,
-    pub slots: Vec<Vec<String>>,
-    pub arg_indices: Vec<u32>,
-}
-
-#[napi(catch_unwind, js_name = "templateJoin")]
-pub fn template_join(request: String) -> Result<JoinedTemplate> {
-    let req = parse_request(&request)?;
-    let sep = req
-        .get("sep")
-        .and_then(Json::as_str)
-        .ok_or_else(|| bad_arg("sep must be a string"))?;
-    let prefix = req
-        .get("prefix")
-        .and_then(Json::as_str)
-        .ok_or_else(|| bad_arg("prefix must be a string"))?;
-    let wrap = req
-        .get("wrap")
-        .and_then(Json::as_bool)
-        .ok_or_else(|| bad_arg("wrap must be a boolean"))?;
-    let owned_parts = each(req.get("parts"), "parts must be an array", |part| {
-        let (texts, slots) = parse_texts_and_slots(part)?;
-        let wanted = "argIndices must be an array";
-        let indices = each(part.get("argIndices"), wanted, |v| {
-            v.as_u64()
-                .and_then(|n| usize::try_from(n).ok())
-                .ok_or_else(|| bad_arg("argIndex must be a non-negative integer"))
-        })?;
-        Ok((texts, slots, indices))
-    })?;
-    let fragments: Vec<Fragment<'_>> = owned_parts
-        .iter()
-        .map(|(texts, slots, indices)| {
-            let args = indices.iter().map(|&idx| Arg::Bind(idx)).collect();
-            fragment(texts, slots, args)
+    with_dialect(options.dialect.as_deref(), |dialect| {
+        let redact = options.redact.unwrap_or(true);
+        let tables = NamedTables::new(schema(tables), &dialect);
+        let core_options = CoreLineageOptions {
+            strict_shadowing: options.strict_shadowing.unwrap_or(false),
+        };
+        let found = query_blocks_with(&sql, &dialect, |c, d, n| tables.get(c, d, n), core_options)
+            .map_err(|error| hidden(error, redact, "query blocks"))?;
+        let mut writer = found.sql_writer(redact);
+        Ok(QueryBlocks {
+            blocks: found
+                .blocks
+                .iter()
+                .map(|block| query_block(block, &mut writer))
+                .collect(),
+            incomplete: texts(&found.incomplete),
         })
-        .collect();
-    let joined = join_fragments(fragments, sep, prefix, wrap).map_err(template_err)?;
-    let arg_indices = joined
-        .args
-        .into_iter()
-        .map(|arg| match arg {
-            Arg::Bind(idx) => Ok(count(idx)),
-            _ => Err(bad_arg("unexpected non-bind arg in joined fragment")),
-        })
-        .collect::<Result<Vec<_>>>()?;
-    Ok(JoinedTemplate {
-        texts: joined.texts.into_iter().map(Cow::into_owned).collect(),
-        slots: joined
-            .slots
-            .into_iter()
-            .map(|(n, s)| vec![n.into_owned(), s.into_owned()])
-            .collect(),
-        arg_indices,
-    })
-}
-
-#[napi(catch_unwind, js_name = "templateRender")]
-pub fn template_render(request: String) -> Result<String> {
-    let req = parse_request(&request)?;
-    let d = dialect(req.get("dialect").and_then(Json::as_str))?;
-    let parts = parse_template_parts(&req)?;
-    let (template, args) = prepare(&parts, &d)?;
-    template
-        .render(&args, template_gen_options(&req))
-        .map_err(template_err)
-}
-
-#[napi(catch_unwind, js_name = "templateBind")]
-pub fn template_bind(request: String) -> Result<BoundTemplate> {
-    let req = parse_request(&request)?;
-    let d = dialect(req.get("dialect").and_then(Json::as_str))?;
-    let style = match req.get("paramStyle").and_then(Json::as_str) {
-        Some(name) => Some(ParamStyle::parse(name).map_err(template_err)?),
-        None => None,
-    };
-    let parts = parse_template_parts(&req)?;
-    let (template, args) = prepare(&parts, &d)?;
-    let bound = template
-        .bind(&args, style, template_gen_options(&req))
-        .map_err(template_err)?;
-    let param_order = bound
-        .params
-        .into_iter()
-        .map(|p| match p {
-            Param::Bind(idx) => Ok(count(idx)),
-            _ => Err(bad_arg("unexpected literal bound parameter")),
-        })
-        .collect::<Result<Vec<_>>>()?;
-    Ok(BoundTemplate {
-        sql: bound.sql,
-        param_order,
     })
 }

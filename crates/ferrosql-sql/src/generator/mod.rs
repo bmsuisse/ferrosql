@@ -159,6 +159,7 @@ struct ClassTable {
 }
 
 fn class_table(class: GeneratorClass) -> &'static ClassTable {
+    const _: () = assert!((GeneratorClass::Teradata as usize) < 64);
     static CACHE: [OnceLock<Box<ClassTable>>; 64] = [const { OnceLock::new() }; 64];
     CACHE[class as usize].get_or_init(|| {
         let owner = |kind: Kind| {

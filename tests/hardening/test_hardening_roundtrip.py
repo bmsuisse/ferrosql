@@ -86,12 +86,10 @@ def test_lambda_to_default_dialect():
     ferrosql.parse_one(ferrosql.transpile("SELECT list_transform(x, lambda z: z + 1) FROM t", "duckdb", None)[0])
 
 
-@pytest.mark.xfail(reason="generator drops a comment written between `a.` and `*`", strict=True)
 def test_comment_before_a_qualified_star():
     assert "mark" in ferrosql.parse_one("SELECT a./* mark */* FROM t AS a", "duckdb").sql("duckdb")
 
 
-@pytest.mark.xfail(reason="formatter refuses a commented query it would have changed", strict=True)
 def test_format_commented_join_condition():
     sql = (
         'SELECT (ABS(t1.a) + t1.a) AS c0, -(t2.b) AS c1, RANK() OVER (PARTITION BY t2.b ORDER BY t2.b DESC) '

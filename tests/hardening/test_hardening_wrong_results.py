@@ -791,3 +791,65 @@ def test_simplifying_many_unrelated_conditions_is_linear() -> None:
 def test_a_moved_sort_key_is_quoted_like_the_output_it_reads(sql: str, order: str) -> None:
     # Snowflake reads `b` as `"B"`
     assert ferrosql.transpile(sql, read="postgres", write="snowflake")[0].endswith(f" ORDER BY {order}")
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        # SEMI / ANTI joins must stay correct across CTE merging, subquery elimination, and join reordering
+        "WITH c AS (SELECT id FROM t WHERE id IS NOT NULL) SELECT a.id FROM a SEMI JOIN c ON a.id = c.id",
+        "WITH c AS (SELECT id FROM t WHERE id IS NOT NULL) SELECT a.id FROM a ANTI JOIN c ON a.id = c.id",
+        "SELECT a.id FROM a SEMI JOIN (SELECT id FROM t WHERE id IS NOT NULL) AS q ON a.id = q.id",
+        "SELECT a.id FROM a ANTI JOIN (SELECT id FROM t WHERE id IS NOT NULL) AS q ON a.id = q.id",
+        # ANY / ALL in join condition must not trigger join elimination or null-propagation drop
+        "SELECT a.id FROM a LEFT JOIN (SELECT DISTINCT id FROM c) AS q ON a.id = ANY (SELECT id FROM c)",
+        # GROUPING SETS / ROLLUP / CUBE and UDTFs are not guaranteed unique outputs
+        "SELECT a.id FROM a LEFT JOIN (SELECT id FROM c GROUP BY GROUPING SETS ((id), ())) AS q ON a.id = q.id",
+        "SELECT a.id FROM a LEFT JOIN (SELECT id FROM c GROUP BY ROLLUP (id)) AS q ON a.id = q.id",
+        "SELECT a.id FROM a LEFT JOIN (SELECT id FROM c GROUP BY CUBE (id)) AS q ON a.id = q.id",
+        "SELECT a.id FROM a LEFT JOIN (SELECT unnest([id, id]) AS id FROM c) AS q ON a.id = q.id",
+        # Correlated derived tables / aggregates in HAVING, QUALIFY, and Window must not break
+        "SELECT a.id FROM a WHERE EXISTS (SELECT 1 FROM c HAVING count(*) > 0 AND a.id > 0)",
+        "SELECT a.id FROM a WHERE a.id IN (SELECT id FROM c QUALIFY row_number() OVER (ORDER BY id) <= 2)",
+        "SELECT a.id FROM a WHERE a.id IN (SELECT unnest([id, id]) FROM c)",
+        # Nondeterministic CASE must not collapse
+        "SELECT CASE WHEN random() >= 0 THEN 1 ELSE 0 END AS r FROM a",
+        # ARRAY_ANY on empty array is FALSE (not TRUE)
+        "SELECT list_bool_or([]) AS r",
+    ],
+)
+def test_v1_optimizer_and_executor_fixes(sql: str) -> None:
+    con = duckdb.connect()
+    con.execute("CREATE TABLE a (id INT); INSERT INTO a VALUES (1), (2), (3)")
+    con.execute("CREATE TABLE c (id INT); INSERT INTO c VALUES (2), (2), (4)")
+    con.execute("CREATE TABLE t (id INT); INSERT INTO t VALUES (2), (NULL)")
+    schema = {table: {"id": "INT"} for table in ("a", "c", "t")}
+    out = optimized(sql, schema)
+    want = sorted(map(repr, con.execute(sql).fetchall()))
+    got = sorted(map(repr, con.execute(out).fetchall()))
+    assert got == want, f"{sql}\n-> {out}\nwant {want}\ngot  {got}"
+
+
+def test_array_any_on_empty_array_is_false() -> None:
+    con = duckdb.connect()
+    out = ferrosql.transpile("SELECT ARRAY_ANY([], x -> x > 0)", read="spark", write="duckdb")[0]
+    assert "ARRAY_SIZE" not in out and "len(" not in out, out
+    assert con.execute(out).fetchall() == [(False,)]
+
+
+def test_limit_1_percent_and_with_ties_are_not_eliminated() -> None:
+    # A join whose RHS is `LIMIT 1 PERCENT` or `WITH TIES` can return > 1 row and must not be dropped.
+    for limit in ["LIMIT 1 PERCENT", "LIMIT 1 WITH TIES"]:
+        sql = f"SELECT a.id FROM a LEFT JOIN (SELECT id FROM c ORDER BY id {limit}) AS q ON a.id = q.id"
+        out = optimize(ferrosql.parse_one(sql, "duckdb"), schema={"a": {"id": "INT"}, "c": {"id": "INT"}}, dialect="duckdb").sql("duckdb")
+        assert "JOIN" in out, f"{limit} -> {out}"
+
+
+def test_sub_equality_simplification_preserves_float_precision() -> None:
+    con = duckdb.connect()
+    con.execute("CREATE TABLE f (d DOUBLE); INSERT INTO f VALUES (0.3), (1e16), (NULL)")
+    sql = "SELECT d FROM f WHERE d - 0.1 = 0.2"
+    out = optimized(sql, {"f": {"d": "DOUBLE"}})
+    assert con.execute(out).fetchall() == con.execute(sql).fetchall(), out
+
+

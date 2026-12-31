@@ -17,7 +17,11 @@ class FerrosqlError extends Error {
 function typed(error) {
   const reason = typeof error === 'string' ? error : error?.message
   if (typeof reason !== 'string' || !reason.startsWith('{')) return error
-  return new FerrosqlError(JSON.parse(reason))
+  try {
+    return new FerrosqlError(JSON.parse(reason))
+  } catch {
+    return error
+  }
 }
 
 function run(fun) {
@@ -129,8 +133,9 @@ function makeFragment(value) {
 function encodeValue(value, inList = false) {
   if (value === null || value === undefined) return { kind: 'null' }
   if (typeof value === 'boolean') return { kind: 'bool', value }
-  if (typeof value === 'number') return { kind: 'number', value: String(value) }
-  if (typeof value === 'bigint') return { kind: 'number', value: String(value) }
+  if (typeof value === 'number' || typeof value === 'bigint') {
+    return { kind: 'number', value: String(value) }
+  }
   if (typeof value === 'string') return { kind: 'str', value }
   if (value instanceof Uint8Array) return { kind: 'bytes', value: Array.from(value) }
   if (value instanceof Date) {
@@ -148,20 +153,17 @@ function encodeValue(value, inList = false) {
 }
 
 function encodeBindArg(raw, name, bound) {
+  const push = (item) => ({ kind: 'bind', value: bound.push(item) - 1 })
   if (Array.isArray(raw)) {
     return {
       kind: 'list',
       value: raw.map((item) => {
         if (Array.isArray(item)) throw new TypeError(`{${name}}: a list cannot be nested`)
-        const bindIdx = bound.length
-        bound.push(item)
-        return { kind: 'bind', value: bindIdx }
+        return push(item)
       }),
     }
   }
-  const bindIdx = bound.length
-  bound.push(raw)
-  return { kind: 'bind', value: bindIdx }
+  return push(raw)
 }
 
 function encodeFragment(data, bound) {
@@ -198,11 +200,7 @@ function joinParts(parts, sep, prefix, wrap) {
       throw new TypeError('expected a fragment created by fragment`...` or a combinator')
     }
     const { texts, slots, values } = normalizeFragmentData(part.value)
-    const argIndices = values.map((v) => {
-      const idx = allValues.length
-      allValues.push(v)
-      return idx
-    })
+    const argIndices = values.map((v) => allValues.push(v) - 1)
     encodedParts.push({ texts, slots, argIndices })
   }
   const joined = run(() =>
@@ -239,39 +237,31 @@ function fragment(strings, ...values) {
   return makeFragment({ strings, values })
 }
 
-function makeRenderTag(options) {
-  const opts = normalizeTemplateOptions(options)
-  return (strings, ...values) => {
-    const payload = { ...encodeTemplate(strings, values, null), ...opts }
-    return run(() => native.templateRender(JSON.stringify(payload)))
+function makeTag(name, exec) {
+  const tag = (options) => {
+    const opts = normalizeTemplateOptions(options)
+    return (strings, ...values) => exec(strings, values, opts)
+  }
+  return (first, ...rest) => {
+    if (isTemplateStrings(first)) return tag()(first, ...rest)
+    if (first === undefined || typeof first === 'string' || (typeof first === 'object' && first !== null && !Array.isArray(first))) {
+      return tag(first)
+    }
+    throw new TypeError(`expected a tagged template literal: ${name}\`...\` or ${name}(dialect)\`...\``)
   }
 }
 
-function sql(first, ...rest) {
-  if (isTemplateStrings(first)) return makeRenderTag()(first, ...rest)
-  if (first === undefined || typeof first === 'string' || (typeof first === 'object' && first !== null && !Array.isArray(first))) {
-    return makeRenderTag(first)
-  }
-  throw new TypeError('expected a tagged template literal: sql`...` or sql(dialect)`...`')
-}
+const sql = makeTag('sql', (strings, values, opts) => {
+  const payload = { ...encodeTemplate(strings, values, null), ...opts }
+  return run(() => native.templateRender(JSON.stringify(payload)))
+})
 
-function makeBindTag(options) {
-  const opts = normalizeTemplateOptions(options)
-  return (strings, ...values) => {
-    const bound = []
-    const payload = { ...encodeTemplate(strings, values, bound), ...opts }
-    const result = run(() => native.templateBind(JSON.stringify(payload)))
-    return { sql: result.sql, params: result.paramOrder.map((idx) => bound[idx]) }
-  }
-}
-
-function bind(first, ...rest) {
-  if (isTemplateStrings(first)) return makeBindTag()(first, ...rest)
-  if (first === undefined || typeof first === 'string' || (typeof first === 'object' && first !== null && !Array.isArray(first))) {
-    return makeBindTag(first)
-  }
-  throw new TypeError('expected a tagged template literal: bind`...` or bind(dialect)`...`')
-}
+const bind = makeTag('bind', (strings, values, opts) => {
+  const bound = []
+  const payload = { ...encodeTemplate(strings, values, bound), ...opts }
+  const result = run(() => native.templateBind(JSON.stringify(payload)))
+  return { sql: result.sql, params: result.paramOrder.map((idx) => bound[idx]) }
+})
 
 module.exports = {
   FerrosqlError,
