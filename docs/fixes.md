@@ -571,3 +571,31 @@ sqlglot's tests pin the `TRUNC(x, 'DAY')` and the copied lambda index, so `tests
   and `::`, avoid duplicating comments in simulated `ORDER BY ... NULLS LAST` `CASE WHEN ... IS NULL`, and
   keep comments stable around `WITH x /* a */ AS`, `MASK`, and T-SQL `SWITCH TO`.
 
+## 1.0.2: Databricks -> DuckDB execution parity (#43–#46)
+
+Verified against `duckdb 2.0.1` (`tests/hardening/test_hardening_databricks_to_duckdb.py`). All fixes below apply
+when writing `duckdb` (gated on Databricks/Spark input where DuckDB or Snowflake expects a different contract):
+
+- **Broken SQL (#46)**:
+  - `MAP_CONTAINS_KEY(map, key)` emits `ARRAY_CONTAINS(MAP_KEYS(map), key)` instead of swapping its arguments.
+  - `UNIX_TIMESTAMP(ts)` on a temporal value emits `EPOCH(ts)` directly instead of wrapping it in `STRPTIME`.
+  - 2-arg `REPLACE(str, search)` emits `REPLACE(str, search, '')`.
+  - 3-arg `SPLIT(str, regex, limit)`: emits `STR_SPLIT_REGEX(str, regex)` for literal `limit <= 0`, otherwise
+    reports unsupported instead of passing an integer limit as DuckDB's regex-options string.
+  - `SIZE(map)` emits `CARDINALITY(map)` when the argument is known to be a map.
+  - `TRY_ADD`, `TRY_MULTIPLY`, `TRY_SUBTRACT`, and `FROM_JSON` with a Spark DDL schema report unsupported.
+- **Silent wrong results (#45)**:
+  - `FROM_UTC_TIMESTAMP(ts, tz)` emits `(CAST(ts AS TIMESTAMP) AT TIME ZONE 'UTC') AT TIME ZONE tz` and
+    `TO_UTC_TIMESTAMP(ts, tz)` emits `CAST(ts AS TIMESTAMP) AT TIME ZONE tz AT TIME ZONE 'UTC'`, avoiding
+    session-timezone shifts on naive timestamps.
+  - `DATE_FORMAT(d, 'u')` translates unquoted Java ISO day-of-week `'u'` to `'%u'`.
+  - `ARRAY_POSITION(arr, val)` returns `0` when absent and neither argument is `NULL`.
+- **Missing translations and warnings (#43, #44)**:
+  - Translates `GET` (0-based), `TRY_TO_DATE`, `TRY_TO_TIMESTAMP`, `ARRAY_UNION`, `ARRAYS_OVERLAP`, `ARRAY_REPEAT`,
+    `FORALL` (3-valued logic), `ZIP_WITH`, `ISNULL`, `NANVL`, `ZEROIFNULL`, `REGEXP`, `REGEXP_SUBSTR` (2-arg),
+    `TIMESTAMP_MILLIS`, `TIMESTAMP_SECONDS`, `TRY_PARSE_JSON`, `MAP_FILTER`, `TRANSFORM_KEYS`, `TRANSFORM_VALUES`,
+    `PMOD`, `POSITIVE`, `NEGATIVE`, `ELT`, `FIELD`, and `SUBSTRING_INDEX`.
+  - Emits unsupported warnings for `XXHASH64`, `VARIANT_GET`, `TRY_VARIANT_GET`, `IS_VARIANT_NULL`,
+    `SCHEMA_OF_VARIANT`, `VARIANT_EXPLODE`, `VARIANT_EXPLODE_OUTER`, `TO_VARIANT_OBJECT`, `FORMAT_NUMBER`,
+    `BROUND`, `STR_TO_MAP`, `MONOTONICALLY_INCREASING_ID`, `TRY_TO_NUMBER`, and `SCHEMA_OF_JSON`.
+

@@ -899,10 +899,12 @@ fn length(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/duckdb.py::DuckDBGenerator.replace_sql
 fn replace(g: &mut Generator, id: NodeId) -> Sql {
+    let has_both = g.ast.child(id, "this").is_some() && g.ast.child(id, "expression").is_some();
     let mut args = Vec::with_capacity(3);
     for key in ["this", "expression", "replacement"] {
         args.push(match g.ast.child(id, key) {
             Some(side) => cast_to_varchar(&mut g.ast, side)?.into(),
+            None if key == "replacement" && has_both => g.ast.string("").into(),
             None => Value::None,
         });
     }

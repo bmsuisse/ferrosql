@@ -858,3 +858,139 @@ fn mcp_summary_write_gaps_hooks_sql_truncated_and_unknown_priority() {
     let _ = std::fs::remove_dir_all(&dir);
     assert!(output.status.success());
 }
+
+#[test]
+fn mcp_optimize_mixed_depths_dotted_uri_and_star() {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!(
+        "ferrosql-lineage-mcp-opt-{}-{stamp}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("one_part.sql"),
+        "CREATE VIEW raw_events AS SELECT 1 AS event_id, CURRENT_TIMESTAMP() AS ts;",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("two_part.sql"),
+        "CREATE VIEW transf.dim_article_image_url AS SELECT 1 AS article_id, 'u' AS url;",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("three_part.sql"),
+        "CREATE VIEW system.access.audit AS SELECT 1 AS audit_id, 'a' AS actor;",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("uri.sql"),
+        "CREATE VIEW marts.from_uri AS SELECT col_a FROM delta.`abfss://container@acct.dfs.core.windows.net/path`;",
+    )
+    .unwrap();
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ferrosql-lineage"))
+        .arg("mcp")
+        .arg(&dir)
+        .args(["--dialect", "databricks"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+
+    send_recv(
+        &mut stdin,
+        &mut stdout,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-11-25",
+                "capabilities": {},
+                "clientInfo": { "name": "test", "version": "0.1.0" }
+            }
+        }),
+    );
+    send_msg(
+        &mut stdin,
+        &json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
+    );
+
+    // #39: 1-part, 2-part, 3-part, and dotted URI tables all stay usable together.
+    let two_part = parse_tool_json(&call_tool(
+        &mut stdin,
+        &mut stdout,
+        2,
+        "optimize",
+        json!({ "sql": "select article_id from transf.dim_article_image_url", "dialect": "databricks" }),
+    ));
+    assert!(two_part["sql"].as_str().unwrap().contains("article_id"));
+
+    let one_part = parse_tool_json(&call_tool(
+        &mut stdin,
+        &mut stdout,
+        3,
+        "optimize",
+        json!({ "sql": "select event_id from raw_events", "dialect": "databricks" }),
+    ));
+    assert!(one_part["sql"].as_str().unwrap().contains("event_id"));
+
+    let three_part = parse_tool_json(&call_tool(
+        &mut stdin,
+        &mut stdout,
+        4,
+        "optimize",
+        json!({ "sql": "select audit_id from system.access.audit", "dialect": "databricks" }),
+    ));
+    assert!(three_part["sql"].as_str().unwrap().contains("audit_id"));
+
+    let uri_part = parse_tool_json(&call_tool(
+        &mut stdin,
+        &mut stdout,
+        8,
+        "optimize",
+        json!({ "sql": "select col_a from delta.`abfss://container@acct.dfs.core.windows.net/path`", "dialect": "databricks" }),
+    ));
+    assert!(uri_part["sql"].as_str().unwrap().contains("col_a"));
+
+    // #41: SELECT * over an external table without a complete schema skips star-free-only passes.
+    for (id, sql) in [
+        (5, "select * from external_source_table"),
+        (
+            6,
+            "select * from external_source_table where 1 = 1 and 2 = 2",
+        ),
+        (
+            7,
+            "with c as (select * from external_source_table) select * from c",
+        ),
+    ] {
+        let star = parse_tool_json(&call_tool(
+            &mut stdin,
+            &mut stdout,
+            id,
+            "optimize",
+            json!({ "sql": sql, "dialect": "databricks" }),
+        ));
+        assert!(
+            star["sql"]
+                .as_str()
+                .unwrap()
+                .contains("external_source_table"),
+            "{sql} -> {star}"
+        );
+    }
+
+    drop(stdin);
+    drop(stdout);
+    let output = child.wait_with_output().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(output.status.success());
+}

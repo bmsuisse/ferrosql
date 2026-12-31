@@ -5,11 +5,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 
 use ferrosql::ast::{Ast, Kind, NodeId};
-use ferrosql::dialects::Dialect;
+use ferrosql::dialects::{Dialect, NormalizationStrategy};
+use ferrosql::errors::SqlglotError;
 use ferrosql::generator::GeneratorOptions;
 use ferrosql::optimizer::normalize_identifiers::normalize_identifiers;
-use ferrosql::optimizer::schema::{Mapping, MappingSchema};
-use ferrosql::optimizer::{Options as OptimizerOptions, optimize as run_optimize};
+use ferrosql::optimizer::schema::{Mapping, MappingSchema, SchemaHost};
+use ferrosql::optimizer::{Options as OptimizerOptions, RULES, Rule, optimize as run_optimize};
 use ferrosql::parser::ParserOptions;
 use ferrosql::partial_lineage::TableSchema;
 use rmcp::handler::server::router::tool::ToolRouter;
@@ -1616,59 +1617,175 @@ fn ok_json<T: Serialize>(value: &T) -> CallToolResult {
     ok_text(serde_json::to_string(value).map_err(|e| format!("serialize error: {e}")))
 }
 
-pub(crate) fn build_mapping_schema(
-    schemas: &[(String, TableSchema)],
+const STAR_SAFE_RULES: [Rule; 12] = [
+    Rule::Normalize,
+    Rule::UnnestSubqueries,
+    Rule::PushdownPredicates,
+    Rule::OptimizeJoins,
+    Rule::EliminateSubqueries,
+    Rule::MergeSubqueries,
+    Rule::EliminateJoins,
+    Rule::EliminateCtes,
+    Rule::QuoteIdentifiers,
+    Rule::AnnotateTypes,
+    Rule::Canonicalize,
+    Rule::Simplify,
+];
+
+/// Splits a dotted table identifier without breaking quoted segments (e.g. `delta.`abfss://a.b``).
+fn split_table_id(id: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut cur = String::new();
+    let mut chars = id.chars().peekable();
+    let mut quote: Option<char> = None;
+    while let Some(ch) = chars.next() {
+        match quote {
+            Some(q) => {
+                if ch == q {
+                    if chars.peek() == Some(&q) {
+                        chars.next();
+                        cur.push(ch);
+                    } else {
+                        quote = None;
+                    }
+                } else {
+                    cur.push(ch);
+                }
+            }
+            None => match ch {
+                '`' | '"' => quote = Some(ch),
+                '[' => quote = Some(']'),
+                '.' if !cur.contains("://") => {
+                    parts.push(std::mem::take(&mut cur));
+                }
+                _ => cur.push(ch),
+            },
+        }
+    }
+    if !cur.is_empty() || !parts.is_empty() {
+        parts.push(cur);
+    }
+    parts
+}
+
+fn fold_ident(text: &str, quoted: bool, is_table: bool, dialect: &Dialect) -> String {
+    use NormalizationStrategy as Strategy;
+    let strategy = dialect.normalization_strategy;
+    match strategy {
+        Strategy::CaseSensitive => return text.to_owned(),
+        Strategy::CaseInsensitiveExceptTables if is_table => return text.to_owned(),
+        Strategy::CaseInsensitive
+        | Strategy::CaseInsensitiveUppercase
+        | Strategy::CaseInsensitiveExceptTables => {}
+        _ if quoted => return text.to_owned(),
+        _ => {}
+    }
+    let upper = matches!(
+        strategy,
+        Strategy::Uppercase | Strategy::CaseInsensitiveUppercase
+    );
+    match (upper, dialect.ascii_only_normalization) {
+        (true, true) => text.to_ascii_uppercase(),
+        (true, false) => text.to_uppercase(),
+        (false, true) => text.to_ascii_lowercase(),
+        (false, false) => text.to_lowercase(),
+    }
+}
+
+type TableColumns = Vec<(Vec<String>, Vec<String>)>;
+
+#[derive(Debug)]
+struct LineageSchemaHost {
     dialect: Dialect,
-) -> Result<MappingSchema, ferrosql::errors::SqlglotError> {
-    type ColList = Vec<(String, Mapping)>;
-    type CatalogMap = BTreeMap<String, BTreeMap<String, BTreeMap<String, ColList>>>;
-    let mut tree: CatalogMap = BTreeMap::new();
-    let mut flat: BTreeMap<String, ColList> = BTreeMap::new();
-    let max_depth = schemas
-        .iter()
-        .map(|(id, _)| id.split('.').count())
-        .max()
-        .unwrap_or(1);
-    for (id, schema) in schemas {
-        let cols: Vec<(String, Mapping)> = schema
-            .columns
+    /// Table-name-first normalized paths mapped to normalized column names, grouped by short name.
+    by_table: HashMap<String, TableColumns>,
+}
+
+impl SchemaHost for LineageSchemaHost {
+    fn column_names(
+        &self,
+        ast: &Ast,
+        table: NodeId,
+        _only_visible: bool,
+    ) -> Result<Vec<String>, SqlglotError> {
+        let mut query_parts = Vec::new();
+        for key in ["this", "db", "catalog"] {
+            let Some(part) = ast.child(table, key) else {
+                continue;
+            };
+            if ast.is(part, Kind::Dot) {
+                let flat: Vec<NodeId> = ast.flatten(part, true).collect();
+                for node in flat.into_iter().rev() {
+                    let quoted = ast.is(node, Kind::Identifier) && ast.get(node, "quoted").truthy();
+                    query_parts.push(fold_ident(ast.name(node), quoted, true, &self.dialect));
+                }
+            } else {
+                let quoted = ast.is(part, Kind::Identifier) && ast.get(part, "quoted").truthy();
+                query_parts.push(fold_ident(ast.name(part), quoted, true, &self.dialect));
+            }
+        }
+        let Some(short) = query_parts.first() else {
+            return Ok(Vec::new());
+        };
+        let Some(entries) = self.by_table.get(short) else {
+            return Ok(Vec::new());
+        };
+        if let Some((_, cols)) = entries.iter().find(|(p, _)| p == &query_parts) {
+            return Ok(cols.clone());
+        }
+        let below: Vec<&(Vec<String>, Vec<String>)> = entries
             .iter()
-            .map(|(name, _)| (name.clone(), Mapping::Type("UNKNOWN".to_owned())))
+            .filter(|(p, _)| p.starts_with(&query_parts))
             .collect();
-        let parts: Vec<&str> = id.split('.').collect();
-        match parts.as_slice() {
-            [cat, db, table] => {
-                tree.entry((*cat).to_owned())
-                    .or_default()
-                    .entry((*db).to_owned())
-                    .or_default()
-                    .insert((*table).to_owned(), cols);
-            }
-            [db, table] if max_depth <= 2 => {
-                tree.entry(String::new())
-                    .or_default()
-                    .entry((*db).to_owned())
-                    .or_default()
-                    .insert((*table).to_owned(), cols);
-            }
-            _ => {
-                flat.insert(id.clone(), cols);
+        match below.as_slice() {
+            [] => Ok(Vec::new()),
+            [(_, cols)] => Ok(cols.clone()),
+            many => {
+                let options: Vec<String> = many
+                    .iter()
+                    .map(|(p, _)| p[query_parts.len()..].join("."))
+                    .collect();
+                Err(SqlglotError::Schema(format!(
+                    "Ambiguous mapping for {}: {}.",
+                    query_parts.join("."),
+                    options.join(", ")
+                )))
             }
         }
     }
-    fn dict<V>(entries: BTreeMap<String, V>, value: impl Fn(V) -> Mapping) -> Mapping {
-        Mapping::Dict(entries.into_iter().map(|(k, v)| (k, value(v))).collect())
+}
+
+pub(crate) fn build_mapping_schema(
+    schemas: &[(String, TableSchema)],
+    dialect: Dialect,
+) -> Result<MappingSchema, SqlglotError> {
+    let mut by_table: HashMap<String, TableColumns> = HashMap::new();
+    for (id, schema) in schemas {
+        let mut parts: Vec<String> = split_table_id(id)
+            .into_iter()
+            .map(|p| fold_ident(&p, false, true, &dialect))
+            .collect();
+        if parts.is_empty() {
+            continue;
+        }
+        parts.reverse();
+        let cols: Vec<String> = schema
+            .columns
+            .iter()
+            .map(|(name, _)| fold_ident(name, false, false, &dialect))
+            .collect();
+        let entries = by_table.entry(parts[0].clone()).or_default();
+        if let Some((_, existing)) = entries.iter_mut().find(|(p, _)| p == &parts) {
+            *existing = cols;
+        } else {
+            entries.push((parts, cols));
+        }
     }
-    let tables = |tables| dict(tables, Mapping::Dict);
-    let dbs = |dbs| dict(dbs, tables);
-    let mapping = if !tree.is_empty() && max_depth >= 3 {
-        dict(tree, dbs)
-    } else if !tree.is_empty() {
-        dbs(tree.into_values().next().unwrap_or_default())
-    } else {
-        dict(flat, Mapping::Dict)
-    };
-    MappingSchema::from_mapping(mapping, dialect, true)
+    let mut built = MappingSchema::from_mapping(Mapping::Dict(Vec::new()), dialect.clone(), true)?;
+    if !by_table.is_empty() {
+        built.host = Some(Arc::new(LineageSchemaHost { dialect, by_table }));
+    }
+    Ok(built)
 }
 
 /// The folder's schemas for the optimizer, built once per dialect.
@@ -1714,13 +1831,19 @@ impl Optimizer {
                 }
             };
             let (mut ast, root) = dialect.parse_one(sql, ParserOptions::default())?;
-            let root = run_optimize(
-                &mut ast,
-                root,
-                &dialect,
-                &mut schema,
-                OptimizerOptions::default(),
-            )?;
+            let mut qualify_opts = OptimizerOptions::default();
+            qualify_opts.rules = &[Rule::Qualify];
+            let root = run_optimize(&mut ast, root, &dialect, &mut schema, qualify_opts)?;
+            let has_star = ast
+                .walk(root, true)
+                .any(|n| ast.is(n, Kind::Select) && ast.is_star(n));
+            let mut rest_opts = OptimizerOptions::default();
+            rest_opts.rules = if has_star {
+                &STAR_SAFE_RULES
+            } else {
+                &RULES[1..]
+            };
+            let root = run_optimize(&mut ast, root, &dialect, &mut schema, rest_opts)?;
             let mut gen_opts = GeneratorOptions::default();
             gen_opts.pretty = pretty;
             dialect.generate_in_place(&mut ast, root, gen_opts)

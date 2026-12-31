@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.0.2
+
+Bugfix release resolving issues `#38`–`#41` and `#43`–`#48` (also supersedes `1.0.1`, whose `macos-arm64` wheel runner was cancelled by GitHub):
+
+- **Formatter (`#38`):** Preserved leading indentation on `-- fmt: off` / `-- fmt: on` directive lines in both `default` and `sqlfmt` styles, including script-level directives.
+- **Lineage MCP schema & `SELECT *` (`#39`, `#41`):**
+  - Preserved 1-part, 2-part, 3-part, and dotted URI table schemas together via a quote- and URI-aware `split_table_id` helper and `LineageSchemaHost`.
+  - Skipped star-free-only `PushdownProjections` in MCP `optimize` when unexpanded `SELECT *` remains over external/incomplete schemas.
+- **CLI ergonomics (`#40`):** Added `-V` / `--version` to `ferrosql` and stdin (`-`) support to `ferrosql check` (including `--names --schema`, UTF-8 checks, and 10 MiB cap).
+- **sqlglot drop-in compatibility (`#47`, `#48`):**
+  - Accepted case-insensitive string values for `error_level` and `unsupported_level` alongside `ErrorLevel` enum members (and widened type stubs).
+  - Ported `Generator.EXPRESSIONS_WITHOUT_NESTED_CTES` for custom dialects so subclasses such as `Fabricks(Databricks)` hoist nested CTEs out of `UNION` / `INSERT`.
+- **Databricks → DuckDB transpilation (`#43`–`#46`):**
+  - Fixed `MAP_CONTAINS_KEY` swapped args, `UNIX_TIMESTAMP` on temporal values, 2-arg `REPLACE`, 3-arg `SPLIT` with `limit <= 0` (and unsupported warning otherwise), `SIZE(map)` via `CARDINALITY`, and unsupported warnings for `TRY_ADD`/`TRY_MULTIPLY`/`TRY_SUBTRACT` and Spark DDL `FROM_JSON` (`#46`).
+  - Fixed session-TZ shifts in `FROM_UTC_TIMESTAMP` / `TO_UTC_TIMESTAMP`, Java ISO day-of-week `'u'` in `DATE_FORMAT`, and `ARRAY_POSITION` returning `0` instead of `NULL` when absent (`#45`).
+  - Translated `GET`, `TRY_TO_DATE`, `TRY_TO_TIMESTAMP`, `ARRAY_UNION`, `ARRAYS_OVERLAP`, `ARRAY_REPEAT`, `FORALL`, `ZIP_WITH`, `ISNULL`, `NANVL`, `ZEROIFNULL`, `REGEXP`, `REGEXP_SUBSTR` (2-arg), `TIMESTAMP_MILLIS`, `TIMESTAMP_SECONDS`, `TRY_PARSE_JSON`, `MAP_FILTER`, `TRANSFORM_KEYS`, `TRANSFORM_VALUES`, `PMOD`, `POSITIVE`, `NEGATIVE`, `ELT`, `FIELD`, and `SUBSTRING_INDEX`, and emitted unsupported warnings for Databricks-only functions without DuckDB equivalents (`#43`, `#44`).
+
 ## 1.0.1
 
 Bugfix release for `ferrosql-lineage` MCP and coding-agent plugin bundles:

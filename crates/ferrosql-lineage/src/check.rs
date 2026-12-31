@@ -3,6 +3,7 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use ferrosql::ast::{Ast, Kind, NodeId};
@@ -32,11 +33,24 @@ pub fn check_paths(
     schema: Option<&Path>,
     names: bool,
 ) -> Result<Vec<String>, String> {
+    let stdin = std::io::stdin();
+    let mut locked = stdin.lock();
+    check_paths_with_stdin(paths, dialect_name, schema, names, &mut locked)
+}
+
+fn check_paths_with_stdin<R: Read>(
+    paths: &[PathBuf],
+    dialect_name: &str,
+    schema: Option<&Path>,
+    names: bool,
+    stdin: &mut R,
+) -> Result<Vec<String>, String> {
     let dialect = Dialect::get_or_raise(dialect_name).map_err(|e| e.to_string())?;
     let mut graphs: HashMap<&Path, LineageGraph> = HashMap::new();
     let mut found = Vec::new();
     for path in paths {
-        let folder = path.is_dir();
+        let is_stdin = path == Path::new("-");
+        let folder = !is_stdin && path.is_dir();
         let root = match schema {
             Some(schema) => schema,
             None if folder => path,
@@ -49,6 +63,19 @@ pub fn check_paths(
             let (graph, _) = analyze::analyze_capped(root, dialect_name, MAX_FILE_BYTES)?;
             graphs.insert(root, graph);
         }
+        if is_stdin {
+            let mut bytes = Vec::new();
+            stdin
+                .take(MAX_FILE_BYTES + 1)
+                .read_to_end(&mut bytes)
+                .map_err(|e| format!("<stdin>: {e}"))?;
+            if bytes.len() as u64 > MAX_FILE_BYTES {
+                eprintln!("notice: <stdin>: over 10 MiB, not checked");
+                continue;
+            }
+            check_bytes("<stdin>", bytes, graphs.get(root), &dialect, &mut found);
+            continue;
+        }
         let files = match folder {
             true => analyze::sql_files(path)?,
             false => vec![path.clone()],
@@ -60,31 +87,47 @@ pub fn check_paths(
                 continue;
             }
             let bytes = std::fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?;
-            // the other files are still checked
-            let Ok(text) = String::from_utf8(bytes) else {
-                let finding = format!("{}:1:1: the file is not valid UTF-8", file.display());
-                found.push(printable(&finding));
-                continue;
-            };
-            let sql = text.strip_prefix('\u{feff}').unwrap_or(&text);
-            // the findings come in the order of the file, so lines are counted once
-            let (mut seen, mut line, mut column) = (0, 1, 1);
-            for (at, message) in check_script(graphs.get(root), sql, &dialect) {
-                let since = sql.get(seen..at).unwrap_or_default();
-                line += since.matches('\n').count();
-                column = match since.rsplit_once('\n') {
-                    Some((_, rest)) => rest.chars().count() + 1,
-                    None => column + since.chars().count(),
-                };
-                seen = at.max(seen);
-                // one line per finding, also where the message quotes the SQL
-                let message = message.replace(['\r', '\n'], " ");
-                let finding = format!("{}:{line}:{column}: {message}", file.display());
-                found.push(printable(&finding));
-            }
+            check_bytes(
+                &file.display().to_string(),
+                bytes,
+                graphs.get(root),
+                &dialect,
+                &mut found,
+            );
         }
     }
     Ok(found)
+}
+
+fn check_bytes(
+    label: &str,
+    bytes: Vec<u8>,
+    graph: Option<&LineageGraph>,
+    dialect: &Dialect,
+    found: &mut Vec<String>,
+) {
+    // the other files are still checked
+    let Ok(text) = String::from_utf8(bytes) else {
+        let finding = format!("{label}:1:1: the file is not valid UTF-8");
+        found.push(printable(&finding));
+        return;
+    };
+    let sql = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    // the findings come in the order of the file, so lines are counted once
+    let (mut seen, mut line, mut column) = (0, 1, 1);
+    for (at, message) in check_script(graph, sql, dialect) {
+        let since = sql.get(seen..at).unwrap_or_default();
+        line += since.matches('\n').count();
+        column = match since.rsplit_once('\n') {
+            Some((_, rest)) => rest.chars().count() + 1,
+            None => column + since.chars().count(),
+        };
+        seen = at.max(seen);
+        // one line per finding, also where the message quotes the SQL
+        let message = message.replace(['\r', '\n'], " ");
+        let finding = format!("{label}:{line}:{column}: {message}");
+        found.push(printable(&finding));
+    }
 }
 
 /// The byte offset and message of each error in the statements of `sql`. Without a `graph`, names
@@ -337,4 +380,62 @@ fn variables(ast: &Ast, roots: &[Option<NodeId>]) -> Vec<String> {
         }
     }
     names
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    #[test]
+    fn check_stdin_valid_invalid_utf8_and_names() {
+        let mut ok = Cursor::new(b"SELECT 1");
+        assert!(
+            check_paths_with_stdin(&[PathBuf::from("-")], "databricks", None, false, &mut ok)
+                .unwrap()
+                .is_empty()
+        );
+
+        let mut bad = Cursor::new(b"SELECT ((( FROM t");
+        let found =
+            check_paths_with_stdin(&[PathBuf::from("-")], "databricks", None, false, &mut bad)
+                .unwrap();
+        assert_eq!(found.len(), 1);
+        assert!(found[0].starts_with("<stdin>:1:"), "{found:?}");
+
+        let mut invalid_utf8 = Cursor::new(b"SELECT '\xe4'");
+        let found = check_paths_with_stdin(
+            &[PathBuf::from("-")],
+            "databricks",
+            None,
+            false,
+            &mut invalid_utf8,
+        )
+        .unwrap();
+        assert_eq!(found, ["<stdin>:1:1: the file is not valid UTF-8"]);
+
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "ferrosql-check-stdin-{}-{stamp}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("ddl.sql"), "CREATE TABLE t (a INT);").unwrap();
+        let mut unknown = Cursor::new(b"SELECT missing_col FROM t");
+        let found = check_paths_with_stdin(
+            &[PathBuf::from("-")],
+            "databricks",
+            Some(&dir),
+            true,
+            &mut unknown,
+        )
+        .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(found.len(), 1);
+        assert!(found[0].starts_with("<stdin>:1:"), "{found:?}");
+        assert!(found[0].contains("missing_col"), "{found:?}");
+    }
 }

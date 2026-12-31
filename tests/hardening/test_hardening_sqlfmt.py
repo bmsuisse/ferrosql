@@ -78,6 +78,28 @@ def test_sqlfmt_invalid_style_raises() -> None:
         ferrosql.format_sql("select 1", "duckdb", style="unknown")
 
 
+def test_fmt_off_preserves_leading_indentation() -> None:
+    sql = """select
+    case
+            -- fmt: off
+            when a = 1 or b = 2
+            -- fmt: on
+        then 1
+        else 0
+    end as x
+from t
+"""
+    for style in ("sqlfmt", "default"):
+        found = ferrosql.format_sql(sql, dialect="databricks", style=style)
+        assert "            -- fmt: off\n            when a = 1 or b = 2\n            -- fmt: on" in found.sql
+        assert ferrosql.format_sql(found.sql, dialect="databricks", style=style).sql == found.sql
+
+    top_indented = "    -- fmt: off\nSELECT   1,   2   FROM   t;\n    -- fmt: on\nSELECT   3,   4   FROM   u;"
+    got = ferrosql.format_sql(top_indented, dialect="databricks", style="sqlfmt").sql
+    assert got == "    -- fmt: off\nSELECT   1,   2   FROM   t;\n    -- fmt: on\nselect 3, 4 from u;"
+    assert ferrosql.format_sql(got, dialect="databricks", style="sqlfmt").sql == got
+
+
 def test_sqlfmt_cli() -> None:
     done = subprocess.run(
         [sys.executable, "-m", "ferrosql", "format", "-", "--dialect", "duckdb", "--style", "sqlfmt"],

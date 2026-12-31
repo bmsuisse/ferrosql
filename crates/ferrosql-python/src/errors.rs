@@ -7,7 +7,7 @@ use pyo3::exceptions::{
     PyAttributeError, PyException, PyNotImplementedError, PyTypeError, PyValueError,
 };
 use pyo3::prelude::*;
-use pyo3::types::PyDict;
+use pyo3::types::{PyDict, PyString};
 
 create_exception!(ferrosql, SqlglotError, PyException);
 create_exception!(ferrosql, ParseError, SqlglotError);
@@ -17,9 +17,13 @@ create_exception!(ferrosql, OptimizeError, SqlglotError);
 create_exception!(ferrosql, SchemaError, SqlglotError);
 create_exception!(ferrosql, ExecuteError, SqlglotError);
 
-/// Converts an `ErrorLevel` member to the core's level.
+/// Converts an `ErrorLevel` member or string (case-insensitive) to the core's level.
 pub fn level(value: &Bound<'_, PyAny>) -> PyResult<errors::ErrorLevel> {
-    let name: String = value.getattr("name")?.extract()?;
+    let name: String = if let Ok(s) = value.cast::<PyString>() {
+        s.to_cow()?.to_ascii_uppercase()
+    } else {
+        value.getattr("name")?.extract()?
+    };
     Ok(match name.as_str() {
         "IGNORE" => errors::ErrorLevel::Ignore,
         "WARN" => errors::ErrorLevel::Warn,

@@ -126,8 +126,9 @@ pub(super) fn print(ops: &[Op<'_>], options: &Options, newline: &str) -> String 
                         out.text.push_str(newline);
                     }
                     if fmt_directive(comment.text).is_some() {
+                        out.text.push_str(comment.indent);
                         out.text.push_str(comment.text);
-                        out.column = width(comment.text);
+                        out.column = width(comment.indent) + width(comment.text);
                         out.must_break = comment.ends;
                         continue;
                     }

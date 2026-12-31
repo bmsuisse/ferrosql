@@ -18,7 +18,9 @@ use pyo3::exceptions::{
 };
 use pyo3::intern;
 use pyo3::prelude::*;
-use pyo3::types::{IntoPyDict, PyBool, PyDict, PyInt, PyList, PyString, PyTuple};
+use pyo3::types::{
+    IntoPyDict, PyBool, PyDict, PyFrozenSet, PyInt, PyList, PySet, PyString, PyTuple,
+};
 
 use super::{Node, class_of, dtype_name, dtype_of, handle, wrap};
 use crate::errors::{TokenError, to_py};
@@ -144,6 +146,21 @@ fn flag_value(name: &str, value: &Bound<'_, PyAny>) -> PyResult<FlagValue> {
         FlagValue::Bool(value.is_true())
     } else if let Ok(value) = value.cast::<PyString>() {
         FlagValue::Str(value.to_cow()?.into_owned())
+    } else if value.cast::<PySet>().is_ok() || value.cast::<PyFrozenSet>().is_ok() {
+        let mut kinds = Vec::new();
+        for item in value.try_iter()? {
+            let item = item?;
+            let class_name: String = item
+                .cast::<pyo3::types::PyType>()
+                .map_err(|_| refused())?
+                .name()?
+                .to_string();
+            let kind = Kind::from_name(&class_name).ok_or_else(refused)?;
+            kinds.push(kind);
+        }
+        kinds.sort_by_key(|k| *k as usize);
+        kinds.dedup();
+        FlagValue::Kinds(kinds)
     } else if value.cast::<PyTuple>().is_ok() || value.cast::<PyList>().is_ok() {
         FlagValue::Strs(value.extract().map_err(|_| refused())?)
     } else if let Ok(value) = value.cast::<PyDict>() {
@@ -173,6 +190,10 @@ fn flag_object<'py>(
                 .map(|(dtype, text)| (dtype_name(dtype), text))
                 .into_py_dict(py)?;
             ("dtypes", found.into_any())
+        }
+        FlagValue::Kinds(value) => {
+            let names: Vec<&str> = value.into_iter().map(|kind| kind.info().name).collect();
+            ("kind_set", PyTuple::new(py, names)?.into_any())
         }
     })
 }

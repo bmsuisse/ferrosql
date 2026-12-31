@@ -653,7 +653,27 @@ impl Generator {
                     .map(|table| self.ast.name(table).to_owned());
                 self.column_shape(node, &name, table.as_deref(), budget)?
             }
-            (Kind::Map | Kind::VarMap | Kind::ToMap | Kind::StarMap, _) => Shape::Keyed,
+            (
+                Kind::Map
+                | Kind::VarMap
+                | Kind::ToMap
+                | Kind::StarMap
+                | Kind::MapFromEntries
+                | Kind::StrToMap
+                | Kind::MapCat
+                | Kind::MapDelete
+                | Kind::MapInsert
+                | Kind::MapPick,
+                _,
+            ) => Shape::Keyed,
+            (Kind::Anonymous, _)
+                if matches!(
+                    self.ast.name(node).to_ascii_uppercase().as_str(),
+                    "MAP_FILTER" | "TRANSFORM_KEYS" | "TRANSFORM_VALUES"
+                ) =>
+            {
+                Shape::Keyed
+            }
             (Kind::Struct, _) => Shape::Struct(node),
             (Kind::ArrayAgg | Kind::ArrayUniqueAgg, _) => Shape::List,
             (Kind::Filter, Some(this)) => self.shape_of(this, budget)?,

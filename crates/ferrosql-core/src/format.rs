@@ -473,6 +473,7 @@ impl Formatter<'_> {
                 if !fmt_off {
                     comments.push(Comment {
                         text: comment.text,
+                        indent: comment.indent,
                         own: comment.own,
                         ends: comment.ends,
                         blank: comment.blank,
@@ -569,13 +570,17 @@ impl Formatter<'_> {
         };
         let two_spaces = self.options.style == Style::Sqlfmt;
         for comment in &comments {
-            if !out.is_empty() {
+            let at_start = out.is_empty();
+            if !at_start {
                 let breaks = usize::from(comment.own) + usize::from(comment.blank);
                 if breaks == 0 && two_spaces && comment.ends {
                     out.push_str("  ");
                 } else {
                     self.separate(out, breaks);
                 }
+            }
+            if (comment.own || at_start) && fmt_directive(comment.text).is_some() {
+                out.push_str(comment.indent);
             }
             out.push_str(comment.text);
         }

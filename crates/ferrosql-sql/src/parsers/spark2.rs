@@ -100,7 +100,9 @@ fn zoned(p: &mut Parser, kind: Kind, args: &[NodeId]) -> Res<NodeId> {
     };
     let mapping: TypeMapping = p.dialect.data.generator.flags().type_mapping;
     let this = p.ast.cast(this, &DType::TIMESTAMP.into(), mapping, true)?;
-    Ok(make!(p.ast, kind, this, zone = arg(args, 1)))
+    let node = make!(p.ast, kind, this, zone = arg(args, 1));
+    p.note_spark(node);
+    Ok(node)
 }
 
 fn binary(p: &mut Parser, kind: Kind, args: &[NodeId]) -> NodeId {

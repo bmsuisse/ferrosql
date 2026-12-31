@@ -301,3 +301,40 @@ def test_cli_says_that_a_dialect_can_be_given(tmp_path):
     (tmp_path / "q.sql").write_text("SELECT 1")
     assert cli("q.sql", cwd=tmp_path) == (0, "", "")
     assert "CREATE TABLE" in cli("--help", cwd=tmp_path)[1]
+
+
+def test_cli_version_and_check_stdin(tmp_path):
+    for flag in ("--version", "-V"):
+        run = subprocess.run([sys.executable, "-m", "ferrosql", flag], capture_output=True, text=True, cwd=tmp_path)
+        assert run.returncode == 0
+        assert run.stdout.strip() == f"ferrosql {ferrosql.__version__}"
+
+    ok = subprocess.run(
+        [sys.executable, "-m", "ferrosql", "check", "--dialect", "databricks", "-"],
+        input="SELECT 1",
+        capture_output=True,
+        text=True,
+        cwd=tmp_path,
+    )
+    assert (ok.returncode, ok.stdout) == (0, "")
+
+    bad = subprocess.run(
+        [sys.executable, "-m", "ferrosql", "check", "--dialect", "databricks", "-"],
+        input="SELECT ((( FROM t",
+        capture_output=True,
+        text=True,
+        cwd=tmp_path,
+    )
+    assert bad.returncode == 1
+    assert bad.stdout.startswith("<stdin>:1:")
+
+    (tmp_path / "ddl.sql").write_text("CREATE TABLE t (a INT);")
+    unknown = subprocess.run(
+        [sys.executable, "-m", "ferrosql", "check", "--dialect", "databricks", "--names", "--schema", str(tmp_path), "-"],
+        input="SELECT missing_col FROM t",
+        capture_output=True,
+        text=True,
+        cwd=tmp_path,
+    )
+    assert unknown.returncode == 1
+    assert unknown.stdout.startswith("<stdin>:1:") and "missing_col" in unknown.stdout
