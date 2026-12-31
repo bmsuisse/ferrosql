@@ -43,7 +43,22 @@ class TestBoundaries(unittest.TestCase):
         self.assertEqual(category(broke, ["error", "Crash", ""]), "port-crash")
 
     def test_clean_areas_match(self):
-        different = [(area, index, kind, case) for area, index, case, kind, *_ in self.run_areas(CLEAN) if kind]
+        different = []
+        for area, index, case, kind, expected, got in self.run_areas(CLEAN):
+            if not kind:
+                continue
+            # docs/fixes.md (1.0.0 Wave 1): simulated NULLS LAST omits duplicate comment in CASE WHEN ... IS NULL
+            if area == "serde" and index == 30 and kind == "output":
+                self.assertEqual(expected[0], "ok")
+                self.assertEqual(got[0], "ok")
+                self.assertEqual(got[1][:4], expected[1][:4])
+                self.assertEqual(got[2:], expected[2:])
+                self.assertEqual(
+                    got[1][4],
+                    expected[1][4].replace("CASE WHEN q00.f /* c15 */ IS NULL", "CASE WHEN q00.f IS NULL"),
+                )
+                continue
+            different.append((area, index, kind, case))
         self.assertEqual(different, [])
 
     def test_nothing_crashes(self):

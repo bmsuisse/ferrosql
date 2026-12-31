@@ -249,10 +249,7 @@ const DETACH_THRESHOLD: usize = 4096;
 
 /// Runs `fun` with the GIL released, unless the dialect may call back into Python.
 pub fn unlocked<T: Send>(py: Python<'_>, dialect: &Dialect, fun: impl FnOnce() -> T + Send) -> T {
-    match dialect.user {
-        None => py.detach(fun),
-        Some(_) => fun(),
-    }
+    unlocked_for(py, dialect, DETACH_THRESHOLD, fun)
 }
 
 /// Like [`unlocked`], skipping GIL detach/reattach on short SQL where the bounce dominates.
@@ -311,6 +308,7 @@ fn typed(
     target: Target<'_>,
     schema: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<Parsed> {
+    let _pending = crate::expressions::overrides::PendingGuard::enter();
     let parse = |schema: Option<&mut MappingSchema>| {
         unlocked_for(py, dialect, sql.len(), || {
             parse_typed(dialect, sql, options, target, schema)
@@ -413,6 +411,7 @@ pub fn parse_one<'py>(
     into: Option<&Bound<'py, PyAny>>,
     opts: Option<&Bound<'py, PyDict>>,
 ) -> PyResult<Option<Bound<'py, PyAny>>> {
+    let _pending = crate::expressions::overrides::PendingGuard::enter();
     let dialect = resolve(either(read, dialect)?)?;
     let found = single_statement(sql, parsed(py, sql, &dialect, into, opts)?);
     let (ast, root) = found.map_err(|error| to_py(py, &error))?;
@@ -471,6 +470,7 @@ fn transpile(
     error_level: Option<&Bound<'_, PyAny>>,
     opts: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<Vec<String>> {
+    let _pending = crate::expressions::overrides::PendingGuard::enter();
     let (read, write, parser) = transpile_settings(read, write, identity, error_level)?;
     // `schema` is for the parser, the other options for the generator
     let (mut schema, mut copied) = (None, None);
@@ -613,21 +613,25 @@ fn install_dialects(parent: &Bound<'_, PyModule>) -> PyResult<()> {
 
 pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     errors::register(module)?;
-    module.add_function(wrap_pyfunction!(_parse, module)?)?;
-    module.add_function(wrap_pyfunction!(parse, module)?)?;
-    module.add_function(wrap_pyfunction!(parse_one, module)?)?;
-    module.add_function(wrap_pyfunction!(transpile, module)?)?;
-    module.add_function(wrap_pyfunction!(_dialects, module)?)?;
-    module.add_function(wrap_pyfunction!(_mark_custom_dialect, module)?)?;
-    module.add_function(wrap_pyfunction!(_settings, module)?)?;
-    module.add_function(wrap_pyfunction!(_split_spec, module)?)?;
-    module.add_function(wrap_pyfunction!(_unknown_dialect, module)?)?;
-    module.add_function(wrap_pyfunction!(crate::tokens::tokenize, module)?)?;
-    module.add_function(wrap_pyfunction!(crate::tokens::_fast_tokenize, module)?)?;
-    module.add_function(wrap_pyfunction!(
+    macro_rules! add {
+        ($($fun:path),* $(,)?) => {
+            $(module.add_function(wrap_pyfunction!($fun, module)?)?;)*
+        };
+    }
+    add!(
+        _parse,
+        parse,
+        parse_one,
+        transpile,
+        _dialects,
+        _mark_custom_dialect,
+        _settings,
+        _split_spec,
+        _unknown_dialect,
+        crate::tokens::tokenize,
+        crate::tokens::_fast_tokenize,
         crate::tokens::_tokenizer_attribute,
-        module
-    )?)?;
+    );
     module.add("pretty", false)?;
     install_loggers(module)?;
     install_dialects(module)

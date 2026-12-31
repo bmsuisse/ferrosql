@@ -8,7 +8,7 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 
 use crate::ast::{Ast, NodeId};
@@ -19,6 +19,10 @@ use crate::log::{self, Source};
 use crate::optimizer::schema::MappingSchema;
 use crate::optimizer::{Options, optimize};
 use crate::parser::ParserOptions;
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// What one call returned and logged.
 #[derive(Debug)]
@@ -43,6 +47,11 @@ impl<T> Outcome<T> {
     /// Logs on this thread what the call logged, and returns what it returned.
     pub fn replay(&self) -> &Result<T, SqlglotError> {
         replay(&self.logs);
+        &self.result
+    }
+
+    /// As [`Outcome::replay`], returning a reference without replaying into thread-local logs.
+    pub fn result(&self) -> &Result<T, SqlglotError> {
         &self.result
     }
 
@@ -79,141 +88,113 @@ impl Drop for InPool {
     }
 }
 
-/// A reusable pool of 8 MB-stack worker threads so batch calls avoid spawning OS threads.
+/// A reusable pool of 8 MB-stack worker threads supporting concurrent callers without a wave barrier.
 struct WorkPool {
     pid: u32,
     workers: AtomicUsize,
     state: Mutex<PoolState>,
     wake: Condvar,
-    done: Condvar,
 }
 
 type JobFn = Arc<dyn Fn() + Send + Sync>;
 
 struct PoolState {
-    generation: u64,
-    job: Option<JobFn>,
-    remaining: usize,
+    queue: std::collections::VecDeque<JobFn>,
+    idle: usize,
 }
 
 impl WorkPool {
-    fn new() -> Self {
-        Self {
-            pid: std::process::id(),
-            workers: AtomicUsize::new(1),
-            state: Mutex::new(PoolState {
-                generation: 0,
-                job: None,
-                remaining: 0,
-            }),
-            wake: Condvar::new(),
-            done: Condvar::new(),
+    /// Enqueues `extra` worker tasks so idle threads help concurrently with the calling thread.
+    fn submit(&self, extra: usize, job: JobFn) {
+        if extra == 0 {
+            return;
+        }
+        let mut guard = lock(&self.state);
+        for _ in 0..extra {
+            guard.queue.push_back(Arc::clone(&job));
+        }
+        let wake = extra.min(guard.idle);
+        drop(guard);
+        if wake >= self.workers.load(Ordering::Acquire).saturating_sub(1) && wake > 1 {
+            self.wake.notify_all();
+        } else {
+            for _ in 0..wake {
+                self.wake.notify_one();
+            }
         }
     }
+}
 
-    fn finish_job(&self, generation: u64, wait: bool) {
-        let dropped_job = {
-            let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-            let mut dropped_job = None;
-            if guard.generation == generation && guard.remaining > 0 {
-                guard.remaining -= 1;
-                if guard.remaining == 0 {
-                    dropped_job = guard.job.take();
-                    self.done.notify_all();
-                } else if wait {
-                    while guard.generation == generation && guard.remaining > 0 {
-                        guard = self
-                            .done
+fn run_in_pool(job: JobFn) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        let _in_pool = InPool::enter();
+        job();
+    }));
+}
+
+fn shared_pool(threads: usize) -> Option<Arc<WorkPool>> {
+    static POOL: Mutex<Option<Arc<WorkPool>>> = Mutex::new(None);
+    let pid = std::process::id();
+    let mut slot = lock(&POOL);
+    if let Some(pool) = slot.as_ref().filter(|p| p.pid == pid) {
+        return Some(Arc::clone(pool));
+    }
+    if threads <= 1 {
+        return None;
+    }
+    let pool = Arc::new(WorkPool {
+        pid,
+        workers: AtomicUsize::new(1),
+        state: Mutex::new(PoolState {
+            queue: std::collections::VecDeque::new(),
+            idle: 0,
+        }),
+        wake: Condvar::new(),
+    });
+    let mut spawned = 0usize;
+    for _ in 1..threads {
+        let worker = Arc::clone(&pool);
+        let res = thread::Builder::new().stack_size(8 << 20).spawn(move || {
+            loop {
+                let job = {
+                    let mut guard = lock(&worker.state);
+                    loop {
+                        if let Some(job) = guard.queue.pop_front() {
+                            break job;
+                        }
+                        guard.idle += 1;
+                        guard = worker
+                            .wake
                             .wait(guard)
                             .unwrap_or_else(PoisonError::into_inner);
+                        guard.idle = guard.idle.saturating_sub(1);
                     }
-                }
+                };
+                run_in_pool(job);
             }
-            dropped_job
-        };
-        drop(dropped_job);
-    }
-
-    fn run_on_pool(&self, count: usize, job: JobFn) {
-        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        // Serialize concurrent callers onto the pool so `remaining` tracks one wave.
-        while guard.remaining > 0 {
-            guard = self
-                .done
-                .wait(guard)
-                .unwrap_or_else(PoisonError::into_inner);
-        }
-        guard.generation += 1;
-        let generation = guard.generation;
-        guard.job = Some(Arc::clone(&job));
-        guard.remaining = count;
-        self.wake.notify_all();
-        drop(guard);
-
-        // Help execute on the calling thread too, dropping our `JobFn` clone before signaling.
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
-            let _in_pool = InPool::enter();
-            job();
-        }));
-
-        self.finish_job(generation, true);
-    }
-}
-
-fn shared_pool(threads: usize) -> Option<&'static Arc<WorkPool>> {
-    static POOL: OnceLock<Option<Arc<WorkPool>>> = OnceLock::new();
-    let pool = POOL.get_or_init(|| {
-        if threads <= 1 {
-            return None;
-        }
-        let pool = Arc::new(WorkPool::new());
-        let mut spawned = 0usize;
-        for _ in 1..threads {
-            let worker = Arc::clone(&pool);
-            let res = thread::Builder::new().stack_size(8 << 20).spawn(move || {
-                let mut seen = 0u64;
-                loop {
-                    let job = {
-                        let mut guard = worker.state.lock().unwrap_or_else(PoisonError::into_inner);
-                        while guard.generation == seen || guard.job.is_none() {
-                            guard = worker
-                                .wake
-                                .wait(guard)
-                                .unwrap_or_else(PoisonError::into_inner);
-                        }
-                        seen = guard.generation;
-                        guard.job.clone()
-                    };
-                    if let Some(job) = job {
-                        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
-                            let _in_pool = InPool::enter();
-                            job();
-                        }));
-                        worker.finish_job(seen, false);
-                    }
-                }
-            });
-            if res.is_ok() {
-                spawned += 1;
-            } else {
-                break;
-            }
-        }
-        if spawned == 0 {
-            None
+        });
+        if res.is_ok() {
+            spawned += 1;
         } else {
-            pool.workers.store(spawned + 1, Ordering::Release);
-            Some(pool)
+            break;
         }
-    });
-    pool.as_ref().filter(|p| p.pid == std::process::id())
+    }
+    if spawned == 0 {
+        *slot = None;
+        None
+    } else {
+        pool.workers.store(spawned + 1, Ordering::Release);
+        *slot = Some(Arc::clone(&pool));
+        Some(pool)
+    }
 }
+
+const MAX_THREADS: usize = 64;
 
 fn default_threads(threads: usize) -> usize {
-    match threads {
-        0 => thread::available_parallelism().map_or(1, NonZeroUsize::get),
-        given => given,
-    }
+    let cpus = thread::available_parallelism().map_or(1, NonZeroUsize::get);
+    let cap = cpus.saturating_mul(2).clamp(1, MAX_THREADS);
+    if threads == 0 { cpus } else { threads }.min(cap)
 }
 
 type Chunks<R> = Vec<(usize, Vec<R>)>;
@@ -283,6 +264,20 @@ pub fn parallel<T: Sync, R: Send>(
     flatten_chunks(done)
 }
 
+struct Done<R> {
+    rem: usize,
+    results: Chunks<R>,
+    panic: Option<Box<dyn std::any::Any + Send>>,
+}
+
+struct Batch<T, R, F> {
+    items: Arc<[T]>,
+    next: AtomicUsize,
+    fun: F,
+    done: Mutex<Done<R>>,
+    cvar: Condvar,
+}
+
 /// As [`parallel`], using the shared persistent worker pool when `threads` fits on it.
 ///
 /// ```
@@ -312,67 +307,107 @@ where
     else {
         return parallel(&items, max_threads, fun);
     };
-    let participants = pool.workers.load(Ordering::Acquire);
-    let active = workers.min(participants);
+    let active = workers.min(pool.workers.load(Ordering::Acquire));
     let size = (count / active.saturating_mul(4)).clamp(4, 256);
-    let next = Arc::new(AtomicUsize::new(0));
-    let claimed = Arc::new(AtomicUsize::new(0));
-    let results: Arc<Mutex<Chunks<R>>> = Arc::new(Mutex::new(Vec::new()));
-    let panic_slot: Arc<Mutex<Option<Box<dyn std::any::Any + Send>>>> = Arc::new(Mutex::new(None));
+    let batch = Arc::new(Batch {
+        items,
+        next: AtomicUsize::new(0),
+        fun,
+        done: Mutex::new(Done {
+            rem: active,
+            results: Vec::new(),
+            panic: None,
+        }),
+        cvar: Condvar::new(),
+    });
     let job: JobFn = {
-        let items = Arc::clone(&items);
-        let next = Arc::clone(&next);
-        let claimed = Arc::clone(&claimed);
-        let results = Arc::clone(&results);
-        let panic_slot = Arc::clone(&panic_slot);
-        let fun = Arc::new(fun);
+        let batch = Arc::clone(&batch);
         Arc::new(move || {
-            if claimed.fetch_add(1, Ordering::Relaxed) >= active {
-                return;
-            }
             let mut local = Vec::new();
             let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                run_chunks(&items, &next, size, &mut local, &*fun);
+                run_chunks(&batch.items, &batch.next, size, &mut local, &batch.fun);
             }));
-            if let Err(panic) = caught {
-                let mut slot = panic_slot.lock().unwrap_or_else(PoisonError::into_inner);
-                if slot.is_none() {
-                    *slot = Some(panic);
-                }
-                // Stop other workers from pulling more chunks.
-                next.store(count, Ordering::Relaxed);
+            if caught.is_err() {
+                // Stop other workers from pulling more chunks before locking `batch.done`.
+                batch.next.store(count, Ordering::Relaxed);
             }
-            if !local.is_empty() {
-                results
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .extend(local);
+            let finished = {
+                let mut done = lock(&batch.done);
+                if let Err(panic) = caught
+                    && done.panic.is_none()
+                {
+                    done.panic = Some(panic);
+                }
+                if !local.is_empty() {
+                    done.results.extend(local);
+                }
+                done.rem = done.rem.saturating_sub(1);
+                done.rem == 0
+            };
+            if finished {
+                batch.cvar.notify_all();
             }
         })
     };
-    pool.run_on_pool(participants, job);
-    if let Some(panic) = panic_slot
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .take()
-    {
-        std::panic::resume_unwind(panic);
+    pool.submit(active.saturating_sub(1), Arc::clone(&job));
+    // Caller executes its own share, then helps drain queued work if other workers are busy.
+    run_in_pool(job);
+    loop {
+        let mut state = lock(&batch.done);
+        if state.rem == 0 {
+            if let Some(panic) = state.panic.take() {
+                drop(state);
+                std::panic::resume_unwind(panic);
+            }
+            return flatten_chunks(std::mem::take(&mut state.results));
+        }
+        if batch.next.load(Ordering::Relaxed) >= count {
+            drop(state);
+            if let Some(other) = lock(&pool.state).queue.pop_front() {
+                run_in_pool(other);
+                continue;
+            }
+            state = lock(&batch.done);
+            if state.rem == 0 {
+                continue;
+            }
+        }
+        drop(
+            batch
+                .cvar
+                .wait(state)
+                .unwrap_or_else(PoisonError::into_inner),
+        );
     }
-    flatten_chunks(std::mem::take(
-        &mut *results.lock().unwrap_or_else(PoisonError::into_inner),
-    ))
 }
 
-/// The least recently used of at most `capacity` entries goes first. O(1) hit and insert via an
-/// intrusive doubly-linked list stored in a `Vec`.
+const CACHE_SHARDS: usize = 16;
+
+fn hash_key(key: &str) -> usize {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in key.as_bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h as usize
+}
+
+/// The least recently used of at most `capacity` entries goes first. Sharded for concurrent reads
+/// with a soft byte budget per shard.
 struct Cache<V> {
+    shards: Vec<Shard<V>>,
+}
+
+struct Shard<V> {
     capacity: usize,
+    max_bytes: usize,
     entries: Mutex<Entries<V>>,
 }
 
 struct Entry<V> {
     key: Arc<str>,
     value: Arc<V>,
+    bytes: usize,
     prev: usize,
     next: usize,
 }
@@ -383,6 +418,7 @@ struct Entries<V> {
     by_key: HashMap<Arc<str>, usize>,
     slots: Vec<Option<Entry<V>>>,
     free: Vec<usize>,
+    bytes: usize,
     head: usize,
     tail: usize,
 }
@@ -424,30 +460,33 @@ impl<V> Entries<V> {
         }
         self.head = idx;
     }
+
+    fn evict_one(&mut self) -> bool {
+        if self.tail == NO_INDEX {
+            return false;
+        }
+        let victim = self.tail;
+        self.unlink(victim);
+        if let Some(removed) = self.slots[victim].take() {
+            self.bytes = self.bytes.saturating_sub(removed.bytes);
+            self.by_key.remove(&removed.key);
+        }
+        self.free.push(victim);
+        true
+    }
 }
 
-impl<V> Cache<V> {
-    fn new(capacity: usize) -> Self {
-        let entries = Mutex::new(Entries {
-            by_key: HashMap::new(),
-            slots: Vec::new(),
-            free: Vec::new(),
-            head: NO_INDEX,
-            tail: NO_INDEX,
-        });
-        Self { capacity, entries }
-    }
-
-    fn entries(&self) -> MutexGuard<'_, Entries<V>> {
-        self.entries.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// Returns a cached entry without running `fun` on a miss.
-    fn get_existing(&self, key: &str) -> Option<Arc<V>> {
+impl<V> Shard<V> {
+    /// Returns a cached entry, skipping a contended shard lock when `blocking` is `false`.
+    fn lookup(&self, key: &str, blocking: bool) -> Option<Arc<V>> {
         if self.capacity == 0 {
             return None;
         }
-        let mut guard = self.entries();
+        let mut guard = if blocking {
+            lock(&self.entries)
+        } else {
+            self.entries.try_lock().ok()?
+        };
         let idx = *guard.by_key.get(key)?;
         let value = guard.slots[idx].as_ref().map(|e| Arc::clone(&e.value))?;
         if guard.head != idx {
@@ -456,34 +495,77 @@ impl<V> Cache<V> {
         }
         Some(value)
     }
+}
+
+impl<V> Cache<V> {
+    fn new(capacity: usize) -> Self {
+        let shard_count = if capacity >= CACHE_SHARDS * 2 {
+            CACHE_SHARDS
+        } else {
+            1
+        };
+        let mut shards = Vec::with_capacity(shard_count);
+        for i in 0..shard_count {
+            let cap = capacity / shard_count + usize::from(i < capacity % shard_count);
+            let max_bytes = cap.saturating_mul(4096).max(64 * 1024);
+            shards.push(Shard {
+                capacity: cap,
+                max_bytes,
+                entries: Mutex::new(Entries {
+                    by_key: HashMap::new(),
+                    slots: Vec::new(),
+                    free: Vec::new(),
+                    bytes: 0,
+                    head: NO_INDEX,
+                    tail: NO_INDEX,
+                }),
+            });
+        }
+        Self { shards }
+    }
+
+    fn shard(&self, key: &str) -> &Shard<V> {
+        if self.shards.len() == 1 {
+            &self.shards[0]
+        } else {
+            &self.shards[hash_key(key) % self.shards.len()]
+        }
+    }
+
+    /// Returns a cached entry without running `fun` on a miss.
+    fn lookup(&self, key: &str, blocking: bool) -> Option<Arc<V>> {
+        self.shard(key).lookup(key, blocking)
+    }
 
     /// The entry of `key`, made by `fun` outside the lock if there is none.
     fn get(&self, key: &str, fun: impl FnOnce() -> V) -> Arc<V> {
-        if self.capacity == 0 {
+        let shard = self.shard(key);
+        if shard.capacity == 0 {
             return Arc::new(fun());
         }
-        if let Some(value) = self.get_existing(key) {
+        if let Some(value) = shard.lookup(key, true) {
             return value;
         }
         let value = Arc::new(fun());
-        let mut entries = self.entries();
+        let entry_bytes = key.len();
+        if entry_bytes > shard.max_bytes {
+            return value;
+        }
+        let mut entries = lock(&shard.entries);
         if let Some(&idx) = entries.by_key.get(key)
             && let Some(entry) = &entries.slots[idx]
         {
             return Arc::clone(&entry.value);
         }
-        if entries.by_key.len() >= self.capacity && entries.tail != NO_INDEX {
-            let victim = entries.tail;
-            entries.unlink(victim);
-            if let Some(removed) = entries.slots[victim].take() {
-                entries.by_key.remove(&removed.key);
-            }
-            entries.free.push(victim);
-        }
+        while (entries.by_key.len() >= shard.capacity
+            || entries.bytes.saturating_add(entry_bytes) > shard.max_bytes)
+            && entries.evict_one()
+        {}
         let key: Arc<str> = key.into();
         let entry = Entry {
             key: Arc::clone(&key),
             value: Arc::clone(&value),
+            bytes: entry_bytes,
             prev: NO_INDEX,
             next: NO_INDEX,
         };
@@ -497,6 +579,7 @@ impl<V> Cache<V> {
                 entries.slots.len() - 1
             }
         };
+        entries.bytes = entries.bytes.saturating_add(entry_bytes);
         entries.push_front(idx);
         entries.by_key.insert(key, idx);
         value
@@ -553,7 +636,11 @@ impl Transpiler {
     }
 
     pub fn get_cached(&self, sql: &str) -> Option<Arc<Outcome<Vec<String>>>> {
-        self.cache.get_existing(sql)
+        self.cache.lookup(sql, true)
+    }
+
+    pub fn try_get_cached(&self, sql: &str) -> Option<Arc<Outcome<Vec<String>>>> {
+        self.cache.lookup(sql, false)
     }
 
     pub fn transpile_uncached(&self, sql: &str) -> Outcome<Vec<String>> {
@@ -628,7 +715,11 @@ impl Optimizer {
     }
 
     pub fn get_cached(&self, sql: &str) -> Option<Arc<Outcome<String>>> {
-        self.cache.get_existing(sql)
+        self.cache.lookup(sql, true)
+    }
+
+    pub fn try_get_cached(&self, sql: &str) -> Option<Arc<Outcome<String>>> {
+        self.cache.lookup(sql, false)
     }
 
     /// The optimized query, written in the dialect it was read in.
@@ -695,15 +786,15 @@ mod tests {
         assert_eq!(made, ["a", "b", "c", "b"]);
 
         let one = Cache::new(1);
-        assert!(one.get_existing("a").is_none());
+        assert!(one.lookup("a", true).is_none());
         assert_eq!(*one.get("a", || 1), 1);
-        assert_eq!(*one.get_existing("a").unwrap(), 1);
+        assert_eq!(*one.lookup("a", true).unwrap(), 1);
         assert_eq!(*one.get("b", || 2), 2);
-        assert!(one.get_existing("a").is_none());
+        assert!(one.lookup("a", true).is_none());
 
         let zero = Cache::new(0);
         assert_eq!(*zero.get("a", || 1), 1);
-        assert!(zero.get_existing("a").is_none());
+        assert!(zero.lookup("a", true).is_none());
     }
 
     #[test]
@@ -731,5 +822,72 @@ mod tests {
         });
         assert!(caught.is_err());
         assert_eq!(parallel_arc(Arc::from([1, 2, 3]), 0, |&n| n + 1), [2, 3, 4]);
+    }
+
+    #[test]
+    fn concurrent_parallel_arc_callers_do_not_starve_or_serialize() {
+        let ready = Arc::new((Mutex::new(0_usize), Condvar::new()));
+        let mut handles = Vec::new();
+        for group in 0..2 {
+            let ready = Arc::clone(&ready);
+            handles.push(std::thread::spawn(move || {
+                let items: Arc<[usize]> = (0..4).map(|i| group * 10 + i).collect();
+                parallel_arc(items, 2, move |&n| {
+                    if n % 10 == 0 {
+                        let (mutex, cvar) = &*ready;
+                        let mut count = lock(mutex);
+                        *count += 1;
+                        if *count >= 2 {
+                            cvar.notify_all();
+                        } else {
+                            let waited = cvar
+                                .wait_timeout(count, std::time::Duration::from_secs(5))
+                                .unwrap_or_else(PoisonError::into_inner);
+                            assert!(!waited.1.timed_out(), "concurrent callers serialized");
+                        }
+                    }
+                    n * 2
+                })
+            }));
+        }
+        let mut results: Vec<Vec<usize>> = handles
+            .into_iter()
+            .map(|h| h.join().expect("thread panicked"))
+            .collect();
+        results.sort();
+        assert_eq!(results, vec![vec![0, 2, 4, 6], vec![20, 22, 24, 26]]);
+    }
+
+    #[test]
+    fn sharded_cache_handles_concurrent_access_and_byte_cap() {
+        let cache: Arc<Cache<String>> = Arc::new(Cache::new(64));
+        let handles: Vec<_> = (0..4)
+            .map(|t| {
+                let cache = Arc::clone(&cache);
+                std::thread::spawn(move || {
+                    for i in 0..50 {
+                        let key = format!("k_{t}_{i}");
+                        let val = cache.get(&key, || format!("v_{t}_{i}"));
+                        assert_eq!(*val, format!("v_{t}_{i}"));
+                        let _ = cache.lookup(&key, false);
+                    }
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().expect("cache thread panicked");
+        }
+        // Soft byte cap (tracked by SQL key length) should prevent unbounded retention of huge keys.
+        let pad = "x".repeat(32 * 1024);
+        let capped: Cache<usize> = Cache::new(64);
+        let keys: Vec<String> = (0..32).map(|i| format!("big_{i}_{pad}")).collect();
+        for (i, key) in keys.iter().enumerate() {
+            let _ = capped.get(key, move || i);
+        }
+        let kept = keys
+            .iter()
+            .filter(|key| capped.lookup(key, true).is_some())
+            .count();
+        assert!(kept < 32, "expected byte cap to evict entries, kept {kept}");
     }
 }

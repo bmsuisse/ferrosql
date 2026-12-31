@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "ferrosql"
-version = "0.8.0"
+version = "1.0.0"
 description = "SQL parser, transpiler and analyzer in Rust, inspired by sqlglot"
 readme = "README.md"
 keywords = ["sql", "parser", "transpiler", "sqlglot"]
@@ -19,7 +19,7 @@ license-files = [
     "crates/ferrosql-lineage/web/src/THIRD-PARTY.txt",
 ]
 classifiers = [
-    "Development Status :: 3 - Alpha",
+    "Development Status :: 5 - Production/Stable",
     "Intended Audience :: Developers",
     "Operating System :: MacOS",
     "Operating System :: Microsoft :: Windows",

@@ -363,7 +363,11 @@ impl Generator {
 
     // py: generator.py::Generator.var_sql
     pub fn this_sql(&mut self, id: NodeId) -> Sql {
-        self.sql_key(id, "this")
+        let text = self.sql_key(id, "this")?;
+        if self.ast[id].meta.get(crate::ast::MASK_CLAUSE).truthy() {
+            return Ok(self.replace_line_breaks(&text));
+        }
+        Ok(text)
     }
 
     // py: generator.py::Generator.boolean_sql
@@ -3528,19 +3532,11 @@ impl Generator {
         if self.flags.can_implement_array_any {
             let this = self.arg(id, "this");
             let expression = self.arg(id, "expression");
-            let original = make!(self.ast, Kind::ArraySize, this = this.clone());
-            let this = this.as_node().map(|node| self.ast.copy(node));
             let filtered = make!(self.ast, Kind::ArrayFilter, this, expression);
             let size = make!(self.ast, Kind::ArraySize, this = filtered);
             let zero = self.ast.number("0");
             let not_empty = self.ast.binop(size, Kind::NEQ, &Convert::Node(zero), false);
-            let zero = self.ast.number("0");
-            let empty = self
-                .ast
-                .binop(original, Kind::EQ, &Convert::Node(zero), false);
-            let either = self.ast.or_(&[empty, not_empty], true, true)?;
-            let paren = self.ast.paren(either, true);
-            return self.sql(paren);
+            return self.sql(not_empty);
         }
         if !self.dialect.data.name.is_empty() {
             self.unsupported("ARRAY_ANY is unsupported")?;

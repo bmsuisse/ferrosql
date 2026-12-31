@@ -76,10 +76,12 @@ unsafe fn call<R: DeserializeOwned>(
 ) -> *mut c_char {
     let text = (!request.is_null()).then(|| unsafe { CStr::from_ptr(request) });
     let reply = guard(|| {
-        let text = text.ok_or_else(|| failure("request", "the request is null"))?;
-        let request = serde_json::from_slice(text.to_bytes())
-            .map_err(|error| failure("request", error.to_string()))?;
-        fun(request)
+        ferrosql::log::quietly(|| {
+            let text = text.ok_or_else(|| failure("request", "the request is null"))?;
+            let request = serde_json::from_slice(text.to_bytes())
+                .map_err(|error| failure("request", error.to_string()))?;
+            fun(request)
+        })
     });
     let response = match reply {
         Ok(ok) => json!({"ok": ok}),
@@ -141,14 +143,7 @@ struct Transpile {
 }
 
 fn transpile(request: Transpile) -> Reply {
-    let mut generator = GeneratorOptions::default();
-    generator.pretty = request.pretty.unwrap_or(false);
-    if request.identify == Some(true) {
-        generator.identify = Identify::Always;
-    }
-    if request.strict == Some(true) {
-        generator.unsupported_level = ErrorLevel::Raise;
-    }
+    let generator = gen_options(request.pretty, request.identify, request.strict);
     let read = dialect(request.read.as_deref())?;
     let write = dialect(request.write.as_deref())?;
     let sql = read
@@ -291,7 +286,7 @@ fn schema(tables: Vec<Table>) -> Vec<(String, TableSchema)> {
         .collect()
 }
 
-/// The request of `check` and `partial_lineage`.
+/// The request of `check`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct WithSchema {
@@ -519,11 +514,18 @@ fn template_err(error: TemplateError) -> Json {
     }
 }
 
-fn template_gen_options(pretty: Option<bool>, identify: Option<bool>) -> GeneratorOptions {
+fn gen_options(
+    pretty: Option<bool>,
+    identify: Option<bool>,
+    strict: Option<bool>,
+) -> GeneratorOptions {
     let mut options = GeneratorOptions::default();
     options.pretty = pretty.unwrap_or(false);
     if identify == Some(true) {
         options.identify = Identify::Always;
+    }
+    if strict == Some(true) {
+        options.unsupported_level = ErrorLevel::Raise;
     }
     options
 }
@@ -545,7 +547,7 @@ fn prepare<'a>(
 fn template_render(request: TemplateRequest) -> Reply {
     let dialect = dialect(request.dialect.as_deref())?;
     let (template, args) = prepare(&request, &dialect)?;
-    let options = template_gen_options(request.pretty, request.identify);
+    let options = gen_options(request.pretty, request.identify, None);
     let sql = template.render(&args, options).map_err(template_err)?;
     Ok(json!(sql))
 }
@@ -561,7 +563,7 @@ fn template_bind(request: TemplateRequest) -> Reply {
         .bind(
             &prepared_args,
             style,
-            template_gen_options(request.pretty, request.identify),
+            gen_options(request.pretty, request.identify, None),
         )
         .map_err(template_err)?;
     let param_order = bound

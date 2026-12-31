@@ -18,6 +18,10 @@ assert not found.unchanged
 found = ferrosql.format_sql("select a, -- x\nb from t", "duckdb", keyword_case="upper", comma="leading")
 assert found.sql == "SELECT\n  a -- x\n  , b\nFROM t"
 
+# shandy-sqlfmt compatible preset (indent=4, width=88, keyword_case="lower")
+found = ferrosql.format_sql("SELECT COUNT(*) FROM t  -- total", "duckdb", style="sqlfmt")
+assert found.sql == "select count(*) from t  -- total"
+
 # What cannot be formatted safely stays as it is
 found = ferrosql.format_sql("select  1; select  (;", "duckdb")
 assert found.sql == "select 1;\nselect  (;"

@@ -77,6 +77,25 @@ fn rule<'py>(
     finish(expression, found)
 }
 
+fn schema_rule<'py>(
+    expression: &Object<'py>,
+    schema: &Object<'py>,
+    fun: impl FnOnce(&mut Ast, NodeId, &mut MappingSchema) -> Result<NodeId, SqlglotError>,
+) -> PyResult<Bound<'py, Node>> {
+    let found = with_schema(schema, false, |schema| {
+        run(expression, |ast, id| fun(ast, id, schema))
+    })?;
+    finish(expression, found)
+}
+
+fn clone_node(node: &Bound<'_, Node>) -> PyResult<(Ast, NodeId)> {
+    Ok(handle(node)?.with(&[], |tree, id, _| {
+        let mut ast = Ast::new();
+        let root = ast.copy_from(tree.ast, id);
+        (ast, root)
+    }))
+}
+
 fn run(
     expression: &Object<'_>,
     fun: impl FnOnce(&mut Ast, NodeId) -> Result<NodeId, SqlglotError>,
@@ -187,6 +206,18 @@ impl PySchema {
         result.map_err(|error| to_py(py, &error))
     }
 
+    fn export_mapping<'py>(
+        &self,
+        py: Python<'py>,
+        select: impl FnOnce(&MappingSchema) -> &Mapping,
+    ) -> PyResult<Object<'py>> {
+        let (found, types) = {
+            let schema = self.lock(py);
+            copy_mapping(select(&schema), &schema.types)
+        };
+        mapping_object(py, &found, &types)
+    }
+
     /// Runs `fun` on a table given as a node or as SQL.
     fn with_table<R>(
         &self,
@@ -229,11 +260,7 @@ impl PySchema {
         fun: impl FnOnce(&mut MappingSchema, &mut Ast, NodeId, NodeId) -> Result<R, SqlglotError>,
     ) -> PyResult<R> {
         let (from, root) = match column.cast::<Node>() {
-            Ok(node) => handle(node)?.with(&[], |tree, id, _| {
-                let mut ast = Ast::new();
-                let root = ast.copy_from(tree.ast, id);
-                (ast, root)
-            }),
+            Ok(node) => clone_node(node)?,
             Err(_) => {
                 let mut ast = Ast::new();
                 let name: String = column.extract()?;
@@ -353,11 +380,18 @@ impl PySchema {
         dialect: Option<&Object<'py>>,
         normalize: Option<bool>,
     ) -> PyResult<Bound<'py, Node>> {
+        let py = table.py();
         let call = (dialect, normalize);
         let found = self.with_column(table, column, call, |schema, ast, table, column| {
             schema.get_column_type(ast, table, column)
         })?;
-        data_type(table.py(), &self.lock(table.py()).types, found)
+        let (types, found) = {
+            let schema = self.lock(py);
+            let mut types = Ast::new();
+            let copied = found.map(|id| types.copy_from(&schema.types, id));
+            (types, copied)
+        };
+        data_type(py, &types, found)
     }
 
     #[pyo3(signature = (table, column, dialect=None, normalize=None))]
@@ -376,18 +410,23 @@ impl PySchema {
 
     fn get_udf_type<'py>(&self, udf: &Object<'py>) -> PyResult<Bound<'py, Node>> {
         let py = udf.py();
-        let mut schema = self.lock(py);
-        let found = match udf.cast::<PyString>() {
-            Ok(sql) => {
-                let (mut ast, root) = Self::fail(py, schema.parse_udf(&sql.to_cow()?))?;
-                schema.get_udf_type(&mut ast, root)
-            }
-            Err(_) => {
-                handle(node(udf)?)?.with(&[], |tree, id, _| schema.get_udf_type(tree.ast, id))
-            }
+        let (types, found) = {
+            let mut schema = self.lock(py);
+            let found = match udf.cast::<PyString>() {
+                Ok(sql) => {
+                    let (mut ast, root) = Self::fail(py, schema.parse_udf(&sql.to_cow()?))?;
+                    schema.get_udf_type(&mut ast, root)
+                }
+                Err(_) => {
+                    handle(node(udf)?)?.with(&[], |tree, id, _| schema.get_udf_type(tree.ast, id))
+                }
+            };
+            let found = Self::fail(py, found)?;
+            let mut types = Ast::new();
+            let copied = found.map(|id| types.copy_from(&schema.types, id));
+            (types, copied)
         };
-        let found = Self::fail(py, found)?;
-        data_type(py, &schema.types, found)
+        data_type(py, &types, found)
     }
 
     #[pyo3(signature = (table, raise_on_missing=true, ensure_data_types=false))]
@@ -402,10 +441,14 @@ impl PySchema {
             let found = self.with_table(table, (None, None), |schema, ast, table| {
                 schema.find_mapping(ast, table, raise_on_missing)
             })?;
-            let types = &self.lock(py).types;
-            return found
-                .map(|found| mapping_object(py, &found, types))
-                .transpose();
+            let Some(found) = found else {
+                return Ok(None);
+            };
+            let (found, types) = {
+                let schema = self.lock(py);
+                copy_mapping(&found, &schema.types)
+            };
+            return mapping_object(py, &found, &types).map(Some);
         }
         let found = self.with_table(table, (None, None), |schema, ast, table| {
             schema.find(ast, table, raise_on_missing)
@@ -413,10 +456,18 @@ impl PySchema {
         let Some(columns) = found else {
             return Ok(None);
         };
-        let schema = self.lock(py);
+        let (columns, types) = {
+            let schema = self.lock(py);
+            let mut types = Ast::new();
+            let columns: Vec<(String, Option<NodeId>)> = columns
+                .into_iter()
+                .map(|(name, kind)| (name, kind.map(|id| types.copy_from(&schema.types, id))))
+                .collect();
+            (columns, types)
+        };
         let dict = PyDict::new(py);
         for (name, kind) in columns {
-            let kind = kind.map(|kind| data_type(py, &schema.types, Some(kind)));
+            let kind = kind.map(|kind| data_type(py, &types, Some(kind)));
             dict.set_item(name, kind.transpose()?)?;
         }
         Ok(Some(dict.into_any()))
@@ -441,16 +492,13 @@ impl PySchema {
     }
 
     #[getter]
-    #[recursive::recursive]
     fn mapping<'py>(&self, py: Python<'py>) -> PyResult<Object<'py>> {
-        let schema = self.lock(py);
-        mapping_object(py, &schema.mapping, &schema.types)
+        self.export_mapping(py, |schema| &schema.mapping)
     }
 
     #[getter]
     fn udf_mapping<'py>(&self, py: Python<'py>) -> PyResult<Object<'py>> {
-        let schema = self.lock(py);
-        mapping_object(py, &schema.udf_mapping, &schema.types)
+        self.export_mapping(py, |schema| &schema.udf_mapping)
     }
 
     #[getter]
@@ -458,8 +506,7 @@ impl PySchema {
         if let Some(given) = &self.1 {
             return Ok(given.bind(py).clone());
         }
-        let schema = self.lock(py);
-        mapping_object(py, &schema.visible, &schema.types)
+        self.export_mapping(py, |schema| &schema.visible)
     }
 
     #[getter]
@@ -483,6 +530,13 @@ fn adopt(mapping: &mut Mapping, from: &Ast, into: &mut Ast) {
         Mapping::DataType(id) => *id = into.copy_from(from, *id),
         _ => {}
     }
+}
+
+fn copy_mapping(mapping: &Mapping, from: &Ast) -> (Mapping, Ast) {
+    let mut out = mapping.clone();
+    let mut types = Ast::new();
+    adopt(&mut out, from, &mut types);
+    (out, types)
 }
 
 fn cache(name: &str) -> SchemaCache {
@@ -541,11 +595,7 @@ impl SchemaHost for PyHost {
             self.catch(Python::attach(|py| {
                 let args = (copied(py, ast, table)?, copied(py, ast, column)?);
                 let found = self.schema.bind(py).call_method1("get_column_type", args)?;
-                Ok(handle(node(&found)?)?.with(&[], |tree, id, _| {
-                    let mut types = Ast::new();
-                    let root = types.copy_from(tree.ast, id);
-                    (types, root)
-                }))
+                clone_node(node(&found)?)
             }))
         })
     }
@@ -578,6 +628,8 @@ pub(crate) fn with_schema<R>(
             (custom || overridden("column_names")?, custom)
         }
     };
+    let calls_back =
+        calls_back || own.is_some_and(|own| own.borrow().lock(py).dialect.user.is_some());
     if let Some(own) = own
         && !replaced
         && !calls_back
@@ -887,12 +939,9 @@ fn _annotate_types<'py>(
     schema: &Object<'py>,
     overwrite_types: bool,
 ) -> PyResult<Bound<'py, Node>> {
-    let found = with_schema(schema, false, |schema| {
-        run(expression, |ast, id| {
-            annotate_types(ast, id, schema, overwrite_types)
-        })
-    })?;
-    finish(expression, found)
+    schema_rule(expression, schema, |ast, id, schema| {
+        annotate_types(ast, id, schema, overwrite_types)
+    })
 }
 
 #[pyfunction]
@@ -1212,7 +1261,6 @@ fn _traverse_scope<'py>(expression: &Object<'py>) -> PyResult<(Vec<Bound<'py, Py
     Ok((scopes, listed))
 }
 
-/// The lazy attributes of the scope at position `at` of `_traverse_scope(expression)`.
 /// `Scope.ref_count` of the scope at `at`, as (source, count). Python keys it by `id`: a node has
 /// one Python object while any is alive, and the scopes of the caller keep theirs.
 #[pyfunction]
@@ -1467,7 +1515,7 @@ fn _qualify<'py>(
     let own = PyAnnotator::default();
     let borrowed = annotator.as_ref().map(|found| found.borrow());
     let annotator = borrowed.as_deref().unwrap_or(&own);
-    let found = with_schema(schema, false, |schema| {
+    let found = with_schema(schema, dialect.user.is_some(), |schema| {
         annotator.with(named.as_any(), |tree, id, memory| {
             let cell = RefCell::new(std::mem::take(memory));
             let options = qualify::Options {
@@ -1533,12 +1581,9 @@ fn _qualify_columns<'py>(
         allow_partial_qualification,
         max_nodes,
     );
-    let found = with_schema(schema, false, |schema| {
-        run(expression, |ast, id| {
-            qualify_columns(ast, id, schema, options)
-        })
-    })?;
-    finish(expression, found)
+    schema_rule(expression, schema, |ast, id, schema| {
+        qualify_columns(ast, id, schema, options)
+    })
 }
 
 #[pyfunction]
@@ -1585,10 +1630,9 @@ fn _isolate_table_selects<'py>(
     expression: &Object<'py>,
     schema: &Object<'py>,
 ) -> PyResult<Bound<'py, Node>> {
-    let found = with_schema(schema, false, |schema| {
-        run(expression, |ast, id| isolate_table_selects(ast, id, schema))
-    })?;
-    finish(expression, found)
+    schema_rule(expression, schema, |ast, id, schema| {
+        isolate_table_selects(ast, id, schema)
+    })
 }
 
 #[pyfunction]
@@ -1716,8 +1760,11 @@ fn _reorder_joins<'py>(expression: &Object<'py>) -> PyResult<Bound<'py, Node>> {
 // py: optimizer/optimize_joins.py::_is_reorderable
 #[pyfunction]
 fn _is_reorderable(joins: Vec<Object<'_>>) -> PyResult<bool> {
+    let mut seen = HashSet::new();
     for join in &joins {
-        let free = super::read(node(join)?, |ast, id| is_reorderable(ast, &[id]))?;
+        let free = super::read(node(join)?, |ast, id| {
+            is_reorderable(ast, &[id]) && seen.insert(ast.alias_or_name(id).to_owned())
+        })?;
         if !free {
             return Ok(false);
         }
@@ -1801,13 +1848,13 @@ fn _optimize<'py>(
     ) = flags;
     let parsed_rules: Option<Vec<Rule>> = match rules {
         Some(names) => {
-            let mut out = Vec::with_capacity(names.len());
-            for name in names {
-                let Some(rule) = Rule::from_name(&name) else {
-                    return Ok(None);
-                };
-                out.push(rule);
-            }
+            let Some(out) = names
+                .iter()
+                .map(|n| Rule::from_name(n))
+                .collect::<Option<Vec<_>>>()
+            else {
+                return Ok(None);
+            };
             Some(out)
         }
         None => None,
@@ -1841,37 +1888,33 @@ fn _optimize<'py>(
     let expr_node = node(expression)?;
     let found: Result<Handle, SqlglotError> = with_schema(schema, false, |schema| {
         if copy {
-            let (mut ast, root) = handle(expr_node)?.with(&[], |tree, id, _| {
-                let mut ast = Ast::new();
-                let copied = ast.copy_from(tree.ast, id);
-                (ast, copied)
-            });
+            let (mut ast, root) = clone_node(expr_node)?;
             Ok(optimizer::optimize(&mut ast, root, &dialect, schema, opts)
                 .map(|root| Handle::new(ast, root)))
         } else {
-            let res = handle(expr_node)?.with(&[], |tree, id, _| {
-                let root = optimizer::optimize(tree.ast, id, &dialect, schema, opts)?;
-                Ok(tree.handle(root))
-            });
-            Ok(res)
+            run(expression, |ast, id| {
+                optimizer::optimize(ast, id, &dialect, schema, opts)
+            })
         }
     })?;
     Ok(Some(finish(expression, found)?))
 }
 
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
-    module.add_class::<PySchema>()?;
-    module.add_function(wrap_pyfunction!(_annotate_types, module)?)?;
-    module.add_function(wrap_pyfunction!(_simplify, module)?)?;
-    module.add_function(wrap_pyfunction!(_normalize, module)?)?;
-    module.add_function(wrap_pyfunction!(normalized_, module)?)?;
-    module.add_function(wrap_pyfunction!(_normalization_distance, module)?)?;
-    module.add_function(wrap_pyfunction!(_normalize_identifiers, module)?)?;
     macro_rules! add {
         ($($name:ident),*) => {
             $(module.add_function(wrap_pyfunction!($name, module)?)?;)*
         };
     }
+    module.add_class::<PySchema>()?;
+    add!(
+        _annotate_types,
+        _simplify,
+        _normalize,
+        normalized_,
+        _normalization_distance,
+        _normalize_identifiers
+    );
     add!(
         _optimize_joins,
         _reorder_joins,

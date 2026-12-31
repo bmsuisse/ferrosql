@@ -109,7 +109,52 @@ impl Parser {
         let end = crate::parsers::tsql::command_end(&self.tokens, self.index as usize);
         self.retreat(end as isize);
         let command = self.command_from(&token)?;
-        self.ast.add_comments(command, &token.comments, true);
+        self.attach_command_comments(command, &token.comments);
+        Ok(Some(command))
+    }
+
+    /// Attaches comments from `start`, skipping trailing ones already captured in `Command.expression`.
+    fn attach_command_comments(&mut self, command: NodeId, comments: &[String]) {
+        if comments.is_empty() {
+            return;
+        }
+        let expr = self.ast.text(command, "expression");
+        let mut inside = 0_usize;
+        if let Ok(config) = self.dialect.tokenizer_config() {
+            let mut rest = expr;
+            loop {
+                rest = rest.trim_start();
+                let found = config
+                    .comments
+                    .iter()
+                    .filter(|(open, _)| rest.starts_with(open.as_str()))
+                    .max_by_key(|(open, _)| open.len());
+                let Some((open, close)) = found else {
+                    break;
+                };
+                let after = &rest[open.len()..];
+                let end = match close {
+                    Some(close) => after.find(close.as_str()).map(|at| at + close.len()),
+                    None => Some(after.find(['\n', '\r']).unwrap_or(after.len())),
+                };
+                let Some(len) = end else {
+                    break;
+                };
+                rest = &after[len..];
+                inside += 1;
+            }
+        }
+        let leading = comments.len().saturating_sub(inside);
+        if leading > 0 {
+            self.ast.add_comments(command, &comments[..leading], true);
+        }
+    }
+
+    fn command_with_comments(&mut self) -> Res {
+        let start = self.curr().clone();
+        self.advance();
+        let command = self.parse_as_command(&start)?;
+        self.attach_command_comments(command, &start.comments);
         Ok(Some(command))
     }
 
@@ -138,9 +183,7 @@ impl Parser {
             return Ok(None);
         }
         if self.opens_unparsed_statement() {
-            let start = self.curr().clone();
-            self.advance();
-            return self.parse_as_command(&start).map(Some);
+            return self.command_with_comments();
         }
         let token_type = self.curr_type();
         let first = self.index;
@@ -152,9 +195,7 @@ impl Parser {
                 return node!(self, Kind::Command, this).map(Some);
             }
             if self.is_kept_as_written() {
-                let start = self.curr().clone();
-                self.advance();
-                return self.parse_as_command(&start).map(Some);
+                return self.command_with_comments();
             }
             if let Some(call) = self.parse_batch_call()? {
                 return Ok(Some(call));
@@ -177,7 +218,11 @@ impl Parser {
                 let comments = self.prev_comments.clone();
                 let statement = self.nested(parse)?;
                 if let Some(statement) = statement {
-                    self.ast.add_comments(statement, &comments, true);
+                    if self.ast.is(statement, Kind::Command) {
+                        self.attach_command_comments(statement, &comments);
+                    } else {
+                        self.ast.add_comments(statement, &comments, true);
+                    }
                 }
                 return self.keep_with_option(first, statement);
             }
@@ -205,15 +250,11 @@ impl Parser {
             && (self.curr_type() == TokenType::END || self.match_text_seq(&["ATOMIC", "WITH"]))
         {
             self.retreat(index);
-            let start = self.curr().clone();
-            self.advance();
-            return self.parse_as_command(&start).map(Some);
+            return self.command_with_comments();
         }
         // No command to the T-SQL tokenizer, a block's `END` may follow it
         if self.is_tsql() && self.curr_type() == TokenType::FETCH && self.has_next() {
-            let start = self.curr().clone();
-            self.advance();
-            return self.parse_as_command(&start).map(Some);
+            return self.command_with_comments();
         }
         // A statement with no grammar of its own, whose next word would else be its alias
         let grammar = [
@@ -240,9 +281,7 @@ impl Parser {
                 || crate::parsers::tsql::starter(&self.tokens, self.index as usize)
                     .is_some_and(|word| !grammar.contains(&word)))
         {
-            let start = self.curr().clone();
-            self.advance();
-            return self.parse_as_command(&start).map(Some);
+            return self.command_with_comments();
         }
         // T-SQL control flow, which would else be a name or read the next word as its alias
         if self.is_tsql()

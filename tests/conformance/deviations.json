@@ -26,62 +26,582 @@
       "tree": "Create(\n  this=Schema(\n    this=Table(\n      this=Identifier(this=mytemptable, quoted=False, temporary=True)),\n    expressions=[\n      ColumnDef(\n        this=Identifier(this=a, quoted=False),\n        kind=DataType(this=DType.INT, nested=False))]),\n  kind=TABLE,\n  replace=False,\n  refresh=False,\n  unique=False,\n  exists=False,\n  properties=Properties(\n    expressions=[\n      TemporaryProperty()]),\n  concurrently=False)"
     }
   },
-  {"why": "`%` takes the sign of the dividend, as in DuckDB; sqlglot's takes the divisor's (Python).", "id": "extra.edge:020356942311", "expect": {"columns": ["x"], "rows": [[1], [-1], [null], [0], [0]]}},
-  {"why": "NULLIF runs, as in DuckDB; sqlglot raises a NameError.", "id": "extra.edge:0c5b9cf3c8bd", "expect": {"columns": ["x"], "rows": [[null], [-7], [null], [3], [0]]}},
-  {"why": "NULLIF runs, as in DuckDB; sqlglot raises a NameError.", "id": "extra.edge:17c7692b1407", "expect": {"columns": ["x"], "rows": [[null]]}},
-  {"why": "Unary minus and NOT of bits of NULL are NULL, as in DuckDB; sqlglot raises a TypeError.", "id": "extra.edge:242b07a2643c", "expect": {"columns": ["x"], "rows": [[-1], [7], [null], [-3], [0]]}},
-  {"why": "`%` takes the sign of the dividend, as in DuckDB; sqlglot's takes the divisor's (Python).", "id": "extra.edge:249c8ca57fdd", "expect": {"columns": ["x"], "rows": [[1], [-1], [null], [0], [0]]}},
-  {"why": "PostgreSQL's CONCAT skips NULL, as in DuckDB; sqlglot returns NULL.", "id": "extra.edge:38b6b1cbe93d", "expect": {"columns": ["x"], "rows": [["a1.5"], ["B_%-0.25"], [""], ["1e+20"], ["a0.1"]]}},
-  {"why": "`%` takes the sign of the dividend, as in DuckDB; sqlglot's takes the divisor's (Python).", "id": "extra.edge:7b9fbdcbfc98", "expect": {"columns": ["x"], "rows": [[1.5], [-0.25], [null], [0.0], [0.1]]}},
-  {"why": "NULLIF runs, as in DuckDB; sqlglot raises a NameError.", "id": "extra.edge:7c18c3e8a9dc", "expect": {"columns": ["x"], "rows": [[null], [-7], [null], [3], [0]]}},
-  {"why": "`%` takes the sign of the dividend, as in DuckDB; sqlglot's takes the divisor's (Python).", "id": "extra.edge:7ea836e0814c", "expect": {"columns": ["x"], "rows": [[1]]}},
-  {"why": "NULLIF runs, as in DuckDB; sqlglot raises a NameError.", "id": "extra.edge:8fd83bb54424", "expect": {"columns": ["x"], "rows": [[null]]}},
-  {"why": "Unary minus and NOT of bits of NULL are NULL, as in DuckDB; sqlglot raises a TypeError.", "id": "extra.edge:b220b4352b73", "expect": {"columns": ["x"], "rows": [[-2], [6], [null], [-4], [-1]]}},
-  {"why": "Unary minus and NOT of bits of NULL are NULL, as in DuckDB; sqlglot raises a TypeError.", "id": "extra.edge:c1046441e5cc", "expect": {"columns": ["x"], "rows": [[-2], [6], [null], [-4], [-1]]}},
-  {"why": "Unary minus and NOT of bits of NULL are NULL, as in DuckDB; sqlglot raises a TypeError.", "id": "extra.edge:cd5c5f0bc5cc", "expect": {"columns": ["x"], "rows": [[-1], [7], [null], [-3], [0]]}},
-  {"why": "`%` takes the sign of the dividend, as in DuckDB; sqlglot's takes the divisor's (Python).", "id": "extra.edge:ea8b06eb78fa", "expect": {"columns": ["x"], "rows": [[1.5], [-0.25], [null], [0.0], [0.1]]}},
-  {"why": "`%` takes the sign of the dividend, as in DuckDB; sqlglot's takes the divisor's (Python).", "id": "extra.edge:ecbc06d052b4", "expect": {"columns": ["x"], "rows": [[1], [-1], [null], [0], [0]]}},
-  {"why": "`%` takes the sign of the dividend, as in DuckDB; sqlglot's takes the divisor's (Python).", "id": "extra.edge:f2025842f736", "expect": {"columns": ["x"], "rows": [[1], [-1], [null], [0], [0]]}},
-  {"why": "`%` takes the sign of the dividend, as in DuckDB; sqlglot's takes the divisor's (Python).", "id": "extra.edge:f2e313368222", "expect": {"columns": ["x"], "rows": [[1]]}},
-  {"why": "A BigQuery script keeps `ELSE` and what follows as `Command`s; sqlglot drops them.", "id": "tests.dialects.test_bigquery.TestBigQuery.test_warnings:d3e65206cb84", "expect": {"trees": ["Command(\n  this=BEGIN,\n  expression=Literal(this='DECLARE MY_VAR INT64 DEFAULT 1', is_string=True))", "Set(\n  expressions=[\n    SetItem(\n      this=EQ(\n        this=Column(\n          this=Identifier(this=MY_VAR, quoted=False)),\n        expression=Subquery(\n          this=Select(\n            expressions=[\n              Literal(this=0, is_string=False)]))))],\n  unset=False,\n  tag=False)", "Command(this=IF, expression=MY_VAR = 1 THEN SELECT 'TRUE')", "Command(\n  this=ELSEIF,\n  expression=Literal(this=\"MY_VAR = 0 THEN SELECT 'FALSE'\", is_string=True))", "Command(this=ELSE, expression=SELECT 'NULL')", "Command(this=END, expression=IF)", "EndStatement()"], "sql": ["BEGIN DECLARE MY_VAR INT64 DEFAULT 1", "SET MY_VAR = (SELECT 0)", "IF MY_VAR = 1 THEN SELECT 'TRUE'", "ELSEIF MY_VAR = 0 THEN SELECT 'FALSE'", "ELSE SELECT 'NULL'", "END IF", "END"], "logs": [["warning", "'BEGIN\n                    DECLARE MY_VAR INT64 DEFAULT 1' contains unsupported syntax. Falling back to parsing as a 'Command'."], ["warning", "'IF MY_VAR = 1 THEN SELECT 'TRUE'' contains unsupported syntax. Falling back to parsing as a 'Command'."], ["warning", "'ELSEIF MY_VAR = 0 THEN SELECT 'FALSE'' contains unsupported syntax. Falling back to parsing as a 'Command'."], ["warning", "'ELSE SELECT 'NULL'' contains unsupported syntax. Falling back to parsing as a 'Command'."], ["warning", "'END IF' contains unsupported syntax. Falling back to parsing as a 'Command'."]]}},
   {
-      "why": "`table` is a reserved word in PostgreSQL, which rejects it unquoted as a name.",
-      "id": "tests.dialects.test_postgres.TestPostgres.test_bool_or:59b383097c14",
-      "file": "tests/dialects/test_postgres.py",
-      "sqlglot": "SELECT a, BOOL_OR(b) FROM table GROUP BY a",
-      "ferrosql": "SELECT a, BOOL_OR(b) FROM \"table\" GROUP BY a",
-      "tree": "Select(\n  expressions=[\n    Column(\n      this=Identifier(this=a, quoted=False)),\n    LogicalOr(\n      this=Column(\n        this=Identifier(this=b, quoted=False)))],\n  from_=From(\n    this=Table(\n      this=Identifier(this=table, quoted=False))),\n  group=Group(\n    expressions=[\n      Column(\n        this=Identifier(this=a, quoted=False))]))"
+    "why": "`%` takes the sign of the dividend, as in DuckDB; sqlglot's takes the divisor's (Python).",
+    "id": "extra.edge:020356942311",
+    "expect": {
+      "columns": [
+        "x"
+      ],
+      "rows": [
+        [
+          1
+        ],
+        [
+          -1
+        ],
+        [
+          null
+        ],
+        [
+          0
+        ],
+        [
+          0
+        ]
+      ]
+    }
   },
   {
-      "why": "`offset` is a reserved word in PostgreSQL, which rejects it unquoted as a name.",
-      "id": "tests.dialects.test_postgres.TestPostgres.test_postgres:f080e086a3c8",
-      "file": "tests/dialects/test_postgres.py",
-      "sqlglot": "SELECT COUNT() OVER (PARTITION BY a ORDER BY a range BETWEEN offset preceding AND CURRENT ROW EXCLUDE CURRENT ROW)",
-      "ferrosql": "SELECT COUNT() OVER (PARTITION BY a ORDER BY a range BETWEEN \"offset\" preceding AND CURRENT ROW EXCLUDE CURRENT ROW)",
-      "tree": "Select(\n  expressions=[\n    Window(\n      this=Count(big_int=True),\n      partition_by=[\n        Column(\n          this=Identifier(this=a, quoted=False))],\n      order=Order(\n        expressions=[\n          Ordered(\n            this=Column(\n              this=Identifier(this=a, quoted=False)),\n            nulls_first=False)]),\n      spec=WindowSpec(\n        kind=range,\n        start=Column(\n          this=Identifier(this=offset, quoted=False)),\n        start_side=preceding,\n        exclude=Var(this=CURRENT ROW)),\n      over=OVER)])"
+    "why": "NULLIF runs, as in DuckDB; sqlglot raises a NameError.",
+    "id": "extra.edge:0c5b9cf3c8bd",
+    "expect": {
+      "columns": [
+        "x"
+      ],
+      "rows": [
+        [
+          null
+        ],
+        [
+          -7
+        ],
+        [
+          null
+        ],
+        [
+          3
+        ],
+        [
+          0
+        ]
+      ]
+    }
   },
   {
-      "why": "`table` is a reserved word in PostgreSQL, which rejects it unquoted as a name.",
-      "id": "tests.dialects.test_postgres.TestPostgres.test_postgres:a4dc6dc1e4d4",
-      "file": "tests/dialects/test_postgres.py",
-      "sqlglot": "SELECT DATE_BIN('30 days', timestamp_col, (SELECT MIN(TIMESTAMP) FROM table)) FROM table",
-      "ferrosql": "SELECT DATE_BIN('30 days', timestamp_col, (SELECT MIN(TIMESTAMP) FROM \"table\")) FROM \"table\"",
-      "tree": "Select(\n  expressions=[\n    DateBin(\n      this=Literal(this='30 days', is_string=True),\n      expression=Column(\n        this=Identifier(this=timestamp_col, quoted=False)),\n      unit=Subquery(\n        this=Select(\n          expressions=[\n            Min(\n              this=Column(\n                this=Identifier(this=TIMESTAMP, quoted=False)))],\n          from_=From(\n            this=Table(\n              this=Identifier(this=table, quoted=False))))))],\n  from_=From(\n    this=Table(\n      this=Identifier(this=table, quoted=False))))"
+    "why": "NULLIF runs, as in DuckDB; sqlglot raises a NameError.",
+    "id": "extra.edge:17c7692b1407",
+    "expect": {
+      "columns": [
+        "x"
+      ],
+      "rows": [
+        [
+          null
+        ]
+      ]
+    }
   },
-  {"why": "`EXEC` after an `IF` condition starts the body; sqlglot reads it as the condition's alias.", "id": "tests.dialects.test_tsql.TestTSQL.test_ddl:8fbff35efe7e", "expect": {"parses": true, "tree": "IfBlock(\n  this=Not(\n    this=Exists(\n      this=Select(\n        expressions=[\n          Star()],\n        from_=From(\n          this=Table(\n            this=Identifier(this=indexes, quoted=False),\n            db=Identifier(this=sys, quoted=False))),\n        where=Where(\n          this=And(\n            this=EQ(\n              this=Column(\n                this=Identifier(this=object_id, quoted=False)),\n              expression=ObjectId(\n                this=Literal(this='db.tbl', is_string=True))),\n            expression=EQ(\n              this=Column(\n                this=Identifier(this=name, quoted=False)),\n              expression=Literal(this='idx', is_string=True))))))),\n  true=Block(\n    expressions=[\n      Execute(\n        this=Paren(\n          this=Literal(this='CREATE INDEX idx ON db.tbl', is_string=True))),\n      EndStatement()]),\n  false=False)"}},
-  {"why": "`EXEC` after an `IF` condition starts the body; sqlglot reads it as the condition's alias.", "id": "tests.dialects.test_tsql.TestTSQL.test_ddl:9579be08f6de", "expect": {"parses": true, "tree": "IfBlock(\n  this=Not(\n    this=Exists(\n      this=Select(\n        expressions=[\n          Star()],\n        from_=From(\n          this=Table(\n            this=Identifier(this=SCHEMATA, quoted=False),\n            db=Identifier(this=INFORMATION_SCHEMA, quoted=False))),\n        where=Where(\n          this=EQ(\n            this=Column(\n              this=Identifier(this=SCHEMA_NAME, quoted=False)),\n            expression=Literal(this='foo', is_string=True)))))),\n  true=Block(\n    expressions=[\n      Execute(\n        this=Paren(\n          this=Literal(this='CREATE SCHEMA foo', is_string=True))),\n      EndStatement()]),\n  false=False)"}},
-  {"why": "`EXEC` after an `IF` condition starts the body; sqlglot reads it as the condition's alias.", "id": "tests.dialects.test_tsql.TestTSQL.test_ddl:f4201758ecc7", "expect": {"parses": true, "tree": "IfBlock(\n  this=Not(\n    this=Exists(\n      this=Select(\n        expressions=[\n          Star()],\n        from_=From(\n          this=Table(\n            this=Identifier(this=TABLES, quoted=False),\n            db=Identifier(this=INFORMATION_SCHEMA, quoted=False))),\n        where=Where(\n          this=And(\n            this=And(\n              this=EQ(\n                this=Column(\n                  this=Identifier(this=TABLE_NAME, quoted=False)),\n                expression=Literal(this='baz', is_string=True)),\n              expression=EQ(\n                this=Column(\n                  this=Identifier(this=TABLE_SCHEMA, quoted=False)),\n                expression=Literal(this='bar', is_string=True))),\n            expression=EQ(\n              this=Column(\n                this=Identifier(this=TABLE_CATALOG, quoted=False)),\n              expression=Literal(this='foo', is_string=True))))))),\n  true=Block(\n    expressions=[\n      Execute(\n        this=Paren(\n          this=Literal(this='CREATE TABLE foo.bar.baz (a INTEGER)', is_string=True))),\n      EndStatement()]),\n  false=False)"}},
-  {"why": "`EXEC` after an `IF` condition starts the body; sqlglot reads it as the condition's alias.", "id": "tests.dialects.test_tsql.TestTSQL.test_ddl:2f0604270315", "expect": {"parses": true, "tree": "IfBlock(\n  this=Not(\n    this=Exists(\n      this=Select(\n        expressions=[\n          Star()],\n        from_=From(\n          this=Table(\n            this=Identifier(this=TABLES, quoted=False),\n            db=Identifier(this=INFORMATION_SCHEMA, quoted=False))),\n        where=Where(\n          this=And(\n            this=And(\n              this=EQ(\n                this=Column(\n                  this=Identifier(this=TABLE_NAME, quoted=False)),\n                expression=Literal(this='baz', is_string=True)),\n              expression=EQ(\n                this=Column(\n                  this=Identifier(this=TABLE_SCHEMA, quoted=False)),\n                expression=Literal(this='bar', is_string=True))),\n            expression=EQ(\n              this=Column(\n                this=Identifier(this=TABLE_CATALOG, quoted=False)),\n              expression=Literal(this='foo', is_string=True))))))),\n  true=Block(\n    expressions=[\n      Execute(\n        this=Paren(\n          this=Literal(this=\"SELECT * INTO foo.bar.baz FROM (SELECT '2020' AS z FROM a.b.c) AS temp\", is_string=True))),\n      EndStatement()]),\n  false=False)"}},
-  {"why": "`EXEC` after an `IF` condition starts the body; sqlglot reads it as the condition's alias.", "id": "tests.dialects.test_tsql.TestTSQL.test_ddl:0379f6e239ba", "expect": {"parses": true, "tree": "IfBlock(\n  this=Not(\n    this=Exists(\n      this=Select(\n        expressions=[\n          Star()],\n        from_=From(\n          this=Table(\n            this=Identifier(this=TABLES, quoted=False),\n            db=Identifier(this=INFORMATION_SCHEMA, quoted=False))),\n        where=Where(\n          this=And(\n            this=And(\n              this=EQ(\n                this=Column(\n                  this=Identifier(this=TABLE_NAME, quoted=False)),\n                expression=Literal(this='baz', is_string=True)),\n              expression=EQ(\n                this=Column(\n                  this=Identifier(this=TABLE_SCHEMA, quoted=False)),\n                expression=Literal(this='bar', is_string=True))),\n            expression=EQ(\n              this=Column(\n                this=Identifier(this=TABLE_CATALOG, quoted=False)),\n              expression=Literal(this='foo', is_string=True))))))),\n  true=Block(\n    expressions=[\n      Execute(\n        this=Paren(\n          this=Literal(this='WITH cte1 AS (SELECT 1 AS col_a), cte2 AS (SELECT 1 AS col_b) SELECT * INTO foo.bar.baz FROM (SELECT col_a FROM cte1 UNION ALL SELECT col_b FROM cte2) AS temp', is_string=True))),\n      EndStatement()]),\n  false=False)"}},
-  {"why": "The body of an `IF` or `WHILE` ends at its own `END`; sqlglot puts the statements which follow into it.", "id": "tests.dialects.test_tsql.TestTSQL.test_procedures:968bfb2cb4c3", "expect": {"tree": "Create(\n  this=UserDefinedFunction(\n    this=Table(\n      this=Identifier(this=test2, quoted=False)),\n    expressions=[\n      ColumnDef(\n        this=Parameter(\n          this=Var(this=in1)),\n        kind=DataType(this=DType.INT, nested=False)),\n      ColumnDef(\n        this=Parameter(\n          this=Var(this=c)),\n        kind=DataType(\n          this=DType.CHAR,\n          expressions=[\n            DataTypeParam(\n              this=Literal(this=1, is_string=False))],\n          nested=False))],\n    wrapped=True),\n  kind=PROCEDURE,\n  replace=False,\n  refresh=False,\n  unique=False,\n  expression=Block(\n    expressions=[\n      IfBlock(\n        this=And(\n          this=GT(\n            this=Parameter(\n              this=Var(this=in1)),\n            expression=Literal(this=1, is_string=False)),\n          expression=EQ(\n            this=Parameter(\n              this=Var(this=c)),\n            expression=Literal(this='c', is_string=True))),\n        true=Block(\n          expressions=[\n            Select(\n              expressions=[\n                Column(\n                  this=Identifier(this=col1, quoted=False))],\n              from_=From(\n                this=Table(\n                  this=Identifier(this=t, quoted=False))),\n              where=Where(\n                this=EQ(\n                  this=Column(\n                    this=Identifier(this=col2, quoted=False),\n                    table=Identifier(this=t, quoted=False)),\n                  expression=Parameter(\n                    this=Var(this=in1))))),\n            EndStatement()]),\n        false=False),\n      EndStatement()]),\n  exists=False,\n  begin=True,\n  concurrently=False)", "sql": "CREATE PROCEDURE test2(@in1 INTEGER, @c CHAR(1)) AS BEGIN IF @in1 > 1 AND @c = 'c' BEGIN SELECT col1 FROM t WHERE t.col2 = @in1; END; END"}},
-  {"why": "The body of an `IF` or `WHILE` ends at its own `END`; sqlglot puts the statements which follow into it.", "id": "tests.dialects.test_tsql.TestTSQL.test_procedures:77b2e558d94f", "expect": {"tree": "Create(\n  this=UserDefinedFunction(\n    this=Table(\n      this=Identifier(this=test, quoted=False)),\n    expressions=[\n      ColumnDef(\n        this=Parameter(\n          this=Var(this=in1)),\n        kind=DataType(this=DType.INT, nested=False))],\n    wrapped=True),\n  kind=PROCEDURE,\n  replace=False,\n  refresh=False,\n  unique=False,\n  expression=Block(\n    expressions=[\n      Select(\n        expressions=[\n          Literal(this=1, is_string=False)]),\n      IfBlock(\n        this=GT(\n          this=Parameter(\n            this=Var(this=in1)),\n          expression=Literal(this=1, is_string=False)),\n        true=Block(\n          expressions=[\n            Select(\n              expressions=[\n                Literal(this=1, is_string=False)]),\n            Select(\n              expressions=[\n                Literal(this=2, is_string=False)]),\n            EndStatement()]),\n        false=Block(\n          expressions=[\n            Select(\n              expressions=[\n                Literal(this=3, is_string=False)]),\n            Select(\n              expressions=[\n                Literal(this=4, is_string=False)]),\n            EndStatement()])),\n      EndStatement()]),\n  exists=False,\n  begin=True,\n  concurrently=False)", "sql": "CREATE PROCEDURE test(@in1 INTEGER) AS BEGIN SELECT 1; IF @in1 > 1 BEGIN SELECT 1; SELECT 2; END; ELSE BEGIN SELECT 3; SELECT 4; END; END"}},
-  {"why": "The body of an `IF` or `WHILE` ends at its own `END`; sqlglot puts the statements which follow into it.", "id": "tests.dialects.test_tsql.TestTSQL.test_procedures:c146af484d15", "expect": {"tree": "Create(\n  this=UserDefinedFunction(\n    this=Table(\n      this=Identifier(this=test, quoted=False)),\n    expressions=[\n      ColumnDef(\n        this=Parameter(\n          this=Var(this=in1)),\n        kind=DataType(this=DType.INT, nested=False))],\n    wrapped=True),\n  kind=PROCEDURE,\n  replace=False,\n  refresh=False,\n  unique=False,\n  expression=Block(\n    expressions=[\n      IfBlock(\n        this=GT(\n          this=Parameter(\n            this=Var(this=in1)),\n          expression=Literal(this=1, is_string=False)),\n        true=Block(\n          expressions=[\n            Select(\n              expressions=[\n                Column(\n                  this=Identifier(this=col1, quoted=False))],\n              from_=From(\n                this=Table(\n                  this=Identifier(this=t, quoted=False))),\n              where=Where(\n                this=EQ(\n                  this=Column(\n                    this=Identifier(this=col2, quoted=False),\n                    table=Identifier(this=t, quoted=False)),\n                  expression=Parameter(\n                    this=Var(this=in1))))),\n            Select(\n              expressions=[\n                Literal(this=100, is_string=False)]),\n            EndStatement()]),\n        false=False),\n      IfBlock(\n        this=GT(\n          this=Parameter(\n            this=Var(this=in1)),\n          expression=Literal(this=1, is_string=False)),\n        true=Block(\n          expressions=[\n            Select(\n              expressions=[\n                Column(\n                  this=Identifier(this=col2, quoted=False))],\n              from_=From(\n                this=Table(\n                  this=Identifier(this=t1, quoted=False)))),\n            EndStatement()]),\n        false=False),\n      EndStatement()]),\n  exists=False,\n  begin=True,\n  concurrently=False)", "sql": "CREATE PROCEDURE test(@in1 INTEGER) AS BEGIN IF @in1 > 1 BEGIN SELECT col1 FROM t WHERE t.col2 = @in1; SELECT 100; END; IF @in1 > 1 BEGIN SELECT col2 FROM t1; END; END"}},
-  {"why": "The body of an `IF` or `WHILE` ends at its own `END`; sqlglot puts the statements which follow into it.", "id": "tests.dialects.test_tsql.TestTSQL.test_procedures:533358d49cb8", "expect": {"tree": "Create(\n  this=UserDefinedFunction(\n    this=Table(\n      this=Identifier(this=test, quoted=False)),\n    expressions=[\n      ColumnDef(\n        this=Parameter(\n          this=Var(this=in1)),\n        kind=DataType(this=DType.INT, nested=False))],\n    wrapped=True),\n  kind=PROCEDURE,\n  replace=False,\n  refresh=False,\n  unique=False,\n  expression=Block(\n    expressions=[\n      Declare(\n        expressions=[\n          DeclareItem(\n            this=[\n              Parameter(\n                this=Var(this=q1))],\n            kind=DataType(this=DType.INT, nested=False),\n            default=False),\n          DeclareItem(\n            this=[\n              Parameter(\n                this=Var(this=q2))],\n            kind=DataType(this=DType.INT, nested=False),\n            default=False),\n          DeclareItem(\n            this=[\n              Parameter(\n                this=Var(this=q3))],\n            kind=DataType(this=DType.INT, nested=False),\n            default=False)],\n        replace=False),\n      Set(\n        expressions=[\n          SetItem(\n            this=EQ(\n              this=Parameter(\n                this=Var(this=q1)),\n              expression=Subquery(\n                this=Select(\n                  expressions=[\n                    Max(\n                      this=Column(\n                        this=Identifier(this=col1, quoted=False)))],\n                  from_=From(\n                    this=Table(\n                      this=Identifier(this=t1, quoted=False)))))))],\n        unset=False,\n        tag=False),\n      Set(\n        expressions=[\n          SetItem(\n            this=EQ(\n              this=Parameter(\n                this=Var(this=q2)),\n              expression=Subquery(\n                this=Select(\n                  expressions=[\n                    Min(\n                      this=Column(\n                        this=Identifier(this=col1, quoted=False)))],\n                  from_=From(\n                    this=Table(\n                      this=Identifier(this=t2, quoted=False)))))))],\n        unset=False,\n        tag=False),\n      IfBlock(\n        this=GT(\n          this=Parameter(\n            this=Var(this=in1)),\n          expression=Literal(this=1, is_string=False)),\n        true=Block(\n          expressions=[\n            Select(\n              expressions=[\n                Literal(this=3, is_string=False)]),\n            Set(\n              expressions=[\n                SetItem(\n                  this=EQ(\n                    this=Parameter(\n                      this=Var(this=q3)),\n                    expression=Subquery(\n                      this=Select(\n                        expressions=[\n                          Max(\n                            this=Column(\n                              this=Identifier(this=col2, quoted=False)))],\n                        from_=From(\n                          this=Table(\n                            this=Identifier(this=t1, quoted=False)))))))],\n              unset=False,\n              tag=False),\n            IfBlock(\n              this=LT(\n                this=Parameter(\n                  this=Var(this=q3)),\n                expression=Literal(this=5, is_string=False)),\n              true=Block(\n                expressions=[\n                  Select(\n                    expressions=[\n                      Literal(this=1, is_string=False)]),\n                  Select(\n                    expressions=[\n                      Literal(this=2, is_string=False)]),\n                  EndStatement()]),\n              false=False),\n            EndStatement()]),\n        false=False),\n      IfBlock(\n        this=GT(\n          this=Parameter(\n            this=Var(this=in1)),\n          expression=Literal(this=1, is_string=False)),\n        true=Block(\n          expressions=[\n            Select(\n              expressions=[\n                Literal(this=1, is_string=False)]),\n            EndStatement()]),\n        false=False),\n      EndStatement()]),\n  exists=False,\n  begin=True,\n  concurrently=False)", "sql": "CREATE PROCEDURE test(@in1 INTEGER) AS BEGIN DECLARE @q1 INTEGER, @q2 INTEGER, @q3 INTEGER; SET @q1 = (SELECT MAX(col1) FROM t1); SET @q2 = (SELECT MIN(col1) FROM t2); IF @in1 > 1 BEGIN SELECT 3; SET @q3 = (SELECT MAX(col2) FROM t1); IF @q3 < 5 BEGIN SELECT 1; SELECT 2; END; END; IF @in1 > 1 BEGIN SELECT 1; END; END"}},
-  {"why": "The body of an `IF` or `WHILE` ends at its own `END`; sqlglot puts the statements which follow into it.", "id": "tests.dialects.test_tsql.TestTSQL.test_procedures:e18e9cb9cbdb", "expect": {"tree": "Create(\n  this=UserDefinedFunction(\n    this=Table(\n      this=Identifier(this=test, quoted=False)),\n    expressions=[\n      ColumnDef(\n        this=Parameter(\n          this=Var(this=in1)),\n        kind=DataType(this=DType.INT, nested=False))],\n    wrapped=True),\n  kind=PROCEDURE,\n  replace=False,\n  refresh=False,\n  unique=False,\n  expression=Block(\n    expressions=[\n      Select(\n        expressions=[\n          Literal(this=1, is_string=False)]),\n      IfBlock(\n        this=GT(\n          this=Parameter(\n            this=Var(this=in1)),\n          expression=Literal(this=1, is_string=False)),\n        true=Block(\n          expressions=[\n            Select(\n              expressions=[\n                Literal(this=3, is_string=False)]),\n            EndStatement()]),\n        false=Block(\n          expressions=[\n            Select(\n              expressions=[\n                Literal(this=4, is_string=False)]),\n            Select(\n              expressions=[\n                Literal(this=5, is_string=False)]),\n            IfBlock(\n              this=LT(\n                this=Parameter(\n                  this=Var(this=in1)),\n                expression=Literal(this=0, is_string=False)),\n              true=Block(\n                expressions=[\n                  Select(\n                    expressions=[\n                      Literal(this=1, is_string=False)]),\n                  EndStatement()]),\n              false=False),\n            EndStatement()])),\n      EndStatement()]),\n  exists=False,\n  begin=True,\n  concurrently=False)", "sql": "CREATE PROCEDURE test(@in1 INTEGER) AS BEGIN SELECT 1; IF @in1 > 1 BEGIN SELECT 3; END; ELSE BEGIN SELECT 4; SELECT 5; IF @in1 < 0 BEGIN SELECT 1; END; END; END"}},
-  {"why": "The body of an `IF` or `WHILE` ends at its own `END`; sqlglot puts the statements which follow into it.", "id": "tests.dialects.test_tsql.TestTSQL.test_procedures:95d039e74eef", "expect": {"tree": "Create(\n  this=UserDefinedFunction(\n    this=Table(\n      this=Identifier(this=test, quoted=False)),\n    expressions=[\n      ColumnDef(\n        this=Parameter(\n          this=Var(this=in1)),\n        kind=DataType(this=DType.INT, nested=False)),\n      ColumnDef(\n        this=Parameter(\n          this=Var(this=c)),\n        kind=DataType(\n          this=DType.CHAR,\n          expressions=[\n            DataTypeParam(\n              this=Literal(this=1, is_string=False))],\n          nested=False))],\n    wrapped=True),\n  kind=PROCEDURE,\n  replace=False,\n  refresh=False,\n  unique=False,\n  expression=Block(\n    expressions=[\n      WhileBlock(\n        this=GT(\n          this=Parameter(\n            this=Var(this=in1)),\n          expression=Literal(this=100, is_string=False)),\n        body=Block(\n          expressions=[\n            Select(\n              expressions=[\n                Column(\n                  this=Identifier(this=col1, quoted=False))],\n              from_=From(\n                this=Table(\n                  this=Identifier(this=t, quoted=False))),\n              where=Where(\n                this=And(\n                  this=EQ(\n                    this=Column(\n                      this=Identifier(this=col2, quoted=False),\n                      table=Identifier(this=t, quoted=False)),\n                    expression=Parameter(\n                      this=Var(this=in1))),\n                  expression=EQ(\n                    this=Column(\n                      this=Identifier(this=col3, quoted=False),\n                      table=Identifier(this=t, quoted=False)),\n                    expression=Parameter(\n                      this=Var(this=c)))))),\n            Set(\n              expressions=[\n                SetItem(\n                  this=EQ(\n                    this=Parameter(\n                      this=Var(this=in1)),\n                    expression=Sub(\n                      this=Parameter(\n                        this=Var(this=in1)),\n                      expression=Literal(this=1, is_string=False))))],\n              unset=False,\n              tag=False),\n            EndStatement()])),\n      EndStatement()]),\n  exists=False,\n  begin=True,\n  concurrently=False)", "sql": "CREATE PROCEDURE test(@in1 INTEGER, @c CHAR(1)) AS BEGIN WHILE @in1 > 100 BEGIN SELECT col1 FROM t WHERE t.col2 = @in1 AND t.col3 = @c; SET @in1 = @in1 - 1; END; END"}},
-  {"why": "The body of an `IF` or `WHILE` ends at its own `END`; sqlglot puts the statements which follow into it.", "id": "tests.dialects.test_tsql.TestTSQL.test_procedures:a7e2997da561", "expect": {"tree": "Create(\n  this=UserDefinedFunction(\n    this=Table(\n      this=Identifier(this=test, quoted=False)),\n    expressions=[\n      ColumnDef(\n        this=Parameter(\n          this=Var(this=in1)),\n        kind=DataType(this=DType.INT, nested=False))],\n    wrapped=True),\n  kind=PROCEDURE,\n  replace=False,\n  refresh=False,\n  unique=False,\n  expression=Block(\n    expressions=[\n      Declare(\n        expressions=[\n          DeclareItem(\n            this=[\n              Parameter(\n                this=Var(this=temp))],\n            kind=DataType(this=DType.INT, nested=False),\n            default=False)],\n        replace=False),\n      WhileBlock(\n        this=GT(\n          this=Parameter(\n            this=Var(this=in1)),\n          expression=Literal(this=100, is_string=False)),\n        body=Block(\n          expressions=[\n            Set(\n              expressions=[\n                SetItem(\n                  this=EQ(\n                    this=Parameter(\n                      this=Var(this=temp)),\n                    expression=Subquery(\n                      this=Select(\n                        expressions=[\n                          Max(\n                            this=Column(\n                              this=Identifier(this=col1, quoted=False)))],\n                        from_=From(\n                          this=Table(\n                            this=Identifier(this=t, quoted=False))),\n                        where=Where(\n                          this=EQ(\n                            this=Column(\n                              this=Identifier(this=col2, quoted=False),\n                              table=Identifier(this=t, quoted=False)),\n                            expression=Parameter(\n                              this=Var(this=in1))))))))],\n              unset=False,\n              tag=False),\n            Set(\n              expressions=[\n                SetItem(\n                  this=EQ(\n                    this=Parameter(\n                      this=Var(this=in1)),\n                    expression=Sub(\n                      this=Parameter(\n                        this=Var(this=in1)),\n                      expression=Parameter(\n                        this=Var(this=temp)))))],\n              unset=False,\n              tag=False),\n            EndStatement()])),\n      Set(\n        expressions=[\n          SetItem(\n            this=EQ(\n              this=Parameter(\n                this=Var(this=in1)),\n              expression=Literal(this=50, is_string=False)))],\n        unset=False,\n        tag=False),\n      WhileBlock(\n        this=GT(\n          this=Parameter(\n            this=Var(this=in1)),\n          expression=Literal(this=5, is_string=False)),\n        body=Block(\n          expressions=[\n            Select(\n              expressions=[\n                Column(\n                  this=Identifier(this=col2, quoted=False))],\n              from_=From(\n                this=Table(\n                  this=Identifier(this=t1, quoted=False))),\n              where=Where(\n                this=EQ(\n                  this=Column(\n                    this=Identifier(this=col3, quoted=False),\n                    table=Identifier(this=t1, quoted=False)),\n                  expression=Parameter(\n                    this=Var(this=in1))))),\n            Set(\n              expressions=[\n                SetItem(\n                  this=EQ(\n                    this=Parameter(\n                      this=Var(this=in1)),\n                    expression=Sub(\n                      this=Parameter(\n                        this=Var(this=in1)),\n                      expression=Literal(this=1, is_string=False))))],\n              unset=False,\n              tag=False),\n            EndStatement()])),\n      EndStatement()]),\n  exists=False,\n  begin=True,\n  concurrently=False)", "sql": "CREATE PROCEDURE test(@in1 INTEGER) AS BEGIN DECLARE @temp INTEGER; WHILE @in1 > 100 BEGIN SET @temp = (SELECT MAX(col1) FROM t WHERE t.col2 = @in1); SET @in1 = @in1 - @temp; END; SET @in1 = 50; WHILE @in1 > 5 BEGIN SELECT col2 FROM t1 WHERE t1.col3 = @in1; SET @in1 = @in1 - 1; END; END"}},
-  {"why": "The body of an `IF` or `WHILE` ends at its own `END`; sqlglot puts the statements which follow into it.", "id": "tests.dialects.test_tsql.TestTSQL.test_procedures:a687266e0551", "expect": {"tree": "Create(\n  this=UserDefinedFunction(\n    this=Table(\n      this=Identifier(this=test, quoted=False),\n      db=Identifier(this=dbo, quoted=False)),\n    expressions=[\n      ColumnDef(\n        this=Parameter(\n          this=Var(this=in1)),\n        kind=DataType(this=DType.INT, nested=False),\n        default=Literal(this=5, is_string=False)),\n      ColumnDef(\n        this=Parameter(\n          this=Var(this=in2)),\n        kind=DataType(\n          this=DType.VARCHAR,\n          expressions=[\n            DataTypeParam(\n              this=Literal(this=40, is_string=False))],\n          nested=False),\n        default=Literal(this='empty', is_string=True)),\n      ColumnDef(\n        this=Parameter(\n          this=Var(this=in3)),\n        kind=DataType(this=DType.INT, nested=False),\n        default=Literal(this=1, is_string=False))],\n    wrapped=True),\n  kind=PROCEDURE,\n  replace=False,\n  refresh=False,\n  unique=False,\n  expression=Block(\n    expressions=[\n      Insert(\n        is_function=False,\n        this=Schema(\n          this=Table(\n            this=Identifier(this=t, quoted=False)),\n          expressions=[\n            Identifier(this=id, quoted=False),\n            Identifier(this=col1, quoted=False),\n            Identifier(this=col2, quoted=False)]),\n        stored=False,\n        by_name=False,\n        exists=False,\n        partition=False,\n        settings=False,\n        default=False,\n        expression=Values(\n          expressions=[\n            Tuple(\n              expressions=[\n                Parameter(\n                  this=Var(this=in1)),\n                Parameter(\n                  this=Var(this=in2)),\n                Parameter(\n                  this=Var(this=in3))])]),\n        overwrite=False,\n        ignore=False,\n        source=False),\n      EndStatement(),\n      Create(\n        this=StoredProcedure(\n          this=Table(\n            this=Identifier(this=test2, quoted=False),\n            db=Identifier(this=s, quoted=False),\n            catalog=Identifier(this=c, quoted=False))),\n        kind=PROCEDURE,\n        replace=False,\n        refresh=False,\n        unique=False,\n        expression=Block(\n          expressions=[\n            Execute(\n              this=Table(\n                this=Identifier(this=test, quoted=False),\n                db=Identifier(this=dbo, quoted=False))),\n            Declare(\n              expressions=[\n                DeclareItem(\n                  this=[\n                    Parameter(\n                      this=Var(this=i))],\n                  kind=DataType(this=DType.INT, nested=False),\n                  default=Literal(this=0, is_string=False))],\n              replace=False),\n            WhileBlock(\n              this=LT(\n                this=Parameter(\n                  this=Var(this=i)),\n                expression=Literal(this=100, is_string=False)),\n              body=Block(\n                expressions=[\n                  Execute(\n                    this=Table(\n                      this=Identifier(this=test, quoted=False)),\n                    expressions=[\n                      EQ(\n                        this=Parameter(\n                          this=Var(this=in2)),\n                        expression=Literal(this='temp_new', is_string=True))]),\n                  Set(\n                    expressions=[\n                      SetItem(\n                        this=EQ(\n                          this=Parameter(\n                            this=Var(this=i)),\n                          expression=Add(\n                            this=Parameter(\n                              this=Var(this=i)),\n                            expression=Literal(this=100, is_string=False))))],\n                    unset=False,\n                    tag=False),\n                  EndStatement()])),\n            EndStatement()]),\n        exists=False,\n        begin=True,\n        concurrently=False)]),\n  exists=False,\n  begin=True,\n  concurrently=False)", "sql": "CREATE PROCEDURE dbo.test(@in1 INTEGER = 5, @in2 VARCHAR(40) = 'empty', @in3 INTEGER = 1) AS BEGIN INSERT INTO t (id, col1, col2) VALUES (@in1, @in2, @in3); END; CREATE PROCEDURE c.s.test2 AS BEGIN EXECUTE dbo.test; DECLARE @i INTEGER = 0; WHILE @i < 100 BEGIN EXECUTE test @in2 = 'temp_new'; SET @i = @i + 100; END; END"}},
-  {"why": "The body of an `IF` or `WHILE` ends at its own `END`; sqlglot puts the statements which follow into it.", "id": "tests.dialects.test_tsql.TestTSQL.test_procedures:c136207df99f", "expect": {"tree": "Create(\n  this=StoredProcedure(\n    this=Table(\n      this=Identifier(this=test, quoted=False))),\n  kind=PROCEDURE,\n  replace=False,\n  refresh=False,\n  unique=False,\n  expression=Block(\n    expressions=[\n      Declare(\n        expressions=[\n          DeclareItem(\n            this=[\n              Parameter(\n                this=Var(this=x))],\n            kind=DataType(this=DType.INT, nested=False),\n            default=Literal(this=100, is_string=False))],\n        replace=False),\n      IfBlock(\n        this=GT(\n          this=Parameter(\n            this=Var(this=x)),\n          expression=Any(\n            this=Subquery(\n              this=Select(\n                expressions=[\n                  Literal(this=100, is_string=False)])))),\n        true=Block(\n          expressions=[\n            Set(\n              expressions=[\n                SetItem(\n                  this=EQ(\n                    this=Parameter(\n                      this=Var(this=x)),\n                    expression=Literal(this=100, is_string=False)))],\n              unset=False,\n              tag=False),\n            EndStatement()]),\n        false=Block(\n          expressions=[\n            Set(\n              expressions=[\n                SetItem(\n                  this=EQ(\n                    this=Parameter(\n                      this=Var(this=x)),\n                    expression=Literal(this=0, is_string=False)))],\n              unset=False,\n              tag=False),\n            EndStatement()])),\n      EndStatement()]),\n  exists=False,\n  begin=True,\n  concurrently=False)", "sql": "CREATE PROCEDURE test AS BEGIN DECLARE @x INTEGER = 100; IF @x > ANY (SELECT 100) BEGIN SET @x = 100; END; ELSE BEGIN SET @x = 0; END; END"}},
+  {
+    "why": "Unary minus and NOT of bits of NULL are NULL, as in DuckDB; sqlglot raises a TypeError.",
+    "id": "extra.edge:242b07a2643c",
+    "expect": {
+      "columns": [
+        "x"
+      ],
+      "rows": [
+        [
+          -1
+        ],
+        [
+          7
+        ],
+        [
+          null
+        ],
+        [
+          -3
+        ],
+        [
+          0
+        ]
+      ]
+    }
+  },
+  {
+    "why": "`%` takes the sign of the dividend, as in DuckDB; sqlglot's takes the divisor's (Python).",
+    "id": "extra.edge:249c8ca57fdd",
+    "expect": {
+      "columns": [
+        "x"
+      ],
+      "rows": [
+        [
+          1
+        ],
+        [
+          -1
+        ],
+        [
+          null
+        ],
+        [
+          0
+        ],
+        [
+          0
+        ]
+      ]
+    }
+  },
+  {
+    "why": "PostgreSQL's CONCAT skips NULL, as in DuckDB; sqlglot returns NULL.",
+    "id": "extra.edge:38b6b1cbe93d",
+    "expect": {
+      "columns": [
+        "x"
+      ],
+      "rows": [
+        [
+          "a1.5"
+        ],
+        [
+          "B_%-0.25"
+        ],
+        [
+          ""
+        ],
+        [
+          "1e+20"
+        ],
+        [
+          "a0.1"
+        ]
+      ]
+    }
+  },
+  {
+    "why": "`%` takes the sign of the dividend, as in DuckDB; sqlglot's takes the divisor's (Python).",
+    "id": "extra.edge:7b9fbdcbfc98",
+    "expect": {
+      "columns": [
+        "x"
+      ],
+      "rows": [
+        [
+          1.5
+        ],
+        [
+          -0.25
+        ],
+        [
+          null
+        ],
+        [
+          0.0
+        ],
+        [
+          0.1
+        ]
+      ]
+    }
+  },
+  {
+    "why": "NULLIF runs, as in DuckDB; sqlglot raises a NameError.",
+    "id": "extra.edge:7c18c3e8a9dc",
+    "expect": {
+      "columns": [
+        "x"
+      ],
+      "rows": [
+        [
+          null
+        ],
+        [
+          -7
+        ],
+        [
+          null
+        ],
+        [
+          3
+        ],
+        [
+          0
+        ]
+      ]
+    }
+  },
+  {
+    "why": "`%` takes the sign of the dividend, as in DuckDB; sqlglot's takes the divisor's (Python).",
+    "id": "extra.edge:7ea836e0814c",
+    "expect": {
+      "columns": [
+        "x"
+      ],
+      "rows": [
+        [
+          1
+        ]
+      ]
+    }
+  },
+  {
+    "why": "NULLIF runs, as in DuckDB; sqlglot raises a NameError.",
+    "id": "extra.edge:8fd83bb54424",
+    "expect": {
+      "columns": [
+        "x"
+      ],
+      "rows": [
+        [
+          null
+        ]
+      ]
+    }
+  },
+  {
+    "why": "Unary minus and NOT of bits of NULL are NULL, as in DuckDB; sqlglot raises a TypeError.",
+    "id": "extra.edge:b220b4352b73",
+    "expect": {
+      "columns": [
+        "x"
+      ],
+      "rows": [
+        [
+          -2
+        ],
+        [
+          6
+        ],
+        [
+          null
+        ],
+        [
+          -4
+        ],
+        [
+          -1
+        ]
+      ]
+    }
+  },
+  {
+    "why": "Unary minus and NOT of bits of NULL are NULL, as in DuckDB; sqlglot raises a TypeError.",
+    "id": "extra.edge:c1046441e5cc",
+    "expect": {
+      "columns": [
+        "x"
+      ],
+      "rows": [
+        [
+          -2
+        ],
+        [
+          6
+        ],
+        [
+          null
+        ],
+        [
+          -4
+        ],
+        [
+          -1
+        ]
+      ]
+    }
+  },
+  {
+    "why": "Unary minus and NOT of bits of NULL are NULL, as in DuckDB; sqlglot raises a TypeError.",
+    "id": "extra.edge:cd5c5f0bc5cc",
+    "expect": {
+      "columns": [
+        "x"
+      ],
+      "rows": [
+        [
+          -1
+        ],
+        [
+          7
+        ],
+        [
+          null
+        ],
+        [
+          -3
+        ],
+        [
+          0
+        ]
+      ]
+    }
+  },
+  {
+    "why": "`%` takes the sign of the dividend, as in DuckDB; sqlglot's takes the divisor's (Python).",
+    "id": "extra.edge:ea8b06eb78fa",
+    "expect": {
+      "columns": [
+        "x"
+      ],
+      "rows": [
+        [
+          1.5
+        ],
+        [
+          -0.25
+        ],
+        [
+          null
+        ],
+        [
+          0.0
+        ],
+        [
+          0.1
+        ]
+      ]
+    }
+  },
+  {
+    "why": "`%` takes the sign of the dividend, as in DuckDB; sqlglot's takes the divisor's (Python).",
+    "id": "extra.edge:ecbc06d052b4",
+    "expect": {
+      "columns": [
+        "x"
+      ],
+      "rows": [
+        [
+          1
+        ],
+        [
+          -1
+        ],
+        [
+          null
+        ],
+        [
+          0
+        ],
+        [
+          0
+        ]
+      ]
+    }
+  },
+  {
+    "why": "`%` takes the sign of the dividend, as in DuckDB; sqlglot's takes the divisor's (Python).",
+    "id": "extra.edge:f2025842f736",
+    "expect": {
+      "columns": [
+        "x"
+      ],
+      "rows": [
+        [
+          1
+        ],
+        [
+          -1
+        ],
+        [
+          null
+        ],
+        [
+          0
+        ],
+        [
+          0
+        ]
+      ]
+    }
+  },
+  {
+    "why": "`%` takes the sign of the dividend, as in DuckDB; sqlglot's takes the divisor's (Python).",
+    "id": "extra.edge:f2e313368222",
+    "expect": {
+      "columns": [
+        "x"
+      ],
+      "rows": [
+        [
+          1
+        ]
+      ]
+    }
+  },
+  {
+    "why": "A BigQuery script keeps `ELSE` and what follows as `Command`s; sqlglot drops them.",
+    "id": "tests.dialects.test_bigquery.TestBigQuery.test_warnings:d3e65206cb84",
+    "expect": {
+      "trees": [
+        "Command(\n  this=BEGIN,\n  expression=Literal(this='DECLARE MY_VAR INT64 DEFAULT 1', is_string=True))",
+        "Set(\n  expressions=[\n    SetItem(\n      this=EQ(\n        this=Column(\n          this=Identifier(this=MY_VAR, quoted=False)),\n        expression=Subquery(\n          this=Select(\n            expressions=[\n              Literal(this=0, is_string=False)]))))],\n  unset=False,\n  tag=False)",
+        "Command(this=IF, expression=MY_VAR = 1 THEN SELECT 'TRUE')",
+        "Command(\n  this=ELSEIF,\n  expression=Literal(this=\"MY_VAR = 0 THEN SELECT 'FALSE'\", is_string=True))",
+        "Command(this=ELSE, expression=SELECT 'NULL')",
+        "Command(this=END, expression=IF)",
+        "EndStatement()"
+      ],
+      "sql": [
+        "BEGIN DECLARE MY_VAR INT64 DEFAULT 1",
+        "SET MY_VAR = (SELECT 0)",
+        "IF MY_VAR = 1 THEN SELECT 'TRUE'",
+        "ELSEIF MY_VAR = 0 THEN SELECT 'FALSE'",
+        "ELSE SELECT 'NULL'",
+        "END IF",
+        "END"
+      ],
+      "logs": [
+        [
+          "warning",
+          "'BEGIN\n                    DECLARE MY_VAR INT64 DEFAULT 1' contains unsupported syntax. Falling back to parsing as a 'Command'."
+        ],
+        [
+          "warning",
+          "'IF MY_VAR = 1 THEN SELECT 'TRUE'' contains unsupported syntax. Falling back to parsing as a 'Command'."
+        ],
+        [
+          "warning",
+          "'ELSEIF MY_VAR = 0 THEN SELECT 'FALSE'' contains unsupported syntax. Falling back to parsing as a 'Command'."
+        ],
+        [
+          "warning",
+          "'ELSE SELECT 'NULL'' contains unsupported syntax. Falling back to parsing as a 'Command'."
+        ],
+        [
+          "warning",
+          "'END IF' contains unsupported syntax. Falling back to parsing as a 'Command'."
+        ]
+      ]
+    }
+  },
+  {
+    "why": "`table` is a reserved word in PostgreSQL, which rejects it unquoted as a name.",
+    "id": "tests.dialects.test_postgres.TestPostgres.test_bool_or:59b383097c14",
+    "file": "tests/dialects/test_postgres.py",
+    "sqlglot": "SELECT a, BOOL_OR(b) FROM table GROUP BY a",
+    "ferrosql": "SELECT a, BOOL_OR(b) FROM \"table\" GROUP BY a",
+    "tree": "Select(\n  expressions=[\n    Column(\n      this=Identifier(this=a, quoted=False)),\n    LogicalOr(\n      this=Column(\n        this=Identifier(this=b, quoted=False)))],\n  from_=From(\n    this=Table(\n      this=Identifier(this=table, quoted=False))),\n  group=Group(\n    expressions=[\n      Column(\n        this=Identifier(this=a, quoted=False))]))"
+  },
+  {
+    "why": "`offset` is a reserved word in PostgreSQL, which rejects it unquoted as a name.",
+    "id": "tests.dialects.test_postgres.TestPostgres.test_postgres:f080e086a3c8",
+    "file": "tests/dialects/test_postgres.py",
+    "sqlglot": "SELECT COUNT() OVER (PARTITION BY a ORDER BY a range BETWEEN offset preceding AND CURRENT ROW EXCLUDE CURRENT ROW)",
+    "ferrosql": "SELECT COUNT() OVER (PARTITION BY a ORDER BY a range BETWEEN \"offset\" preceding AND CURRENT ROW EXCLUDE CURRENT ROW)",
+    "tree": "Select(\n  expressions=[\n    Window(\n      this=Count(big_int=True),\n      partition_by=[\n        Column(\n          this=Identifier(this=a, quoted=False))],\n      order=Order(\n        expressions=[\n          Ordered(\n            this=Column(\n              this=Identifier(this=a, quoted=False)),\n            nulls_first=False)]),\n      spec=WindowSpec(\n        kind=range,\n        start=Column(\n          this=Identifier(this=offset, quoted=False)),\n        start_side=preceding,\n        exclude=Var(this=CURRENT ROW)),\n      over=OVER)])"
+  },
+  {
+    "why": "`table` is a reserved word in PostgreSQL, which rejects it unquoted as a name.",
+    "id": "tests.dialects.test_postgres.TestPostgres.test_postgres:a4dc6dc1e4d4",
+    "file": "tests/dialects/test_postgres.py",
+    "sqlglot": "SELECT DATE_BIN('30 days', timestamp_col, (SELECT MIN(TIMESTAMP) FROM table)) FROM table",
+    "ferrosql": "SELECT DATE_BIN('30 days', timestamp_col, (SELECT MIN(TIMESTAMP) FROM \"table\")) FROM \"table\"",
+    "tree": "Select(\n  expressions=[\n    DateBin(\n      this=Literal(this='30 days', is_string=True),\n      expression=Column(\n        this=Identifier(this=timestamp_col, quoted=False)),\n      unit=Subquery(\n        this=Select(\n          expressions=[\n            Min(\n              this=Column(\n                this=Identifier(this=TIMESTAMP, quoted=False)))],\n          from_=From(\n            this=Table(\n              this=Identifier(this=table, quoted=False))))))],\n  from_=From(\n    this=Table(\n      this=Identifier(this=table, quoted=False))))"
+  },
+  {
+    "why": "`EXEC` after an `IF` condition starts the body; sqlglot reads it as the condition's alias.",
+    "id": "tests.dialects.test_tsql.TestTSQL.test_ddl:8fbff35efe7e",
+    "expect": {
+      "parses": true,
+      "tree": "IfBlock(\n  this=Not(\n    this=Exists(\n      this=Select(\n        expressions=[\n          Star()],\n        from_=From(\n          this=Table(\n            this=Identifier(this=indexes, quoted=False),\n            db=Identifier(this=sys, quoted=False))),\n        where=Where(\n          this=And(\n            this=EQ(\n              this=Column(\n                this=Identifier(this=object_id, quoted=False)),\n              expression=ObjectId(\n                this=Literal(this='db.tbl', is_string=True))),\n            expression=EQ(\n              this=Column(\n                this=Identifier(this=name, quoted=False)),\n              expression=Literal(this='idx', is_string=True))))))),\n  true=Block(\n    expressions=[\n      Execute(\n        this=Paren(\n          this=Literal(this='CREATE INDEX idx ON db.tbl', is_string=True))),\n      EndStatement()]),\n  false=False)"
+    }
+  },
+  {
+    "why": "`EXEC` after an `IF` condition starts the body; sqlglot reads it as the condition's alias.",
+    "id": "tests.dialects.test_tsql.TestTSQL.test_ddl:9579be08f6de",
+    "expect": {
+      "parses": true,
+      "tree": "IfBlock(\n  this=Not(\n    this=Exists(\n      this=Select(\n        expressions=[\n          Star()],\n        from_=From(\n          this=Table(\n            this=Identifier(this=SCHEMATA, quoted=False),\n            db=Identifier(this=INFORMATION_SCHEMA, quoted=False))),\n        where=Where(\n          this=EQ(\n            this=Column(\n              this=Identifier(this=SCHEMA_NAME, quoted=False)),\n            expression=Literal(this='foo', is_string=True)))))),\n  true=Block(\n    expressions=[\n      Execute(\n        this=Paren(\n          this=Literal(this='CREATE SCHEMA foo', is_string=True))),\n      EndStatement()]),\n  false=False)"
+    }
+  },
+  {
+    "why": "`EXEC` after an `IF` condition starts the body; sqlglot reads it as the condition's alias.",
+    "id": "tests.dialects.test_tsql.TestTSQL.test_ddl:f4201758ecc7",
+    "expect": {
+      "parses": true,
+      "tree": "IfBlock(\n  this=Not(\n    this=Exists(\n      this=Select(\n        expressions=[\n          Star()],\n        from_=From(\n          this=Table(\n            this=Identifier(this=TABLES, quoted=False),\n            db=Identifier(this=INFORMATION_SCHEMA, quoted=False))),\n        where=Where(\n          this=And(\n            this=And(\n              this=EQ(\n                this=Column(\n                  this=Identifier(this=TABLE_NAME, quoted=False)),\n                expression=Literal(this='baz', is_string=True)),\n              expression=EQ(\n                this=Column(\n                  this=Identifier(this=TABLE_SCHEMA, quoted=False)),\n                expression=Literal(this='bar', is_string=True))),\n            expression=EQ(\n              this=Column(\n                this=Identifier(this=TABLE_CATALOG, quoted=False)),\n              expression=Literal(this='foo', is_string=True))))))),\n  true=Block(\n    expressions=[\n      Execute(\n        this=Paren(\n          this=Literal(this='CREATE TABLE foo.bar.baz (a INTEGER)', is_string=True))),\n      EndStatement()]),\n  false=False)"
+    }
+  },
+  {
+    "why": "`EXEC` after an `IF` condition starts the body; sqlglot reads it as the condition's alias.",
+    "id": "tests.dialects.test_tsql.TestTSQL.test_ddl:2f0604270315",
+    "expect": {
+      "parses": true,
+      "tree": "IfBlock(\n  this=Not(\n    this=Exists(\n      this=Select(\n        expressions=[\n          Star()],\n        from_=From(\n          this=Table(\n            this=Identifier(this=TABLES, quoted=False),\n            db=Identifier(this=INFORMATION_SCHEMA, quoted=False))),\n        where=Where(\n          this=And(\n            this=And(\n              this=EQ(\n                this=Column(\n                  this=Identifier(this=TABLE_NAME, quoted=False)),\n                expression=Literal(this='baz', is_string=True)),\n              expression=EQ(\n                this=Column(\n                  this=Identifier(this=TABLE_SCHEMA, quoted=False)),\n                expression=Literal(this='bar', is_string=True))),\n            expression=EQ(\n              this=Column(\n                this=Identifier(this=TABLE_CATALOG, quoted=False)),\n              expression=Literal(this='foo', is_string=True))))))),\n  true=Block(\n    expressions=[\n      Execute(\n        this=Paren(\n          this=Literal(this=\"SELECT * INTO foo.bar.baz FROM (SELECT '2020' AS z FROM a.b.c) AS temp\", is_string=True))),\n      EndStatement()]),\n  false=False)"
+    }
+  },
+  {
+    "why": "`EXEC` after an `IF` condition starts the body; sqlglot reads it as the condition's alias.",
+    "id": "tests.dialects.test_tsql.TestTSQL.test_ddl:0379f6e239ba",
+    "expect": {
+      "parses": true,
+      "tree": "IfBlock(\n  this=Not(\n    this=Exists(\n      this=Select(\n        expressions=[\n          Star()],\n        from_=From(\n          this=Table(\n            this=Identifier(this=TABLES, quoted=False),\n            db=Identifier(this=INFORMATION_SCHEMA, quoted=False))),\n        where=Where(\n          this=And(\n            this=And(\n              this=EQ(\n                this=Column(\n                  this=Identifier(this=TABLE_NAME, quoted=False)),\n                expression=Literal(this='baz', is_string=True)),\n              expression=EQ(\n                this=Column(\n                  this=Identifier(this=TABLE_SCHEMA, quoted=False)),\n                expression=Literal(this='bar', is_string=True))),\n            expression=EQ(\n              this=Column(\n                this=Identifier(this=TABLE_CATALOG, quoted=False)),\n              expression=Literal(this='foo', is_string=True))))))),\n  true=Block(\n    expressions=[\n      Execute(\n        this=Paren(\n          this=Literal(this='WITH cte1 AS (SELECT 1 AS col_a), cte2 AS (SELECT 1 AS col_b) SELECT * INTO foo.bar.baz FROM (SELECT col_a FROM cte1 UNION ALL SELECT col_b FROM cte2) AS temp', is_string=True))),\n      EndStatement()]),\n  false=False)"
+    }
+  },
+  {
+    "why": "The body of an `IF` or `WHILE` ends at its own `END`; sqlglot puts the statements which follow into it.",
+    "id": "tests.dialects.test_tsql.TestTSQL.test_procedures:968bfb2cb4c3",
+    "expect": {
+      "tree": "Create(\n  this=UserDefinedFunction(\n    this=Table(\n      this=Identifier(this=test2, quoted=False)),\n    expressions=[\n      ColumnDef(\n        this=Parameter(\n          this=Var(this=in1)),\n        kind=DataType(this=DType.INT, nested=False)),\n      ColumnDef(\n        this=Parameter(\n          this=Var(this=c)),\n        kind=DataType(\n          this=DType.CHAR,\n          expressions=[\n            DataTypeParam(\n              this=Literal(this=1, is_string=False))],\n          nested=False))],\n    wrapped=True),\n  kind=PROCEDURE,\n  replace=False,\n  refresh=False,\n  unique=False,\n  expression=Block(\n    expressions=[\n      IfBlock(\n        this=And(\n          this=GT(\n            this=Parameter(\n              this=Var(this=in1)),\n            expression=Literal(this=1, is_string=False)),\n          expression=EQ(\n            this=Parameter(\n              this=Var(this=c)),\n            expression=Literal(this='c', is_string=True))),\n        true=Block(\n          expressions=[\n            Select(\n              expressions=[\n                Column(\n                  this=Identifier(this=col1, quoted=False))],\n              from_=From(\n                this=Table(\n                  this=Identifier(this=t, quoted=False))),\n              where=Where(\n                this=EQ(\n                  this=Column(\n                    this=Identifier(this=col2, quoted=False),\n                    table=Identifier(this=t, quoted=False)),\n                  expression=Parameter(\n                    this=Var(this=in1))))),\n            EndStatement()]),\n        false=False),\n      EndStatement()]),\n  exists=False,\n  begin=True,\n  concurrently=False)",
+      "sql": "CREATE PROCEDURE test2(@in1 INTEGER, @c CHAR(1)) AS BEGIN IF @in1 > 1 AND @c = 'c' BEGIN SELECT col1 FROM t WHERE t.col2 = @in1; END; END"
+    }
+  },
+  {
+    "why": "The body of an `IF` or `WHILE` ends at its own `END`; sqlglot puts the statements which follow into it.",
+    "id": "tests.dialects.test_tsql.TestTSQL.test_procedures:77b2e558d94f",
+    "expect": {
+      "tree": "Create(\n  this=UserDefinedFunction(\n    this=Table(\n      this=Identifier(this=test, quoted=False)),\n    expressions=[\n      ColumnDef(\n        this=Parameter(\n          this=Var(this=in1)),\n        kind=DataType(this=DType.INT, nested=False))],\n    wrapped=True),\n  kind=PROCEDURE,\n  replace=False,\n  refresh=False,\n  unique=False,\n  expression=Block(\n    expressions=[\n      Select(\n        expressions=[\n          Literal(this=1, is_string=False)]),\n      IfBlock(\n        this=GT(\n          this=Parameter(\n            this=Var(this=in1)),\n          expression=Literal(this=1, is_string=False)),\n        true=Block(\n          expressions=[\n            Select(\n              expressions=[\n                Literal(this=1, is_string=False)]),\n            Select(\n              expressions=[\n                Literal(this=2, is_string=False)]),\n            EndStatement()]),\n        false=Block(\n          expressions=[\n            Select(\n              expressions=[\n                Literal(this=3, is_string=False)]),\n            Select(\n              expressions=[\n                Literal(this=4, is_string=False)]),\n            EndStatement()])),\n      EndStatement()]),\n  exists=False,\n  begin=True,\n  concurrently=False)",
+      "sql": "CREATE PROCEDURE test(@in1 INTEGER) AS BEGIN SELECT 1; IF @in1 > 1 BEGIN SELECT 1; SELECT 2; END; ELSE BEGIN SELECT 3; SELECT 4; END; END"
+    }
+  },
+  {
+    "why": "The body of an `IF` or `WHILE` ends at its own `END`; sqlglot puts the statements which follow into it.",
+    "id": "tests.dialects.test_tsql.TestTSQL.test_procedures:c146af484d15",
+    "expect": {
+      "tree": "Create(\n  this=UserDefinedFunction(\n    this=Table(\n      this=Identifier(this=test, quoted=False)),\n    expressions=[\n      ColumnDef(\n        this=Parameter(\n          this=Var(this=in1)),\n        kind=DataType(this=DType.INT, nested=False))],\n    wrapped=True),\n  kind=PROCEDURE,\n  replace=False,\n  refresh=False,\n  unique=False,\n  expression=Block(\n    expressions=[\n      IfBlock(\n        this=GT(\n          this=Parameter(\n            this=Var(this=in1)),\n          expression=Literal(this=1, is_string=False)),\n        true=Block(\n          expressions=[\n            Select(\n              expressions=[\n                Column(\n                  this=Identifier(this=col1, quoted=False))],\n              from_=From(\n                this=Table(\n                  this=Identifier(this=t, quoted=False))),\n              where=Where(\n                this=EQ(\n                  this=Column(\n                    this=Identifier(this=col2, quoted=False),\n                    table=Identifier(this=t, quoted=False)),\n                  expression=Parameter(\n                    this=Var(this=in1))))),\n            Select(\n              expressions=[\n                Literal(this=100, is_string=False)]),\n            EndStatement()]),\n        false=False),\n      IfBlock(\n        this=GT(\n          this=Parameter(\n            this=Var(this=in1)),\n          expression=Literal(this=1, is_string=False)),\n        true=Block(\n          expressions=[\n            Select(\n              expressions=[\n                Column(\n                  this=Identifier(this=col2, quoted=False))],\n              from_=From(\n                this=Table(\n                  this=Identifier(this=t1, quoted=False)))),\n            EndStatement()]),\n        false=False),\n      EndStatement()]),\n  exists=False,\n  begin=True,\n  concurrently=False)",
+      "sql": "CREATE PROCEDURE test(@in1 INTEGER) AS BEGIN IF @in1 > 1 BEGIN SELECT col1 FROM t WHERE t.col2 = @in1; SELECT 100; END; IF @in1 > 1 BEGIN SELECT col2 FROM t1; END; END"
+    }
+  },
+  {
+    "why": "The body of an `IF` or `WHILE` ends at its own `END`; sqlglot puts the statements which follow into it.",
+    "id": "tests.dialects.test_tsql.TestTSQL.test_procedures:533358d49cb8",
+    "expect": {
+      "tree": "Create(\n  this=UserDefinedFunction(\n    this=Table(\n      this=Identifier(this=test, quoted=False)),\n    expressions=[\n      ColumnDef(\n        this=Parameter(\n          this=Var(this=in1)),\n        kind=DataType(this=DType.INT, nested=False))],\n    wrapped=True),\n  kind=PROCEDURE,\n  replace=False,\n  refresh=False,\n  unique=False,\n  expression=Block(\n    expressions=[\n      Declare(\n        expressions=[\n          DeclareItem(\n            this=[\n              Parameter(\n                this=Var(this=q1))],\n            kind=DataType(this=DType.INT, nested=False),\n            default=False),\n          DeclareItem(\n            this=[\n              Parameter(\n                this=Var(this=q2))],\n            kind=DataType(this=DType.INT, nested=False),\n            default=False),\n          DeclareItem(\n            this=[\n              Parameter(\n                this=Var(this=q3))],\n            kind=DataType(this=DType.INT, nested=False),\n            default=False)],\n        replace=False),\n      Set(\n        expressions=[\n          SetItem(\n            this=EQ(\n              this=Parameter(\n                this=Var(this=q1)),\n              expression=Subquery(\n                this=Select(\n                  expressions=[\n                    Max(\n                      this=Column(\n                        this=Identifier(this=col1, quoted=False)))],\n                  from_=From(\n                    this=Table(\n                      this=Identifier(this=t1, quoted=False)))))))],\n        unset=False,\n        tag=False),\n      Set(\n        expressions=[\n          SetItem(\n            this=EQ(\n              this=Parameter(\n                this=Var(this=q2)),\n              expression=Subquery(\n                this=Select(\n                  expressions=[\n                    Min(\n                      this=Column(\n                        this=Identifier(this=col1, quoted=False)))],\n                  from_=From(\n                    this=Table(\n                      this=Identifier(this=t2, quoted=False)))))))],\n        unset=False,\n        tag=False),\n      IfBlock(\n        this=GT(\n          this=Parameter(\n            this=Var(this=in1)),\n          expression=Literal(this=1, is_string=False)),\n        true=Block(\n          expressions=[\n            Select(\n              expressions=[\n                Literal(this=3, is_string=False)]),\n            Set(\n              expressions=[\n                SetItem(\n                  this=EQ(\n                    this=Parameter(\n                      this=Var(this=q3)),\n                    expression=Subquery(\n                      this=Select(\n                        expressions=[\n                          Max(\n                            this=Column(\n                              this=Identifier(this=col2, quoted=False)))],\n                        from_=From(\n                          this=Table(\n                            this=Identifier(this=t1, quoted=False)))))))],\n              unset=False,\n              tag=False),\n            IfBlock(\n              this=LT(\n                this=Parameter(\n                  this=Var(this=q3)),\n                expression=Literal(this=5, is_string=False)),\n              true=Block(\n                expressions=[\n                  Select(\n                    expressions=[\n                      Literal(this=1, is_string=False)]),\n                  Select(\n                    expressions=[\n                      Literal(this=2, is_string=False)]),\n                  EndStatement()]),\n              false=False),\n            EndStatement()]),\n        false=False),\n      IfBlock(\n        this=GT(\n          this=Parameter(\n            this=Var(this=in1)),\n          expression=Literal(this=1, is_string=False)),\n        true=Block(\n          expressions=[\n            Select(\n              expressions=[\n                Literal(this=1, is_string=False)]),\n            EndStatement()]),\n        false=False),\n      EndStatement()]),\n  exists=False,\n  begin=True,\n  concurrently=False)",
+      "sql": "CREATE PROCEDURE test(@in1 INTEGER) AS BEGIN DECLARE @q1 INTEGER, @q2 INTEGER, @q3 INTEGER; SET @q1 = (SELECT MAX(col1) FROM t1); SET @q2 = (SELECT MIN(col1) FROM t2); IF @in1 > 1 BEGIN SELECT 3; SET @q3 = (SELECT MAX(col2) FROM t1); IF @q3 < 5 BEGIN SELECT 1; SELECT 2; END; END; IF @in1 > 1 BEGIN SELECT 1; END; END"
+    }
+  },
+  {
+    "why": "The body of an `IF` or `WHILE` ends at its own `END`; sqlglot puts the statements which follow into it.",
+    "id": "tests.dialects.test_tsql.TestTSQL.test_procedures:e18e9cb9cbdb",
+    "expect": {
+      "tree": "Create(\n  this=UserDefinedFunction(\n    this=Table(\n      this=Identifier(this=test, quoted=False)),\n    expressions=[\n      ColumnDef(\n        this=Parameter(\n          this=Var(this=in1)),\n        kind=DataType(this=DType.INT, nested=False))],\n    wrapped=True),\n  kind=PROCEDURE,\n  replace=False,\n  refresh=False,\n  unique=False,\n  expression=Block(\n    expressions=[\n      Select(\n        expressions=[\n          Literal(this=1, is_string=False)]),\n      IfBlock(\n        this=GT(\n          this=Parameter(\n            this=Var(this=in1)),\n          expression=Literal(this=1, is_string=False)),\n        true=Block(\n          expressions=[\n            Select(\n              expressions=[\n                Literal(this=3, is_string=False)]),\n            EndStatement()]),\n        false=Block(\n          expressions=[\n            Select(\n              expressions=[\n                Literal(this=4, is_string=False)]),\n            Select(\n              expressions=[\n                Literal(this=5, is_string=False)]),\n            IfBlock(\n              this=LT(\n                this=Parameter(\n                  this=Var(this=in1)),\n                expression=Literal(this=0, is_string=False)),\n              true=Block(\n                expressions=[\n                  Select(\n                    expressions=[\n                      Literal(this=1, is_string=False)]),\n                  EndStatement()]),\n              false=False),\n            EndStatement()])),\n      EndStatement()]),\n  exists=False,\n  begin=True,\n  concurrently=False)",
+      "sql": "CREATE PROCEDURE test(@in1 INTEGER) AS BEGIN SELECT 1; IF @in1 > 1 BEGIN SELECT 3; END; ELSE BEGIN SELECT 4; SELECT 5; IF @in1 < 0 BEGIN SELECT 1; END; END; END"
+    }
+  },
+  {
+    "why": "The body of an `IF` or `WHILE` ends at its own `END`; sqlglot puts the statements which follow into it.",
+    "id": "tests.dialects.test_tsql.TestTSQL.test_procedures:95d039e74eef",
+    "expect": {
+      "tree": "Create(\n  this=UserDefinedFunction(\n    this=Table(\n      this=Identifier(this=test, quoted=False)),\n    expressions=[\n      ColumnDef(\n        this=Parameter(\n          this=Var(this=in1)),\n        kind=DataType(this=DType.INT, nested=False)),\n      ColumnDef(\n        this=Parameter(\n          this=Var(this=c)),\n        kind=DataType(\n          this=DType.CHAR,\n          expressions=[\n            DataTypeParam(\n              this=Literal(this=1, is_string=False))],\n          nested=False))],\n    wrapped=True),\n  kind=PROCEDURE,\n  replace=False,\n  refresh=False,\n  unique=False,\n  expression=Block(\n    expressions=[\n      WhileBlock(\n        this=GT(\n          this=Parameter(\n            this=Var(this=in1)),\n          expression=Literal(this=100, is_string=False)),\n        body=Block(\n          expressions=[\n            Select(\n              expressions=[\n                Column(\n                  this=Identifier(this=col1, quoted=False))],\n              from_=From(\n                this=Table(\n                  this=Identifier(this=t, quoted=False))),\n              where=Where(\n                this=And(\n                  this=EQ(\n                    this=Column(\n                      this=Identifier(this=col2, quoted=False),\n                      table=Identifier(this=t, quoted=False)),\n                    expression=Parameter(\n                      this=Var(this=in1))),\n                  expression=EQ(\n                    this=Column(\n                      this=Identifier(this=col3, quoted=False),\n                      table=Identifier(this=t, quoted=False)),\n                    expression=Parameter(\n                      this=Var(this=c)))))),\n            Set(\n              expressions=[\n                SetItem(\n                  this=EQ(\n                    this=Parameter(\n                      this=Var(this=in1)),\n                    expression=Sub(\n                      this=Parameter(\n                        this=Var(this=in1)),\n                      expression=Literal(this=1, is_string=False))))],\n              unset=False,\n              tag=False),\n            EndStatement()])),\n      EndStatement()]),\n  exists=False,\n  begin=True,\n  concurrently=False)",
+      "sql": "CREATE PROCEDURE test(@in1 INTEGER, @c CHAR(1)) AS BEGIN WHILE @in1 > 100 BEGIN SELECT col1 FROM t WHERE t.col2 = @in1 AND t.col3 = @c; SET @in1 = @in1 - 1; END; END"
+    }
+  },
+  {
+    "why": "The body of an `IF` or `WHILE` ends at its own `END`; sqlglot puts the statements which follow into it.",
+    "id": "tests.dialects.test_tsql.TestTSQL.test_procedures:a7e2997da561",
+    "expect": {
+      "tree": "Create(\n  this=UserDefinedFunction(\n    this=Table(\n      this=Identifier(this=test, quoted=False)),\n    expressions=[\n      ColumnDef(\n        this=Parameter(\n          this=Var(this=in1)),\n        kind=DataType(this=DType.INT, nested=False))],\n    wrapped=True),\n  kind=PROCEDURE,\n  replace=False,\n  refresh=False,\n  unique=False,\n  expression=Block(\n    expressions=[\n      Declare(\n        expressions=[\n          DeclareItem(\n            this=[\n              Parameter(\n                this=Var(this=temp))],\n            kind=DataType(this=DType.INT, nested=False),\n            default=False)],\n        replace=False),\n      WhileBlock(\n        this=GT(\n          this=Parameter(\n            this=Var(this=in1)),\n          expression=Literal(this=100, is_string=False)),\n        body=Block(\n          expressions=[\n            Set(\n              expressions=[\n                SetItem(\n                  this=EQ(\n                    this=Parameter(\n                      this=Var(this=temp)),\n                    expression=Subquery(\n                      this=Select(\n                        expressions=[\n                          Max(\n                            this=Column(\n                              this=Identifier(this=col1, quoted=False)))],\n                        from_=From(\n                          this=Table(\n                            this=Identifier(this=t, quoted=False))),\n                        where=Where(\n                          this=EQ(\n                            this=Column(\n                              this=Identifier(this=col2, quoted=False),\n                              table=Identifier(this=t, quoted=False)),\n                            expression=Parameter(\n                              this=Var(this=in1))))))))],\n              unset=False,\n              tag=False),\n            Set(\n              expressions=[\n                SetItem(\n                  this=EQ(\n                    this=Parameter(\n                      this=Var(this=in1)),\n                    expression=Sub(\n                      this=Parameter(\n                        this=Var(this=in1)),\n                      expression=Parameter(\n                        this=Var(this=temp)))))],\n              unset=False,\n              tag=False),\n            EndStatement()])),\n      Set(\n        expressions=[\n          SetItem(\n            this=EQ(\n              this=Parameter(\n                this=Var(this=in1)),\n              expression=Literal(this=50, is_string=False)))],\n        unset=False,\n        tag=False),\n      WhileBlock(\n        this=GT(\n          this=Parameter(\n            this=Var(this=in1)),\n          expression=Literal(this=5, is_string=False)),\n        body=Block(\n          expressions=[\n            Select(\n              expressions=[\n                Column(\n                  this=Identifier(this=col2, quoted=False))],\n              from_=From(\n                this=Table(\n                  this=Identifier(this=t1, quoted=False))),\n              where=Where(\n                this=EQ(\n                  this=Column(\n                    this=Identifier(this=col3, quoted=False),\n                    table=Identifier(this=t1, quoted=False)),\n                  expression=Parameter(\n                    this=Var(this=in1))))),\n            Set(\n              expressions=[\n                SetItem(\n                  this=EQ(\n                    this=Parameter(\n                      this=Var(this=in1)),\n                    expression=Sub(\n                      this=Parameter(\n                        this=Var(this=in1)),\n                      expression=Literal(this=1, is_string=False))))],\n              unset=False,\n              tag=False),\n            EndStatement()])),\n      EndStatement()]),\n  exists=False,\n  begin=True,\n  concurrently=False)",
+      "sql": "CREATE PROCEDURE test(@in1 INTEGER) AS BEGIN DECLARE @temp INTEGER; WHILE @in1 > 100 BEGIN SET @temp = (SELECT MAX(col1) FROM t WHERE t.col2 = @in1); SET @in1 = @in1 - @temp; END; SET @in1 = 50; WHILE @in1 > 5 BEGIN SELECT col2 FROM t1 WHERE t1.col3 = @in1; SET @in1 = @in1 - 1; END; END"
+    }
+  },
+  {
+    "why": "The body of an `IF` or `WHILE` ends at its own `END`; sqlglot puts the statements which follow into it.",
+    "id": "tests.dialects.test_tsql.TestTSQL.test_procedures:a687266e0551",
+    "expect": {
+      "tree": "Create(\n  this=UserDefinedFunction(\n    this=Table(\n      this=Identifier(this=test, quoted=False),\n      db=Identifier(this=dbo, quoted=False)),\n    expressions=[\n      ColumnDef(\n        this=Parameter(\n          this=Var(this=in1)),\n        kind=DataType(this=DType.INT, nested=False),\n        default=Literal(this=5, is_string=False)),\n      ColumnDef(\n        this=Parameter(\n          this=Var(this=in2)),\n        kind=DataType(\n          this=DType.VARCHAR,\n          expressions=[\n            DataTypeParam(\n              this=Literal(this=40, is_string=False))],\n          nested=False),\n        default=Literal(this='empty', is_string=True)),\n      ColumnDef(\n        this=Parameter(\n          this=Var(this=in3)),\n        kind=DataType(this=DType.INT, nested=False),\n        default=Literal(this=1, is_string=False))],\n    wrapped=True),\n  kind=PROCEDURE,\n  replace=False,\n  refresh=False,\n  unique=False,\n  expression=Block(\n    expressions=[\n      Insert(\n        is_function=False,\n        this=Schema(\n          this=Table(\n            this=Identifier(this=t, quoted=False)),\n          expressions=[\n            Identifier(this=id, quoted=False),\n            Identifier(this=col1, quoted=False),\n            Identifier(this=col2, quoted=False)]),\n        stored=False,\n        by_name=False,\n        exists=False,\n        partition=False,\n        settings=False,\n        default=False,\n        expression=Values(\n          expressions=[\n            Tuple(\n              expressions=[\n                Parameter(\n                  this=Var(this=in1)),\n                Parameter(\n                  this=Var(this=in2)),\n                Parameter(\n                  this=Var(this=in3))])]),\n        overwrite=False,\n        ignore=False,\n        source=False),\n      EndStatement(),\n      Create(\n        this=StoredProcedure(\n          this=Table(\n            this=Identifier(this=test2, quoted=False),\n            db=Identifier(this=s, quoted=False),\n            catalog=Identifier(this=c, quoted=False))),\n        kind=PROCEDURE,\n        replace=False,\n        refresh=False,\n        unique=False,\n        expression=Block(\n          expressions=[\n            Execute(\n              this=Table(\n                this=Identifier(this=test, quoted=False),\n                db=Identifier(this=dbo, quoted=False))),\n            Declare(\n              expressions=[\n                DeclareItem(\n                  this=[\n                    Parameter(\n                      this=Var(this=i))],\n                  kind=DataType(this=DType.INT, nested=False),\n                  default=Literal(this=0, is_string=False))],\n              replace=False),\n            WhileBlock(\n              this=LT(\n                this=Parameter(\n                  this=Var(this=i)),\n                expression=Literal(this=100, is_string=False)),\n              body=Block(\n                expressions=[\n                  Execute(\n                    this=Table(\n                      this=Identifier(this=test, quoted=False)),\n                    expressions=[\n                      EQ(\n                        this=Parameter(\n                          this=Var(this=in2)),\n                        expression=Literal(this='temp_new', is_string=True))]),\n                  Set(\n                    expressions=[\n                      SetItem(\n                        this=EQ(\n                          this=Parameter(\n                            this=Var(this=i)),\n                          expression=Add(\n                            this=Parameter(\n                              this=Var(this=i)),\n                            expression=Literal(this=100, is_string=False))))],\n                    unset=False,\n                    tag=False),\n                  EndStatement()])),\n            EndStatement()]),\n        exists=False,\n        begin=True,\n        concurrently=False)]),\n  exists=False,\n  begin=True,\n  concurrently=False)",
+      "sql": "CREATE PROCEDURE dbo.test(@in1 INTEGER = 5, @in2 VARCHAR(40) = 'empty', @in3 INTEGER = 1) AS BEGIN INSERT INTO t (id, col1, col2) VALUES (@in1, @in2, @in3); END; CREATE PROCEDURE c.s.test2 AS BEGIN EXECUTE dbo.test; DECLARE @i INTEGER = 0; WHILE @i < 100 BEGIN EXECUTE test @in2 = 'temp_new'; SET @i = @i + 100; END; END"
+    }
+  },
+  {
+    "why": "The body of an `IF` or `WHILE` ends at its own `END`; sqlglot puts the statements which follow into it.",
+    "id": "tests.dialects.test_tsql.TestTSQL.test_procedures:c136207df99f",
+    "expect": {
+      "tree": "Create(\n  this=StoredProcedure(\n    this=Table(\n      this=Identifier(this=test, quoted=False))),\n  kind=PROCEDURE,\n  replace=False,\n  refresh=False,\n  unique=False,\n  expression=Block(\n    expressions=[\n      Declare(\n        expressions=[\n          DeclareItem(\n            this=[\n              Parameter(\n                this=Var(this=x))],\n            kind=DataType(this=DType.INT, nested=False),\n            default=Literal(this=100, is_string=False))],\n        replace=False),\n      IfBlock(\n        this=GT(\n          this=Parameter(\n            this=Var(this=x)),\n          expression=Any(\n            this=Subquery(\n              this=Select(\n                expressions=[\n                  Literal(this=100, is_string=False)])))),\n        true=Block(\n          expressions=[\n            Set(\n              expressions=[\n                SetItem(\n                  this=EQ(\n                    this=Parameter(\n                      this=Var(this=x)),\n                    expression=Literal(this=100, is_string=False)))],\n              unset=False,\n              tag=False),\n            EndStatement()]),\n        false=Block(\n          expressions=[\n            Set(\n              expressions=[\n                SetItem(\n                  this=EQ(\n                    this=Parameter(\n                      this=Var(this=x)),\n                    expression=Literal(this=0, is_string=False)))],\n              unset=False,\n              tag=False),\n            EndStatement()])),\n      EndStatement()]),\n  exists=False,\n  begin=True,\n  concurrently=False)",
+      "sql": "CREATE PROCEDURE test AS BEGIN DECLARE @x INTEGER = 100; IF @x > ANY (SELECT 100) BEGIN SET @x = 100; END; ELSE BEGIN SET @x = 0; END; END"
+    }
+  },
   {
     "why": "Spark's TRUNC knows no day and is NULL there; a date truncated to a day is the date.",
     "id": "tests.dialects.test_dialect.TestDialect.test_time:8bdb28d5c197",
@@ -89,7 +609,10 @@
     "sqlglot": "TRUNC(x, 'DAY')\",\n                \"doris\"",
     "ferrosql": "CAST(x AS DATE)\",\n                \"doris\"",
     "tree": "DateTrunc(\n  unit=Literal(this='DAY', is_string=True),\n  this=Column(\n    this=Identifier(this=x, quoted=False)))",
-    "expect": {"sql": "CAST(x AS DATE)", "tree": "DateTrunc(\n  unit=Literal(this='DAY', is_string=True),\n  this=Column(\n    this=Identifier(this=x, quoted=False)))"}
+    "expect": {
+      "sql": "CAST(x AS DATE)",
+      "tree": "DateTrunc(\n  unit=Literal(this='DAY', is_string=True),\n  this=Column(\n    this=Identifier(this=x, quoted=False)))"
+    }
   },
   {
     "why": "Spark counts a lambda's index from 0 and DuckDB from 1, so `i` is `(i - 1)`; sqlglot copies it.",
@@ -99,19 +622,141 @@
     "ferrosql": "LAMBDA x, i : x + (i - 1) * 0)[1]"
   },
   {
-      "why": "A pipe PIVOT takes the joined rows. sqlglot pivots the first table and joins afterwards, so DuckDB gets one group per row of that table.",
-      "id": "tests.dialects.test_pipe_syntax.TestPipeSyntax.test_pivot_unpivot:1631e5046af0",
-      "file": "tests/dialects/test_pipe_syntax.py",
-      "sqlglot": "WITH __tmp1 AS (SELECT * FROM x PIVOT(SUM(x1) FOR quarter IN ('foo1', 'foo2')) JOIN y ON x.id = y.id) SELECT * FROM __tmp1",
-      "ferrosql": "WITH __tmp1 AS (SELECT * FROM x JOIN y ON x.id = y.id), __tmp2 AS (SELECT * FROM __tmp1 PIVOT(SUM(x1) FOR quarter IN ('foo1', 'foo2'))) SELECT * FROM __tmp2",
-      "tree": "Select(\n  expressions=[\n    Star()],\n  from_=From(\n    this=Table(\n      this=Identifier(this=__tmp2, quoted=False))),\n  with_=With(\n    expressions=[\n      CTE(\n        this=Select(\n          expressions=[\n            Star()],\n          from_=From(\n            this=Table(\n              this=Identifier(this=x, quoted=False))),\n          joins=[\n            Join(\n              this=Table(\n                this=Identifier(this=y, quoted=False)),\n              on=EQ(\n                this=Column(\n                  this=Identifier(this=id, quoted=False),\n                  table=Identifier(this=x, quoted=False)),\n                expression=Column(\n                  this=Identifier(this=id, quoted=False),\n                  table=Identifier(this=y, quoted=False))))]),\n        alias=TableAlias(\n          this=Identifier(this=__tmp1, quoted=False))),\n      CTE(\n        this=Select(\n          expressions=[\n            Star()],\n          from_=From(\n            this=Table(\n              this=Identifier(this=__tmp1, quoted=False),\n              pivots=[\n                Pivot(\n                  expressions=[\n                    Sum(\n                      this=Column(\n                        this=Identifier(this=x1, quoted=False)))],\n                  fields=[\n                    In(\n                      this=Column(\n                        this=Identifier(this=quarter, quoted=False)),\n                      expressions=[\n                        Literal(this='foo1', is_string=True),\n                        Literal(this='foo2', is_string=True)])],\n                  unpivot=False,\n                  default_on_null=False,\n                  columns=[\n                    Identifier(this=foo1, quoted=False),\n                    Identifier(this=foo2, quoted=False)],\n                  identify_pivot_strings=False,\n                  prefixed_pivot_columns=False,\n                  pivot_column_naming=agg_name_if_aliased)]))),\n        alias=TableAlias(\n          this=Identifier(this=__tmp2, quoted=False)))]))"
+    "why": "A pipe PIVOT takes the joined rows. sqlglot pivots the first table and joins afterwards, so DuckDB gets one group per row of that table.",
+    "id": "tests.dialects.test_pipe_syntax.TestPipeSyntax.test_pivot_unpivot:1631e5046af0",
+    "file": "tests/dialects/test_pipe_syntax.py",
+    "sqlglot": "WITH __tmp1 AS (SELECT * FROM x PIVOT(SUM(x1) FOR quarter IN ('foo1', 'foo2')) JOIN y ON x.id = y.id) SELECT * FROM __tmp1",
+    "ferrosql": "WITH __tmp1 AS (SELECT * FROM x JOIN y ON x.id = y.id), __tmp2 AS (SELECT * FROM __tmp1 PIVOT(SUM(x1) FOR quarter IN ('foo1', 'foo2'))) SELECT * FROM __tmp2",
+    "tree": "Select(\n  expressions=[\n    Star()],\n  from_=From(\n    this=Table(\n      this=Identifier(this=__tmp2, quoted=False))),\n  with_=With(\n    expressions=[\n      CTE(\n        this=Select(\n          expressions=[\n            Star()],\n          from_=From(\n            this=Table(\n              this=Identifier(this=x, quoted=False))),\n          joins=[\n            Join(\n              this=Table(\n                this=Identifier(this=y, quoted=False)),\n              on=EQ(\n                this=Column(\n                  this=Identifier(this=id, quoted=False),\n                  table=Identifier(this=x, quoted=False)),\n                expression=Column(\n                  this=Identifier(this=id, quoted=False),\n                  table=Identifier(this=y, quoted=False))))]),\n        alias=TableAlias(\n          this=Identifier(this=__tmp1, quoted=False))),\n      CTE(\n        this=Select(\n          expressions=[\n            Star()],\n          from_=From(\n            this=Table(\n              this=Identifier(this=__tmp1, quoted=False),\n              pivots=[\n                Pivot(\n                  expressions=[\n                    Sum(\n                      this=Column(\n                        this=Identifier(this=x1, quoted=False)))],\n                  fields=[\n                    In(\n                      this=Column(\n                        this=Identifier(this=quarter, quoted=False)),\n                      expressions=[\n                        Literal(this='foo1', is_string=True),\n                        Literal(this='foo2', is_string=True)])],\n                  unpivot=False,\n                  default_on_null=False,\n                  columns=[\n                    Identifier(this=foo1, quoted=False),\n                    Identifier(this=foo2, quoted=False)],\n                  identify_pivot_strings=False,\n                  prefixed_pivot_columns=False,\n                  pivot_column_naming=agg_name_if_aliased)]))),\n        alias=TableAlias(\n          this=Identifier(this=__tmp2, quoted=False)))]))"
   },
   {
-      "why": "A pipe UNPIVOT takes the joined rows. sqlglot unpivots the first table, so a FULL or RIGHT JOIN adds rows with NULL afterwards.",
-      "id": "tests.dialects.test_pipe_syntax.TestPipeSyntax.test_pivot_unpivot:c9ac47809df4",
-      "file": "tests/dialects/test_pipe_syntax.py",
-      "sqlglot": "WITH __tmp1 AS (SELECT * FROM x UNPIVOT(col FOR item IN (foo1, foo2)) JOIN y ON x.id = y.id) SELECT * FROM __tmp1",
-      "ferrosql": "WITH __tmp1 AS (SELECT * FROM x JOIN y ON x.id = y.id), __tmp2 AS (SELECT * FROM __tmp1 UNPIVOT(col FOR item IN (foo1, foo2))) SELECT * FROM __tmp2",
-      "tree": "Select(\n  expressions=[\n    Star()],\n  from_=From(\n    this=Table(\n      this=Identifier(this=__tmp2, quoted=False))),\n  with_=With(\n    expressions=[\n      CTE(\n        this=Select(\n          expressions=[\n            Star()],\n          from_=From(\n            this=Table(\n              this=Identifier(this=x, quoted=False))),\n          joins=[\n            Join(\n              this=Table(\n                this=Identifier(this=y, quoted=False)),\n              on=EQ(\n                this=Column(\n                  this=Identifier(this=id, quoted=False),\n                  table=Identifier(this=x, quoted=False)),\n                expression=Column(\n                  this=Identifier(this=id, quoted=False),\n                  table=Identifier(this=y, quoted=False))))]),\n        alias=TableAlias(\n          this=Identifier(this=__tmp1, quoted=False))),\n      CTE(\n        this=Select(\n          expressions=[\n            Star()],\n          from_=From(\n            this=Table(\n              this=Identifier(this=__tmp1, quoted=False),\n              pivots=[\n                Pivot(\n                  expressions=[\n                    Identifier(this=col, quoted=False)],\n                  fields=[\n                    In(\n                      this=Identifier(this=item, quoted=False),\n                      expressions=[\n                        Column(\n                          this=Identifier(this=foo1, quoted=False)),\n                        Column(\n                          this=Identifier(this=foo2, quoted=False))])],\n                  unpivot=True,\n                  default_on_null=False,\n                  value_columns_first=False)]))),\n        alias=TableAlias(\n          this=Identifier(this=__tmp2, quoted=False)))]))"
+    "why": "A pipe UNPIVOT takes the joined rows. sqlglot unpivots the first table, so a FULL or RIGHT JOIN adds rows with NULL afterwards.",
+    "id": "tests.dialects.test_pipe_syntax.TestPipeSyntax.test_pivot_unpivot:c9ac47809df4",
+    "file": "tests/dialects/test_pipe_syntax.py",
+    "sqlglot": "WITH __tmp1 AS (SELECT * FROM x UNPIVOT(col FOR item IN (foo1, foo2)) JOIN y ON x.id = y.id) SELECT * FROM __tmp1",
+    "ferrosql": "WITH __tmp1 AS (SELECT * FROM x JOIN y ON x.id = y.id), __tmp2 AS (SELECT * FROM __tmp1 UNPIVOT(col FOR item IN (foo1, foo2))) SELECT * FROM __tmp2",
+    "tree": "Select(\n  expressions=[\n    Star()],\n  from_=From(\n    this=Table(\n      this=Identifier(this=__tmp2, quoted=False))),\n  with_=With(\n    expressions=[\n      CTE(\n        this=Select(\n          expressions=[\n            Star()],\n          from_=From(\n            this=Table(\n              this=Identifier(this=x, quoted=False))),\n          joins=[\n            Join(\n              this=Table(\n                this=Identifier(this=y, quoted=False)),\n              on=EQ(\n                this=Column(\n                  this=Identifier(this=id, quoted=False),\n                  table=Identifier(this=x, quoted=False)),\n                expression=Column(\n                  this=Identifier(this=id, quoted=False),\n                  table=Identifier(this=y, quoted=False))))]),\n        alias=TableAlias(\n          this=Identifier(this=__tmp1, quoted=False))),\n      CTE(\n        this=Select(\n          expressions=[\n            Star()],\n          from_=From(\n            this=Table(\n              this=Identifier(this=__tmp1, quoted=False),\n              pivots=[\n                Pivot(\n                  expressions=[\n                    Identifier(this=col, quoted=False)],\n                  fields=[\n                    In(\n                      this=Identifier(this=item, quoted=False),\n                      expressions=[\n                        Column(\n                          this=Identifier(this=foo1, quoted=False)),\n                        Column(\n                          this=Identifier(this=foo2, quoted=False))])],\n                  unpivot=True,\n                  default_on_null=False,\n                  value_columns_first=False)]))),\n        alias=TableAlias(\n          this=Identifier(this=__tmp2, quoted=False)))]))"
+  },
+  {
+    "why": "ARRAY_ANY returns FALSE on an empty array in DuckDB, Spark, Trino ANY_MATCH and sqlglot's own Python executor; sqlglot's empty-array OR branch wrongly returns TRUE.",
+    "id": "tests.dialects.test_dialect.TestDialect.test_array_any:bd0509260d67",
+    "file": "tests/dialects/test_dialect.py",
+    "sqlglot": "\"bigquery\": \"(ARRAY_LENGTH(arr) = 0 OR ARRAY_LENGTH(ARRAY(SELECT x FROM UNNEST(arr) AS x WHERE pred)) <> 0)\"",
+    "ferrosql": "\"bigquery\": \"ARRAY_LENGTH(ARRAY(SELECT x FROM UNNEST(arr) AS x WHERE pred)) <> 0\"",
+    "expect": {
+      "sql": "ARRAY_LENGTH(ARRAY(SELECT x FROM UNNEST(arr) AS x WHERE pred)) <> 0",
+      "tree": "ArrayAny(\n  this=Column(\n    this=Identifier(this=arr, quoted=False)),\n  expression=Lambda(\n    this=Column(\n      this=Identifier(this=pred, quoted=False)),\n    expressions=[\n      Identifier(this=x, quoted=False)]))"
+    }
+  },
+  {
+    "why": "ARRAY_ANY returns FALSE on an empty array in DuckDB, Spark, Trino ANY_MATCH and sqlglot's own Python executor; sqlglot's empty-array OR branch wrongly returns TRUE.",
+    "id": "tests.dialects.test_dialect.TestDialect.test_array_any:791afd080daa",
+    "file": "tests/dialects/test_dialect.py",
+    "sqlglot": "\"clickhouse\": \"(LENGTH(arr) = 0 OR LENGTH(arrayFilter(x -> pred, arr)) <> 0)\"",
+    "ferrosql": "\"clickhouse\": \"LENGTH(arrayFilter(x -> pred, arr)) <> 0\"",
+    "expect": {
+      "sql": "LENGTH(arrayFilter(x -> pred, arr)) <> 0",
+      "tree": "ArrayAny(\n  this=Column(\n    this=Identifier(this=arr, quoted=False)),\n  expression=Lambda(\n    this=Column(\n      this=Identifier(this=pred, quoted=False)),\n    expressions=[\n      Identifier(this=x, quoted=False)]))"
+    }
+  },
+  {
+    "why": "ARRAY_ANY returns FALSE on an empty array in DuckDB, Spark, Trino ANY_MATCH and sqlglot's own Python executor; sqlglot's empty-array OR branch wrongly returns TRUE.",
+    "id": "tests.dialects.test_dialect.TestDialect.test_array_any:b57c77356565",
+    "file": "tests/dialects/test_dialect.py",
+    "sqlglot": "\"databricks\": \"(SIZE(arr) = 0 OR SIZE(FILTER(arr, x -> pred)) <> 0)\"",
+    "ferrosql": "\"databricks\": \"SIZE(FILTER(arr, x -> pred)) <> 0\"",
+    "expect": {
+      "sql": "SIZE(FILTER(arr, x -> pred)) <> 0",
+      "tree": "ArrayAny(\n  this=Column(\n    this=Identifier(this=arr, quoted=False)),\n  expression=Lambda(\n    this=Column(\n      this=Identifier(this=pred, quoted=False)),\n    expressions=[\n      Identifier(this=x, quoted=False)]))"
+    }
+  },
+  {
+    "why": "ARRAY_ANY returns FALSE on an empty array in DuckDB, Spark, Trino ANY_MATCH and sqlglot's own Python executor; sqlglot's empty-array OR branch wrongly returns TRUE.",
+    "id": "tests.dialects.test_dialect.TestDialect.test_array_any:e38fc3226abf",
+    "file": "tests/dialects/test_dialect.py",
+    "sqlglot": "\"duckdb\": \"(ARRAY_LENGTH(arr) = 0 OR ARRAY_LENGTH(LIST_FILTER(arr, LAMBDA x : pred)) <> 0)\"",
+    "ferrosql": "\"duckdb\": \"ARRAY_LENGTH(LIST_FILTER(arr, LAMBDA x : pred)) <> 0\"",
+    "expect": {
+      "sql": "ARRAY_LENGTH(LIST_FILTER(arr, LAMBDA x : pred)) <> 0",
+      "tree": "ArrayAny(\n  this=Column(\n    this=Identifier(this=arr, quoted=False)),\n  expression=Lambda(\n    this=Column(\n      this=Identifier(this=pred, quoted=False)),\n    expressions=[\n      Identifier(this=x, quoted=False)]))"
+    }
+  },
+  {
+    "why": "ARRAY_ANY returns FALSE on an empty array in DuckDB, Spark, Trino ANY_MATCH and sqlglot's own Python executor; sqlglot's empty-array OR branch wrongly returns TRUE.",
+    "id": "tests.dialects.test_dialect.TestDialect.test_array_any:9f74f6a96252",
+    "file": "tests/dialects/test_dialect.py",
+    "sqlglot": "\"postgres\": \"(CARDINALITY(arr) = 0 OR CARDINALITY(ARRAY(SELECT x FROM UNNEST(arr) AS _t0(x) WHERE pred)) <> 0)\"",
+    "ferrosql": "\"postgres\": \"CARDINALITY(ARRAY(SELECT x FROM UNNEST(arr) AS _t0(x) WHERE pred)) <> 0\"",
+    "expect": {
+      "sql": "CARDINALITY(ARRAY(SELECT x FROM UNNEST(arr) AS _t0(x) WHERE pred)) <> 0",
+      "tree": "ArrayAny(\n  this=Column(\n    this=Identifier(this=arr, quoted=False)),\n  expression=Lambda(\n    this=Column(\n      this=Identifier(this=pred, quoted=False)),\n    expressions=[\n      Identifier(this=x, quoted=False)]))"
+    }
+  },
+  {
+    "why": "ARRAY_ANY returns FALSE on an empty array in DuckDB, Spark, Trino ANY_MATCH and sqlglot's own Python executor; sqlglot's empty-array OR branch wrongly returns TRUE.",
+    "id": "tests.dialects.test_dialect.TestDialect.test_array_any:a60780aceac3",
+    "file": "tests/dialects/test_dialect.py",
+    "sqlglot": "\"spark\": \"(SIZE(arr) = 0 OR SIZE(FILTER(arr, x -> pred)) <> 0)\"",
+    "ferrosql": "\"spark\": \"SIZE(FILTER(arr, x -> pred)) <> 0\"",
+    "expect": {
+      "sql": "SIZE(FILTER(arr, x -> pred)) <> 0",
+      "tree": "ArrayAny(\n  this=Column(\n    this=Identifier(this=arr, quoted=False)),\n  expression=Lambda(\n    this=Column(\n      this=Identifier(this=pred, quoted=False)),\n    expressions=[\n      Identifier(this=x, quoted=False)]))"
+    }
+  },
+  {
+    "why": "ARRAY_ANY returns FALSE on an empty array in DuckDB, Spark, Trino ANY_MATCH and sqlglot's own Python executor; sqlglot's empty-array OR branch wrongly returns TRUE.",
+    "id": "tests.dialects.test_dialect.TestDialect.test_array_any:e7fb7170cd26",
+    "file": "tests/dialects/test_dialect.py",
+    "sqlglot": "\"spark2\": \"(SIZE(arr) = 0 OR SIZE(FILTER(arr, x -> pred)) <> 0)\"",
+    "ferrosql": "\"spark2\": \"SIZE(FILTER(arr, x -> pred)) <> 0\"",
+    "expect": {
+      "sql": "SIZE(FILTER(arr, x -> pred)) <> 0",
+      "tree": "ArrayAny(\n  this=Column(\n    this=Identifier(this=arr, quoted=False)),\n  expression=Lambda(\n    this=Column(\n      this=Identifier(this=pred, quoted=False)),\n    expressions=[\n      Identifier(this=x, quoted=False)]))"
+    }
+  },
+  {
+    "why": "ARRAY_ANY returns FALSE on an empty array in DuckDB, Spark, Trino ANY_MATCH and sqlglot's own Python executor; sqlglot's empty-array OR branch wrongly returns TRUE.",
+    "id": "tests.dialects.test_dialect.TestDialect.test_array_any:badef76a5f39",
+    "file": "tests/dialects/test_dialect.py",
+    "sqlglot": "\"teradata\": \"(CARDINALITY(arr) = 0 OR CARDINALITY(FILTER(arr, x -> pred)) <> 0)\"",
+    "ferrosql": "\"teradata\": \"CARDINALITY(FILTER(arr, x -> pred)) <> 0\"",
+    "expect": {
+      "sql": "CARDINALITY(FILTER(arr, x -> pred)) <> 0",
+      "tree": "ArrayAny(\n  this=Column(\n    this=Identifier(this=arr, quoted=False)),\n  expression=Lambda(\n    this=Column(\n      this=Identifier(this=pred, quoted=False)),\n    expressions=[\n      Identifier(this=x, quoted=False)]))"
+    }
+  },
+  {
+    "why": "ARRAY_ANY returns FALSE on an empty array in DuckDB, Spark, Trino ANY_MATCH and sqlglot's own Python executor; sqlglot's empty-array OR branch wrongly returns TRUE.",
+    "id": "tests.test_transpile.TestTranspile.test_annotated_array_calls_keep_positions:98b5de238f12",
+    "file": "tests/test_transpile.py",
+    "sqlglot": "\"(ARRAY_LENGTH(CAST(a AS INT[][])) = 0 OR ARRAY_LENGTH(LIST_FILTER(CAST(a AS INT[][]), LAMBDA x : x[1] = 10)) <> 0)\"",
+    "ferrosql": "\"ARRAY_LENGTH(LIST_FILTER(CAST(a AS INT[][]), LAMBDA x : x[1] = 10)) <> 0\"",
+    "expect": {
+      "sql": "ARRAY_LENGTH(LIST_FILTER(CAST(a AS INT[][]), LAMBDA x : x[1] = 10)) <> 0",
+      "logs": [
+        [
+          "info",
+          "Applying array index offset (1)"
+        ]
+      ]
+    }
+  },
+  {
+    "why": "ARRAY_ANY returns FALSE on an empty array in DuckDB, Spark, Trino ANY_MATCH and sqlglot's own Python executor; sqlglot's empty-array OR branch wrongly returns TRUE.",
+    "id": "tests.test_optimizer.TestOptimizer.test_optimize:c0bfe7c20316",
+    "file": "tests/fixtures/optimizer/optimizer.sql",
+    "sqlglot": "  AND (\n    SIZE(`_u_0`.`_u_1`) = 0\n    OR SIZE(FILTER(`_u_0`.`_u_1`, `_x` -> `cs1`.`cs_warehouse_sk` <> `_x`)) <> 0\n  )",
+    "ferrosql": "  AND SIZE(FILTER(`_u_0`.`_u_1`, `_x` -> `cs1`.`cs_warehouse_sk` <> `_x`)) <> 0",
+    "expect": {
+      "sql": "WITH `_u_0` AS (\n  SELECT\n    `cs2`.`cs_order_number` AS `cs_order_number`,\n    COLLECT_LIST(`cs2`.`cs_warehouse_sk`) AS `_u_1`\n  FROM `catalog_sales` AS `cs2`\n  GROUP BY\n    `cs2`.`cs_order_number`\n), `_u_2` AS (\n  SELECT\n    `cr1`.`cr_order_number` AS `cr_order_number`\n  FROM `catalog_returns` AS `cr1`\n  GROUP BY\n    `cr1`.`cr_order_number`\n)\nSELECT\n  COUNT(DISTINCT `cs1`.`cs_order_number`) AS `order count`,\n  SUM(`cs1`.`cs_ext_ship_cost`) AS `total shipping cost`,\n  SUM(`cs1`.`cs_net_profit`) AS `total net profit`\nFROM `catalog_sales` AS `cs1`\nJOIN `date_dim` AS `date_dim`\n  ON `cs1`.`cs_ship_date_sk` = `date_dim`.`d_date_sk`\n  AND `date_dim`.`d_date` >= '2002-02-01'\n  AND (\n    CAST('2002-02-01' AS DATE) + INTERVAL '60' DAYS\n  ) >= CAST(`date_dim`.`d_date` AS DATE)\nJOIN `customer_address` AS `customer_address`\n  ON `cs1`.`cs_ship_addr_sk` = `customer_address`.`ca_address_sk`\n  AND `customer_address`.`ca_state` = 'GA'\nJOIN `call_center` AS `call_center`\n  ON `call_center`.`cc_call_center_sk` = `cs1`.`cs_call_center_sk`\n  AND `call_center`.`cc_county` IN (\n    'Williamson County',\n    'Williamson County',\n    'Williamson County',\n    'Williamson County',\n    'Williamson County'\n  )\nLEFT JOIN `_u_0` AS `_u_0`\n  ON `_u_0`.`cs_order_number` = `cs1`.`cs_order_number`\nLEFT JOIN `_u_2` AS `_u_2`\n  ON `_u_2`.`cr_order_number` = `cs1`.`cs_order_number`\nWHERE\n  `_u_2`.`cr_order_number` IS NULL\n  AND SIZE(FILTER(`_u_0`.`_u_1`, `_x` -> `cs1`.`cs_warehouse_sk` <> `_x`)) <> 0\n  AND NOT `_u_0`.`cs_order_number` IS NULL\nORDER BY\n  COUNT(DISTINCT `cs1`.`cs_order_number`)\nLIMIT 100",
+      "tree_links": true
+    }
+  },
+  {
+    "why": "ARRAY_ANY returns FALSE on an empty array in DuckDB, Spark, Trino ANY_MATCH and sqlglot's own Python executor; sqlglot's empty-array OR branch wrongly returns TRUE.",
+    "id": "tests.test_executor.TestExecutor.test_optimized_tpch:6fa979e60b56",
+    "expect": {
+      "sql": "WITH \"_u_0\" AS (SELECT \"l2\".\"l_orderkey\" AS \"l_orderkey\", ARRAY_AGG(\"l2\".\"l_suppkey\") AS \"_u_1\" FROM \"lineitem\" AS \"l2\" GROUP BY \"l2\".\"l_orderkey\"), \"_u_2\" AS (SELECT \"l3\".\"l_orderkey\" AS \"l_orderkey\", ARRAY_AGG(\"l3\".\"l_suppkey\") AS \"_u_3\" FROM \"lineitem\" AS \"l3\" WHERE \"l3\".\"l_commitdate\" < \"l3\".\"l_receiptdate\" GROUP BY \"l3\".\"l_orderkey\") SELECT \"supplier\".\"s_name\" AS \"s_name\", COUNT(*) AS \"numwait\" FROM \"supplier\" AS \"supplier\" JOIN \"lineitem\" AS \"l1\" ON \"l1\".\"l_commitdate\" < \"l1\".\"l_receiptdate\" AND \"l1\".\"l_suppkey\" = \"supplier\".\"s_suppkey\" JOIN \"orders\" AS \"orders\" ON \"l1\".\"l_orderkey\" = \"orders\".\"o_orderkey\" AND \"orders\".\"o_orderstatus\" = 'F' JOIN \"nation\" AS \"nation\" ON \"nation\".\"n_name\" = 'SAUDI ARABIA' AND \"nation\".\"n_nationkey\" = \"supplier\".\"s_nationkey\" LEFT JOIN \"_u_0\" AS \"_u_0\" ON \"_u_0\".\"l_orderkey\" = \"l1\".\"l_orderkey\" LEFT JOIN \"_u_2\" AS \"_u_2\" ON \"_u_2\".\"l_orderkey\" = \"l1\".\"l_orderkey\" WHERE (\"_u_2\".\"l_orderkey\" IS NULL OR NOT ARRAY_LENGTH(LIST_FILTER(\"_u_2\".\"_u_3\", LAMBDA \"_x\" : \"l1\".\"l_suppkey\" <> \"_x\")) <> 0) AND ARRAY_LENGTH(LIST_FILTER(\"_u_0\".\"_u_1\", LAMBDA \"_x\" : \"l1\".\"l_suppkey\" <> \"_x\")) <> 0 AND NOT \"_u_0\".\"l_orderkey\" IS NULL GROUP BY \"supplier\".\"s_name\" ORDER BY \"numwait\" DESC, \"s_name\" NULLS FIRST LIMIT 100"
+    }
   }
 ]

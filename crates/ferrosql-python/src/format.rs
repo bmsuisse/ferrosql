@@ -46,44 +46,54 @@ fn choice<T: Copy>(name: &str, value: &str, choices: &[(&str, T)]) -> PyResult<T
 
 /// Lays out the statements of `sql`, which stay the same but for blanks and line breaks, and the
 /// case of keywords if `keyword_case` is "upper" or "lower". `comma` is "trailing" or "leading".
+/// `style="sqlfmt"` selects `shandy-sqlfmt` defaults (`indent=4`, `width=88`, `keyword_case="lower"`).
 #[pyfunction]
-#[pyo3(signature = (sql, dialect=None, *, indent=2, width=88, keyword_case="preserve", comma="trailing"))]
+#[pyo3(signature = (sql, dialect=None, *, indent=None, width=None, keyword_case=None, comma=None, style="default"))]
 fn format_sql(
-    py: Python<'_>,
     sql: &str,
     dialect: Option<&Bound<'_, PyAny>>,
-    indent: u8,
-    width: usize,
-    keyword_case: &str,
-    comma: &str,
+    indent: Option<u8>,
+    width: Option<usize>,
+    keyword_case: Option<&str>,
+    comma: Option<&str>,
+    style: &str,
 ) -> PyResult<Formatted> {
+    let styles = [
+        ("default", Options::default()),
+        ("sqlfmt", Options::sqlfmt()),
+    ];
     let cases = [
         ("preserve", KeywordCase::Preserve),
         ("upper", KeywordCase::Upper),
         ("lower", KeywordCase::Lower),
     ];
     let commas = [("trailing", Comma::Trailing), ("leading", Comma::Leading)];
-    let options = Options {
-        indent,
-        width,
-        keyword_case: choice("keyword_case", keyword_case, &cases)?,
-        comma: choice("comma", comma, &commas)?,
-    };
+    let mut options = choice("style", style, &styles)?;
+    options.indent = indent.unwrap_or(options.indent);
+    options.width = width.unwrap_or(options.width);
+    if let Some(keyword_case) = keyword_case {
+        options.keyword_case = choice("keyword_case", keyword_case, &cases)?;
+    }
+    if let Some(comma) = comma {
+        options.comma = choice("comma", comma, &commas)?;
+    }
     let dialect = resolve(dialect)?;
-    let found = py.detach(|| format::format_sql(sql, &dialect, &options));
-    let found = found.map_err(|error| to_py(py, &error))?;
-    let unchanged = found.unchanged.into_iter().map(|unchanged| {
-        let reason = match &unchanged.error {
-            Some(error) => format!("{}, {error}", unchanged.reason),
-            None => unchanged.reason.to_string(),
-        };
-        let line = unchanged.line;
-        Py::new(py, Unchanged { line, reason })
-    });
-    Ok(Formatted {
-        sql: found.sql,
-        statements: found.statements,
-        unchanged: unchanged.collect::<PyResult<_>>()?,
+    Python::attach(|py| {
+        let found = py.detach(|| format::format_sql(sql, &dialect, &options));
+        let found = found.map_err(|error| to_py(py, &error))?;
+        let unchanged = found.unchanged.into_iter().map(|unchanged| {
+            let reason = match &unchanged.error {
+                Some(error) => format!("{}, {error}", unchanged.reason),
+                None => unchanged.reason.to_string(),
+            };
+            let line = unchanged.line;
+            Py::new(py, Unchanged { line, reason })
+        });
+        Ok(Formatted {
+            sql: found.sql,
+            statements: found.statements,
+            unchanged: unchanged.collect::<PyResult<_>>()?,
+        })
     })
 }
 

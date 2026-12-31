@@ -14,7 +14,7 @@ from ferrosql.executor import execute
 from ferrosql.optimizer import optimize
 
 SEEDS = range(3000)
-NO_OPTIMIZE = ["SEMI JOIN", "ANTI JOIN"]
+NO_OPTIMIZE = []
 NO_EXECUTOR = ["window", "quantified"]
 
 
@@ -152,6 +152,7 @@ EXECUTOR_QUERIES = [
     "SELECT NULLIF(a, 1), NULLIF(s, b::VARCHAR) FROM t",
     "SELECT a FROM t WHERE a IS DISTINCT FROM b",
     "SELECT a, a IS NOT DISTINCT FROM b FROM t",
+    "SELECT t.a FROM t LEFT JOIN u ON t.a = u.a AND u.a = ANY (SELECT c FROM u AS w)",
 ]
 
 
@@ -168,10 +169,6 @@ def test_executor_concat_null(dialect, concat):
 @pytest.mark.parametrize(
     "sql",
     [
-        known(
-            "SELECT t.a FROM t LEFT JOIN u ON t.a = u.a AND u.a = ANY (SELECT c FROM u AS w)",
-            "executor: ANY/ALL in a join condition fails",
-        ),
         known("SELECT a, MAX(b) OVER (PARTITION BY a) FROM t", "executor: window functions fail"),
     ],
 )

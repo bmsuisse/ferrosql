@@ -238,6 +238,11 @@ impl Scope {
         if let Some(source) = self.sources.remove(old_name) {
             self.sources.set(new_name, source);
         }
+        if let Some(collected) = &mut self.collected
+            && collected.semi_anti_join_tables.remove(old_name)
+        {
+            collected.semi_anti_join_tables.insert(new_name.to_owned());
+        }
     }
 
     // py: optimizer/scope.py::Scope.add_source
@@ -450,6 +455,30 @@ impl Scopes {
             .collect()
     }
 
+    /// References in `SEMI`/`ANTI` joins, excluded from `selected_sources`.
+    pub fn semi_anti_sources(&mut self, ast: &Ast, id: ScopeId) -> Vec<(NodeId, Source)> {
+        let scope = &mut self.list[id.0];
+        let expression = scope.expression;
+        let collected = scope
+            .collected
+            .get_or_insert_with(|| collect(ast, expression));
+        if collected.semi_anti_join_tables.is_empty() {
+            return Vec::new();
+        }
+        let collected = &*collected;
+        let refs = scope.references.get_or_insert_with(|| {
+            collected
+                .ordered_sources
+                .iter()
+                .map(|&expression| reference(ast, expression))
+                .collect()
+        });
+        refs.iter()
+            .filter(|(name, _)| collected.semi_anti_join_tables.contains(name))
+            .filter_map(|(name, node)| scope.sources.get(name).map(|&source| (*node, source)))
+            .collect()
+    }
+
     // py: optimizer/scope.py::Scope.is_null_extended
     pub fn is_null_extended(&mut self, ast: &Ast, id: ScopeId, source_name: &str) -> bool {
         let mut scope = Some(id);
@@ -467,7 +496,7 @@ impl Scopes {
         false
     }
 
-    pub(crate) fn ensure_references(&mut self, ast: &Ast, id: ScopeId) -> &[(String, NodeId)] {
+    pub fn ensure_references(&mut self, ast: &Ast, id: ScopeId) -> &[(String, NodeId)] {
         let scope = &mut self.list[id.0];
         let expression = scope.expression;
         let collected = scope
@@ -663,9 +692,15 @@ impl Scopes {
                     .unwrap_or(Source::Table(*table));
                 *counts.entry(source).or_default() += 1;
             }
-            for name in &collected.semi_anti_join_tables {
-                if let Some(&source) = s.sources.get(name) {
-                    *counts.entry(source).or_default() += 1;
+            if !collected.semi_anti_join_tables.is_empty()
+                && let Some(references) = s.references.as_deref()
+            {
+                for (name, _) in references {
+                    if collected.semi_anti_join_tables.contains(name)
+                        && let Some(&source) = s.sources.get(name)
+                    {
+                        *counts.entry(source).or_default() += 1;
+                    }
                 }
             }
         }

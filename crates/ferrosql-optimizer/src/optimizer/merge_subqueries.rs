@@ -145,19 +145,28 @@ pub fn merge_subqueries(ast: &mut Ast, expression: NodeId, options: Options) -> 
 
 // py: optimizer/merge_subqueries.py::merge_ctes
 fn merge_ctes(ast: &mut Ast, tree: &mut Tree, budget: &mut CopyBudget) -> Res<bool> {
+    type CteSelection = (ScopeId, NodeId, bool);
     // All places where a CTE is selected from, keyed by its scope in the order first seen
-    let mut selections: Vec<(ScopeId, Vec<(ScopeId, NodeId)>)> = Vec::new();
+    let mut selections: Vec<(ScopeId, Vec<CteSelection>)> = Vec::new();
     let order = std::mem::take(&mut tree.order);
     for &outer in &order {
-        let mut sources: Vec<(NodeId, Source)> = tree
+        let selected = tree
             .scopes
             .selected_sources(ast, outer)?
             .0
             .into_iter()
-            .map(|(_, entry)| entry)
-            .collect();
-        sources.extend(tree.scopes.table_argument_sources(ast, outer));
-        for (table, source) in sources {
+            .map(|(_, (table, source))| (table, source, false));
+        let arguments = tree
+            .scopes
+            .table_argument_sources(ast, outer)
+            .into_iter()
+            .map(|(table, source)| (table, source, false));
+        let semi_anti = tree
+            .scopes
+            .semi_anti_sources(ast, outer)
+            .into_iter()
+            .map(|(table, source)| (table, source, true));
+        for (table, source, semi_anti) in selected.chain(arguments).chain(semi_anti) {
             let Source::Scope(inner) = source else {
                 continue;
             };
@@ -165,8 +174,8 @@ fn merge_ctes(ast: &mut Ast, tree: &mut Tree, budget: &mut CopyBudget) -> Res<bo
                 continue;
             }
             match selections.iter_mut().find(|(scope, _)| *scope == inner) {
-                Some((_, found)) => found.push((outer, table)),
-                None => selections.push((inner, vec![(outer, table)])),
+                Some((_, found)) => found.push((outer, table, semi_anti)),
+                None => selections.push((inner, vec![(outer, table, semi_anti)])),
             }
         }
     }
@@ -174,7 +183,7 @@ fn merge_ctes(ast: &mut Ast, tree: &mut Tree, budget: &mut CopyBudget) -> Res<bo
     let mut merged = false;
     let mut liftable = HashMap::default();
     for (inner, found) in selections {
-        let [(outer, table)] = found[..] else {
+        let [(outer, table, false)] = found[..] else {
             continue;
         };
         let kinds = [Kind::From, Kind::Join, Kind::TableArgument];
@@ -338,7 +347,7 @@ fn merge(
     rename_inner_sources(ast, tree, [outer, inner], &alias)?;
     merge_from(ast, &mut tree.scopes, [outer, inner], source, &alias)?;
     merge_expressions(ast, &mut tree.scopes, [outer, inner], &alias)?;
-    merge_order(ast, &mut tree.scopes, [outer, inner])?;
+    merge_order(ast, &mut tree.scopes, [outer, inner], from_or_join)?;
     merge_joins(ast, &mut tree.scopes, [outer, inner], from_or_join)?;
     let select = tree.scopes[outer].expression;
     let inner_select = tree.scopes[inner].expression;
@@ -466,6 +475,7 @@ fn mergeable(
         && (!joins.is_empty()
             || (where_.is_some()
                 && (["FULL", "LEFT", "RIGHT"].contains(&ast.side(from_or_join).as_str())
+                    || ast.is_semi_or_anti_join(from_or_join)
                     // the filter would turn the comma into a JOIN, which binds tighter
                     || (is_comma(ast, from_or_join)
                         && is_followed_by_right_or_full(ast, from_or_join)))))
@@ -664,6 +674,7 @@ fn window_projection_blocks_merge(
     }
     if ast.get(outer.select, "where").truthy()
         || ast.get(outer.select, "joins").truthy()
+        || ast.get(outer.select, "laterals").truthy()
         || has_implicit_grouping(ast, outer.select)
     {
         return Ok(true);
@@ -674,6 +685,7 @@ fn window_projection_blocks_merge(
         Kind::Order,
         Kind::Having,
         Kind::AggFunc,
+        Kind::Window,
     ];
     Ok(scopes.columns(ast, outer.scope)?.into_iter().any(|column| {
         reads(ast, column, outer.inner_name, window)
@@ -823,8 +835,16 @@ fn is_null_propagating(ast: &Ast, expression: NodeId, inner_sources: &[String]) 
         } else if ast.is_any(node, &[Kind::Cast, Kind::Unary]) {
             stack.extend(ast.child(node, "this"));
         } else if ast.is(node, Kind::Binary) && !ast.is_any(node, &exceptions) {
-            stack.extend(ast.child(node, "expression"));
-            stack.extend(ast.child(node, "this"));
+            let left = ast.child(node, "this");
+            let right = ast.child(node, "expression");
+            let quantified = [left, right]
+                .into_iter()
+                .flatten()
+                .any(|side| ast.is_any(side, &[Kind::Any, Kind::All]));
+            if !quantified {
+                stack.extend(right);
+                stack.extend(left);
+            }
         }
     }
     false
@@ -923,12 +943,7 @@ fn rename_inner_sources(
     alias: &str,
 ) -> Res<()> {
     let scopes = &mut tree.scopes;
-    let inner_taken: Vec<String> = scopes
-        .selected_sources(ast, inner)?
-        .0
-        .into_iter()
-        .map(|(name, _)| name)
-        .collect();
+    let inner_refs = scopes.references(ast, inner);
     let mut outer_taken: HashSet<String> = scopes
         .references(ast, outer)
         .into_iter()
@@ -946,14 +961,16 @@ fn rename_inner_sources(
         &tree.lookup,
     ));
 
-    let conflicts: Vec<&String> = inner_taken
-        .iter()
-        .filter(|name| outer_taken.contains(*name))
-        .collect();
+    let mut conflicts: Vec<&str> = Vec::new();
+    for (name, _) in &inner_refs {
+        if outer_taken.contains(name.as_str()) && !conflicts.contains(&name.as_str()) {
+            conflicts.push(name.as_str());
+        }
+    }
     if conflicts.is_empty() {
         return Ok(());
     }
-    let is_conflict = |name: &str| conflicts.iter().any(|conflict| *conflict == name);
+    let is_conflict = |name: &str| conflicts.contains(&name);
 
     let mut taken: Dict<()> = Dict::default();
     let references = scopes.references(ast, inner);
@@ -991,8 +1008,11 @@ fn rename_inner_sources(
         let new_name = find_new_name(&taken, conflict);
         taken.set(&new_name, ());
 
-        let selected = scopes.selected_sources(ast, inner)?;
-        let &(source, _) = selected.get(conflict).ok_or_else(|| key_error(conflict))?;
+        let source = inner_refs
+            .iter()
+            .find(|(name, _)| name == conflict)
+            .map(|&(_, node)| node)
+            .ok_or_else(|| key_error(conflict))?;
         let holder = ast[source]
             .parent
             .filter(|parent| ast.is(*parent, Kind::Subquery))
@@ -1246,15 +1266,21 @@ fn merge_where(ast: &mut Ast, select: NodeId, inner: NodeId, from_or_join: NodeI
 }
 
 // py: optimizer/merge_subqueries.py::_merge_order
-fn merge_order(ast: &mut Ast, scopes: &mut Scopes, [outer, inner]: [ScopeId; 2]) -> Res<()> {
+fn merge_order(
+    ast: &mut Ast,
+    scopes: &mut Scopes,
+    [outer, inner]: [ScopeId; 2],
+    from_or_join: NodeId,
+) -> Res<()> {
     let Some(order) = ast.child(scopes[inner].expression, "order") else {
         return Ok(());
     };
     let select = scopes[outer].expression;
     let windows = nodes(ast, select, "windows");
-    if ["group", "distinct", "having", "order"]
-        .iter()
-        .any(|key| ast.get(select, key).truthy())
+    if !ast.is(from_or_join, Kind::From)
+        || ["group", "distinct", "having", "order"]
+            .iter()
+            .any(|key| ast.get(select, key).truthy())
         || scopes.selected_sources(ast, outer)?.0.len() != 1
         || nodes(ast, select, "expressions")
             .into_iter()

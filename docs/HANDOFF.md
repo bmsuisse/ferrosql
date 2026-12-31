@@ -1,12 +1,13 @@
 # Agent Handoff
 
-Last updated: **2026-12-29** (follow `AGENTS.md` over everything here).
+Last updated: **2026-12-30** (follow `AGENTS.md` over everything here).
 
 ## Current status
 
-- **Released:** `v0.6.1` (`8031583`) on PyPI, crates.io (all 9 crates), GitHub Releases and docs. What changed: `CHANGELOG.md`.
-- **npm** is not published: it needs one manual `npm login` first. The release skips it and doesn't wait for it.
-- **GitHub issues:** 0 open.
+- **Prepared (not yet pushed):** `v1.0.0` on branch `jubilant-kiwi`. First stable production release; API instability warnings removed.
+- **Previous release:** `v0.8.0` on PyPI, crates.io (all 9 crates), GitHub Releases and docs. What changed: `CHANGELOG.md`.
+- **npm** is not published yet (needs one manual `npm login` first).
+- **GitHub issues:** `#20` (`style="sqlfmt"`) implemented and verified against `shandy-sqlfmt`.
 
 ## How to release
 

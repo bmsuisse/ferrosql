@@ -48,11 +48,11 @@ def transpile_many(
     settings = (read, write, identity, error_level)
     found = _transpile_many(sqls, settings, threads, return_errors, opts)
     if found is None:
-
-        def one(sql):
-            return transpile(sql, read, write, identity, error_level, **opts)
-
-        return _each(one, sqls, return_errors)
+        return _each(
+            lambda sql: transpile(sql, read, write, identity, error_level, **opts),
+            sqls,
+            return_errors,
+        )
     return found
 
 
@@ -75,10 +75,11 @@ def optimize_many(sqls, schema=None, dialect=None, *, threads=0, return_errors=F
     if found is None:
         from ferrosql.optimizer import optimize
 
-        def one(sql):
-            return optimize(sql, schema=schema, dialect=dialect, **kwargs)
-
-        return _each(one, sqls, return_errors)
+        return _each(
+            lambda sql: optimize(sql, schema=schema, dialect=dialect, **kwargs),
+            sqls,
+            return_errors,
+        )
     return found
 
 
@@ -106,14 +107,14 @@ def _job(function, *args, **kwargs):
     return function(*args, **kwargs)
 
 
-def _async(name, function):
+def _async(name, function, pooled=True):
     async def run(*args, **kwargs):
         global _PID
         # A forked child has no runtime threads, and a job that waits for another may wait for ever
         if _IN_JOB.get() or _PID not in (None, os.getpid()):
             return await to_thread(function, *args, **kwargs)
         _PID = os.getpid()
-        return await _spawn(copy_context().run, _job, function, *args, **kwargs)
+        return await _spawn(pooled, copy_context().run, _job, function, *args, **kwargs)
 
     run.__name__ = run.__qualname__ = name
     run.__doc__ = f"`{name[1:]}` as an awaitable."
@@ -125,6 +126,6 @@ aparse = _async("aparse", parse)
 aparse_one = _async("aparse_one", parse_one)
 aoptimize = _async("aoptimize", _optimize)
 aexecute = _async("aexecute", _execute)
-atranspile_many = _async("atranspile_many", transpile_many)
-aparse_many = _async("aparse_many", parse_many)
-aoptimize_many = _async("aoptimize_many", optimize_many)
+atranspile_many = _async("atranspile_many", transpile_many, False)
+aparse_many = _async("aparse_many", parse_many, False)
+aoptimize_many = _async("aoptimize_many", optimize_many, False)

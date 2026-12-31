@@ -8,7 +8,7 @@ To release: set the version in `pyproject.toml`, `Cargo.toml` (`[workspace.packa
 `ferrosql-*` entries of `[workspace.dependencies]`), `crates/ferrosql-lineage/Cargo.toml`,
 `crates/ferrosql-python/Cargo.toml`, `crates/ferrosql-node/package.json`,
 `dotnet/Bmsuisse.Ferrosql/Bmsuisse.Ferrosql.csproj`, `.claude-plugin/plugin.json`,
-`.codex-plugin/plugin.json`, `.codex-plugin/mcp.json`, `mcp_config.json`, and the `uvx` lines in
+`.codex-plugin/plugin.json`, `.codex-plugin/mcp.json`, `mcp_config.json`, `plugin.json`, and the `uvx` lines in
 `README.md`; run `cargo update --workspace` and `uv lock`; run `bun install && bun run build` in
 `crates/ferrosql-node` and commit `native.js` (it names the version); add a `## X.Y.Z` section to
 `CHANGELOG.md`; and merge.

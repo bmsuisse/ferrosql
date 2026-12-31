@@ -308,10 +308,11 @@ impl TokenizerTables {
             }
         }
 
-        let mut comments: BTreeMap<String, Option<String>> = BTreeMap::new();
-        for (c, end) in &config.comments {
-            comments.insert(c.clone(), end.clone());
-        }
+        let mut comments: BTreeMap<String, Option<String>> = config
+            .comments
+            .iter()
+            .map(|(c, end)| (c.clone(), end.clone()))
+            .collect();
         comments.insert("{#".to_owned(), Some("#}".to_owned()));
         if config.keywords.contains_key(&config.hint_start) {
             comments.insert(config.hint_start.clone(), Some("*/".to_owned()));
@@ -415,8 +416,20 @@ impl TokenizerCore {
     }
 
     fn reset(&mut self) {
-        self.sql.clear();
-        self.ascii.clear();
+        // Drop oversized scratch buffers so one huge script doesn't pin peak RAM in TLS.
+        const MAX_RETAINED: usize = 64 * 1024;
+        if self.sql.capacity() > MAX_RETAINED {
+            self.sql = Vec::new();
+        } else {
+            self.sql.clear();
+        }
+        for buf in [&mut self.ascii, &mut self.word, &mut self.upper] {
+            if buf.capacity() > MAX_RETAINED {
+                *buf = String::new();
+            } else {
+                buf.clear();
+            }
+        }
         self.size = 0;
         self.tokens = Vec::new();
         self._start = 0;
@@ -1131,14 +1144,13 @@ impl TokenizerCore {
         Ok(())
     }
 
-    // py: sqlglot/tokenizer_core.py::TokenizerCore._scan_bits
-    fn _scan_bits(&mut self) -> Result<(), TokenError> {
+    fn _scan_radix(&mut self, base: u32, token_type: TokenType) -> Result<(), TokenError> {
         self._advance(1, false);
         let value = self._extract_value();
-        // If `value` can't be converted to a binary, fallback to tokenizing it as an identifier
-        if py_int_valid(&value, 2) {
+        // If `value` can't be parsed in `base`, fallback to tokenizing it as an identifier
+        if py_int_valid(&value, base) {
             self._add(
-                TokenType::BIT_STRING,
+                token_type,
                 Some(value.chars().skip(2).collect::<String>().into()),
             )
         } else {
@@ -1146,19 +1158,14 @@ impl TokenizerCore {
         }
     }
 
+    // py: sqlglot/tokenizer_core.py::TokenizerCore._scan_bits
+    fn _scan_bits(&mut self) -> Result<(), TokenError> {
+        self._scan_radix(2, TokenType::BIT_STRING)
+    }
+
     // py: sqlglot/tokenizer_core.py::TokenizerCore._scan_hex
     fn _scan_hex(&mut self) -> Result<(), TokenError> {
-        self._advance(1, false);
-        let value = self._extract_value();
-        // If `value` can't be converted to a hex, fallback to tokenizing it as an identifier
-        if py_int_valid(&value, 16) {
-            self._add(
-                TokenType::HEX_STRING,
-                Some(value.chars().skip(2).collect::<String>().into()),
-            )
-        } else {
-            self._add(TokenType::IDENTIFIER, None)
-        }
+        self._scan_radix(16, TokenType::HEX_STRING)
     }
 
     // py: sqlglot/tokenizer_core.py::TokenizerCore._extract_value
@@ -1243,22 +1250,17 @@ impl TokenizerCore {
         if let Some(base) = base
             && !text.is_empty()
         {
-            if let Some(whitespace) = self.hex_string_whitespace.filter(|_| base == 16) {
+            let valid = if let Some(whitespace) = self.hex_string_whitespace.filter(|_| base == 16)
+            {
                 text = text
                     .chars()
                     .filter(|c| !whitespace.is_removed(*c))
                     .collect();
-                if text.len() % 2 != 0 || !text.chars().all(|c| c.is_ascii_hexdigit()) {
-                    return Err(TokenError::new(
-                        &format!(
-                            "Numeric string contains invalid characters from {}:{}",
-                            self._line, self._start
-                        ),
-                        None,
-                        None,
-                    ));
-                }
-            } else if !py_int_valid(&text, base) {
+                text.len() % 2 == 0 && text.chars().all(|c| c.is_ascii_hexdigit())
+            } else {
+                py_int_valid(&text, base)
+            };
+            if !valid {
                 return Err(TokenError::new(
                     &format!(
                         "Numeric string contains invalid characters from {}:{}",
@@ -1441,18 +1443,29 @@ impl TokenizerCore {
         }
     }
 
+    /// Looks up the numeric escape spec for `peek`; octal escapes (`\0`..`\7`) share key `"0"`.
+    fn _numeric_escape_spec(&self, peek: Option<char>) -> Option<(bool, (i64, usize, usize, i64))> {
+        let c = peek?;
+        let is_octal = matches!(c, '0'..='7');
+        let mut buf = [0u8; 4];
+        let key = if is_octal {
+            "0"
+        } else {
+            c.encode_utf8(&mut buf)
+        };
+        self.numeric_escapes
+            .get(key)
+            .copied()
+            .map(|spec| (is_octal, spec))
+    }
+
     // py: sqlglot/tokenizer_core.py::TokenizerCore._read_byte_escape
     fn _read_byte_escape(&self, pos: usize) -> (i64, usize) {
         let peek = self.sql.get(pos + 1).copied();
-        let is_octal = peek.is_some_and(|c| "01234567".contains(c));
-        let key = if is_octal {
-            Some("0".to_owned())
-        } else {
-            peek.map(String::from)
-        };
-        let spec = key.and_then(|k| self.numeric_escapes.get(&k)).copied();
-        match spec {
-            Some((base, min_digits, max_digits, max_value)) if base == 8 || max_value <= 0xFF => {
+        match self._numeric_escape_spec(peek) {
+            Some((is_octal, (base, min_digits, max_digits, max_value)))
+                if base == 8 || max_value <= 0xFF =>
+            {
                 let start = if is_octal { pos + 1 } else { pos + 2 };
                 let (value, end) =
                     self._read_numeric_escape(start, base, min_digits, max_digits, max_value);
@@ -1468,14 +1481,8 @@ impl TokenizerCore {
         let peek = self._peek;
 
         // Octal escapes start with a digit (e.g. \101), the others with a letter (e.g. \x41)
-        let is_octal = peek.is_some_and(|c| "01234567".contains(c));
-        let key = if is_octal {
-            Some("0".to_owned())
-        } else {
-            peek.map(String::from)
-        };
-        let Some((base, min_digits, max_digits, max_value)) =
-            key.and_then(|k| self.numeric_escapes.get(&k)).copied()
+        let Some((is_octal, (base, min_digits, max_digits, max_value))) =
+            self._numeric_escape_spec(peek)
         else {
             return String::new();
         };
@@ -1660,7 +1667,7 @@ impl TokenizerCore {
                 self._advance(1, false);
                 self._advance(1, false);
                 if bytes_literal {
-                    text.push_str(&latin1_of_utf8(&peek.to_string()));
+                    text.push_str(&latin1_of_utf8(peek.encode_utf8(&mut [0; 4])));
                 } else {
                     text.push(peek);
                 }
@@ -1674,13 +1681,13 @@ impl TokenizerCore {
                     && self._peek == delimiter.chars().next()
                     && self
                         ._peek
-                        .is_some_and(|c| self.quotes.contains_key(&c.to_string())));
+                        .is_some_and(|c| self.quotes.contains_key(&*c.encode_utf8(&mut [0; 4]))));
 
             let char_escapes = self._char.is_some_and(|c| has_char(escapes, c));
             let peek_escapes = self._peek.is_some_and(|c| has_char(escapes, c));
             let char_is_quote = self
                 ._char
-                .is_some_and(|c| self.quotes.contains_key(&c.to_string()));
+                .is_some_and(|c| self.quotes.contains_key(&*c.encode_utf8(&mut [0; 4])));
             let pair = self._char.zip(self._peek).filter(|_| {
                 (self.string_escapes_allowed_in_raw_strings || !raw_string)
                     && char_escapes
@@ -1688,15 +1695,10 @@ impl TokenizerCore {
                     && (!char_is_quote || self._char == self._peek)
             });
             if let Some((c, p)) = pair {
-                if escaped_delimiter {
-                    if raw_string {
-                        text.push(c);
-                    }
-                    text.push(p);
-                } else {
+                if !escaped_delimiter || raw_string {
                     text.push(c);
-                    text.push(p);
                 }
+                text.push(p);
 
                 if self._current + 1 < self.size {
                     self._advance(2, false);

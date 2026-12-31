@@ -1872,6 +1872,9 @@ impl<'a> Simplifier<'a> {
         if !a_predicate(ast, a) && b_predicate(ast, b) {
         } else if !a_predicate(ast, b) && b_predicate(ast, a) {
             if op == Kind::Sub {
+                if ast.is_number(r) && !(ast.is_int(a) && ast.is_int(r)) && !is_exact(ast, b) {
+                    return Ok(expression);
+                }
                 let right = make!(ast, Kind::Sub, this = a, expression = r);
                 return Ok(make!(
                     ast,
@@ -2283,6 +2286,11 @@ impl<'a> Simplifier<'a> {
         let (ifs, default) = if ast.is(expression, Kind::Case) {
             let ifs = nodes(ast, expression, "ifs");
             if let Some(this) = ast.child(expression, "this") {
+                if ast.find(this, &NONDETERMINISTIC, true).is_some()
+                    || ast.find(this, &[Kind::Query], true).is_some()
+                {
+                    return Ok(expression);
+                }
                 ast.pop(this);
                 for case in ifs {
                     let value = node_arg(ast, case, "this")?;

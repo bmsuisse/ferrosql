@@ -13,6 +13,8 @@ KNOWN = {
     "TimeSub", "TimestampAdd", "TimestampSub", "TsOrDsAdd",
     # generator/jsonpath.rs drops a `this` which is not a string
     "JSONPathFilter", "JSONPathRecursive", "JSONPathScript",
+    # docs/fixes.md: ARRAY_ANY([]) is false, not true (removed ARRAY_LENGTH(this) = 0 OR)
+    "ArrayAny",
 }
 
 EXPR = sqlglot.expressions.Expr

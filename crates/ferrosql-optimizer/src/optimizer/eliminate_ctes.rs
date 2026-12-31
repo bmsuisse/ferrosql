@@ -58,15 +58,20 @@ pub fn eliminate_ctes(
             ast.pop(with);
         }
         // Drop this CTE's direct references, including tables passed to functions.
-        let mut sources: Vec<Source> = scopes
+        let selected = scopes
             .selected_sources(ast, scope)?
             .0
             .into_iter()
-            .map(|(_, (_, source))| source)
-            .collect();
-        let arguments = scopes.table_argument_sources(ast, scope);
-        sources.extend(arguments.into_iter().map(|(_, source)| source));
-        for source in sources {
+            .map(|(_, (_, source))| source);
+        let arguments = scopes
+            .table_argument_sources(ast, scope)
+            .into_iter()
+            .map(|(_, source)| source);
+        let semi_anti = scopes
+            .semi_anti_sources(ast, scope)
+            .into_iter()
+            .map(|(_, source)| source);
+        for source in selected.chain(arguments).chain(semi_anti) {
             if let Source::Scope(_) = source {
                 *ref_count.entry(source).or_default() -= 1;
             }

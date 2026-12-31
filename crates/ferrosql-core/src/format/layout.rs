@@ -3,11 +3,9 @@
 
 use std::borrow::Cow;
 
-use super::{Comma, Options};
+use super::print::print;
+use super::{Comma, Options, Style};
 use crate::tokens::TokenType;
-
-/// The deepest indentation, so that nesting cannot make the output quadratic.
-const MAX_INDENT: usize = 120;
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Comment<'a> {
@@ -31,13 +29,18 @@ pub(super) struct Word<'a> {
     /// Something separates it from the token before.
     pub gap: bool,
     pub newline: bool,
+    /// Inside a `-- fmt: off` .. `-- fmt: on` region.
+    pub raw: bool,
+    /// Verbatim source slice ending at `-- fmt: on` just before this word.
+    pub raw_before: Option<&'a str>,
 }
 
 #[derive(Clone, Copy, Debug)]
-enum Op<'a> {
+pub(super) enum Op<'a> {
     Nothing,
     Text(&'a str),
     Comment(Comment<'a>),
+    Raw(&'a str),
     Space,
     /// A line break in a broken group, else a space.
     Line,
@@ -52,7 +55,7 @@ enum Op<'a> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Style {
+enum ClauseStyle {
     /// Items separated by commas, on their own lines when broken.
     List,
     /// The same, separated by `AND` and `OR`.
@@ -68,12 +71,14 @@ enum Style {
 }
 
 struct Clause {
-    style: Style,
+    style: ClauseStyle,
     /// The op that indents the body, and the one that breaks before it.
     indent: Option<usize>,
     line: Option<usize>,
     /// Break points at this level. Without one the body stays behind the keyword.
     breaks: usize,
+    is_with: bool,
+    has_open: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -98,6 +103,9 @@ struct Frame {
     clause: Option<Clause>,
     /// `BETWEEN`s whose `AND` is still to come.
     between: usize,
+    /// Wrap the body inside an inner fill group so lists/window specs stay on one line if they fit.
+    fill: bool,
+    filled: bool,
 }
 
 struct Builder<'a> {
@@ -229,6 +237,7 @@ impl Word<'_> {
 /// The statement laid out. `newline` is the line break to write.
 pub(super) fn layout(
     words: &[Word<'_>],
+    raw_tail: Option<&str>,
     options: &Options,
     verbatim: bool,
     newline: &str,
@@ -244,7 +253,7 @@ pub(super) fn layout(
         join: 0,
     };
     builder.scan();
-    builder.build();
+    builder.build(raw_tail);
     print(&builder.ops, options, newline)
 }
 
@@ -272,7 +281,7 @@ impl<'a> Builder<'a> {
         }
     }
 
-    fn build(&mut self) {
+    fn build(&mut self, raw_tail: Option<&'a str>) {
         let mode = match self.keyword(0) {
             "CREATE" => Mode::Create,
             "MERGE" => Mode::Merge,
@@ -280,19 +289,33 @@ impl<'a> Builder<'a> {
             _ if self.query[0] => Mode::Query,
             _ => Mode::Other,
         };
-        self.push_frame("", mode, 0, false);
+        self.push_frame("", mode, 0, false, false);
         self.ops.push(Op::Open);
         for at in 0..self.words.len() {
             self.word(at);
         }
+        if let Some(tail) = raw_tail {
+            self.ops.push(Op::Raw(tail));
+        }
         while !self.frames.is_empty() {
             self.close_clause();
+            if let Some(frame) = self.frames.pop()
+                && frame.filled
+            {
+                self.ops.push(Op::Close);
+            }
             self.ops.push(Op::Close);
-            self.frames.pop();
         }
     }
 
-    fn push_frame(&mut self, open: &'static str, mode: Mode, first: usize, has_comma: bool) {
+    fn push_frame(
+        &mut self,
+        open: &'static str,
+        mode: Mode,
+        first: usize,
+        has_comma: bool,
+        fill: bool,
+    ) {
         self.frames.push(Frame {
             open,
             mode,
@@ -300,6 +323,8 @@ impl<'a> Builder<'a> {
             has_comma,
             clause: None,
             between: 0,
+            fill,
+            filled: false,
         });
     }
 
@@ -307,8 +332,13 @@ impl<'a> Builder<'a> {
         let Some(clause) = self.frames.last_mut().and_then(|frame| frame.clause.take()) else {
             return;
         };
+        let keep_break = self.options.style == Style::Sqlfmt
+            && matches!(
+                clause.style,
+                ClauseStyle::List | ClauseStyle::Condition | ClauseStyle::Continued
+            );
         if let Some(indent) = clause.indent {
-            if clause.breaks > 0 {
+            if clause.breaks > 0 || keep_break {
                 self.ops.push(Op::Dedent);
             } else {
                 self.ops[indent] = Op::Nothing;
@@ -317,7 +347,9 @@ impl<'a> Builder<'a> {
                 }
             }
         }
-        self.ops.push(Op::Close);
+        if clause.has_open {
+            self.ops.push(Op::Close);
+        }
     }
 
     fn word(&mut self, at: usize) {
@@ -333,15 +365,21 @@ impl<'a> Builder<'a> {
         if word.keyword == "END" && frame.mode == Mode::Case {
             self.close_clause();
             self.comments(at, false, &[]);
-            let text = Op::Text(&word.text);
-            self.ops.extend([Op::Dedent, Op::Line, text, Op::Close]);
+            if word.raw {
+                self.ops.extend([Op::Dedent, Op::Close]);
+            } else {
+                let text = Op::Text(&word.text);
+                self.ops.extend([Op::Dedent, Op::Line, text, Op::Close]);
+            }
             self.frames.pop();
             return;
         }
         if word.is(";") && self.frames.len() == 1 {
             self.close_clause();
             self.comments(at, false, &[]);
-            self.ops.push(Op::Text(&word.text));
+            if !word.raw {
+                self.ops.push(Op::Text(&word.text));
+            }
             return;
         }
         match self.clause_start(at) {
@@ -350,9 +388,10 @@ impl<'a> Builder<'a> {
         }
         let word_opens = word.opens() || self.opens_type(at);
         if word.keyword == "CASE" {
-            self.push_frame("", Mode::Case, at + 1, false);
-            // `Open` belongs before the word
-            if let Some(last) = self.ops.pop() {
+            self.push_frame("", Mode::Case, at + 1, false, false);
+            if word.raw {
+                self.ops.extend([Op::Open, Op::Indent]);
+            } else if let Some(last) = self.ops.pop() {
                 self.ops.extend([Op::Open, last, Op::Indent]);
             }
         } else if word_opens {
@@ -362,17 +401,28 @@ impl<'a> Builder<'a> {
                 "{" => "{",
                 _ => "<",
             };
-            let mode = if open == "("
-                && (self.query[at + 1]
-                    || WINDOW.contains(&self.keyword(at + 1))
-                    || at > 0 && self.keyword(at - 1) == "OVER")
+            let is_query = open == "(" && self.query[at + 1];
+            let mode = if is_query
+                || open == "("
+                    && (WINDOW.contains(&self.keyword(at + 1))
+                        || at > 0 && self.keyword(at - 1) == "OVER")
             {
                 Mode::Query
             } else {
                 Mode::Items
             };
-            self.push_frame(open, mode, at + 1, self.commas[at]);
-            if let Some(last) = self.ops.pop() {
+            let parent_create = self
+                .frames
+                .last()
+                .is_some_and(|frame| frame.mode == Mode::Create);
+            let fill = self.options.style == Style::Sqlfmt
+                && open == "("
+                && !is_query
+                && (mode == Mode::Query || !parent_create);
+            self.push_frame(open, mode, at + 1, self.commas[at], fill);
+            if word.raw {
+                self.ops.push(Op::Open);
+            } else if let Some(last) = self.ops.pop() {
                 self.ops.extend([Op::Open, last]);
             }
         }
@@ -405,38 +455,59 @@ impl<'a> Builder<'a> {
         };
         self.close_clause();
         while self.frames.last().is_some_and(|frame| frame.open != open) {
+            if let Some(frame) = self.frames.pop()
+                && frame.filled
+            {
+                self.ops.push(Op::Close);
+            }
             self.ops.push(Op::Close);
-            self.frames.pop();
             self.close_clause();
         }
-        let empty = self.frames.last().is_some_and(|frame| frame.first == at);
+        let (empty, filled) = self
+            .frames
+            .last()
+            .map_or((true, false), |frame| (frame.first == at, frame.filled));
+        if filled {
+            self.ops.push(Op::Close);
+        }
         if !empty {
             self.comments(at, false, &[]);
-            self.ops.extend([Op::Dedent, Op::Break]);
+            if word.raw {
+                self.ops.push(Op::Dedent);
+            } else {
+                self.ops.extend([Op::Dedent, Op::Break]);
+            }
         } else if !word.comments.is_empty() {
-            self.comments(at, true, &[Op::Indent, Op::Break]);
-            self.ops.extend([Op::Dedent, Op::Break]);
+            if word.raw {
+                self.comments(at, true, &[]);
+            } else {
+                self.comments(at, true, &[Op::Indent, Op::Break]);
+                self.ops.extend([Op::Dedent, Op::Break]);
+            }
         }
-        self.ops.extend([Op::Text(&word.text), Op::Close]);
+        if !word.raw {
+            self.ops.push(Op::Text(&word.text));
+        }
+        self.ops.push(Op::Close);
         self.frames.pop();
     }
 
     /// The kind of clause that starts at this word, if one does.
-    fn clause_start(&mut self, at: usize) -> Option<Style> {
+    fn clause_start(&mut self, at: usize) -> Option<ClauseStyle> {
         let keyword = self.keyword(at);
         let previous = if at > 0 { self.keyword(at - 1) } else { "" };
         let next = self.keyword(at + 1);
         let frame = self.frames.last_mut()?;
         let first = frame.first == at;
         let current = frame.clause.as_ref().map(|clause| clause.style);
-        let plain_start =
-            (first && !matches!(frame.mode, Mode::Items | Mode::Case)).then_some(Style::Start);
+        let plain_start = (first && !matches!(frame.mode, Mode::Items | Mode::Case))
+            .then_some(ClauseStyle::Start);
         let query = match frame.mode {
             Mode::Items => return None,
             Mode::Case => {
                 return match keyword {
-                    "WHEN" => Some(Style::When),
-                    "ELSE" => Some(Style::Plain),
+                    "WHEN" => Some(ClauseStyle::When),
+                    "ELSE" => Some(ClauseStyle::Plain),
                     _ => None,
                 };
             }
@@ -452,53 +523,52 @@ impl<'a> Builder<'a> {
         };
         if !query {
             return match (frame.mode, keyword) {
-                (Mode::Merge, "USING") => Some(Style::Join),
-                (Mode::Merge, "ON") if current == Some(Style::Join) => Some(Style::On),
-                (Mode::Merge, "WHEN") => Some(Style::Plain),
-                (Mode::Merge, "SET") => Some(Style::Continued),
-                (Mode::Create, _) if CREATE.contains(&keyword) => Some(Style::Plain),
+                (Mode::Merge, "USING") => Some(ClauseStyle::Join),
+                (Mode::Merge, "ON") if current == Some(ClauseStyle::Join) => Some(ClauseStyle::On),
+                (Mode::Merge, "WHEN") => Some(ClauseStyle::Plain),
+                (Mode::Merge, "SET") => Some(ClauseStyle::Continued),
+                (Mode::Create, _) if CREATE.contains(&keyword) => Some(ClauseStyle::Plain),
                 _ => plain_start,
             };
         }
         let found = match keyword {
-            "SELECT" => Some(Style::List),
+            "SELECT" => Some(ClauseStyle::List),
             "WITH" => {
                 let named = self.keyword(at + 2) == "AS"
                     || self.words.get(at + 2).is_some_and(|word| word.is("("));
-                (next == "RECURSIVE" || named).then_some(Style::List)
+                (next == "RECURSIVE" || named).then_some(ClauseStyle::List)
             }
-            "FROM" => (!matches!(previous, "DISTINCT" | "DELETE")).then_some(Style::List),
-            "VALUES" => (first || current == Some(Style::Start)).then_some(Style::List),
-            "SET" => (self.keyword(0) == "UPDATE").then_some(Style::List),
-            "WHERE" | "HAVING" | "QUALIFY" | "PREWHERE" => Some(Style::Condition),
+            "FROM" => (!matches!(previous, "DISTINCT" | "DELETE")).then_some(ClauseStyle::List),
+            "VALUES" => (first || current == Some(ClauseStyle::Start)).then_some(ClauseStyle::List),
+            "SET" => (self.keyword(0) == "UPDATE").then_some(ClauseStyle::List),
+            "WHERE" | "HAVING" | "QUALIFY" | "PREWHERE" => Some(ClauseStyle::Condition),
             "GROUP BY" | "ORDER BY" | "PARTITION BY" | "CLUSTER BY" | "DISTRIBUTE BY"
-            | "SORT BY" | "RETURNING" | "WINDOW" => Some(Style::List),
-            "ROWS" | "RANGE" => {
-                (frame.open == "(" && current == Some(Style::List)).then_some(Style::Plain)
-            }
-            "LIMIT" | "FETCH" => Some(Style::Plain),
+            | "SORT BY" | "RETURNING" | "WINDOW" => Some(ClauseStyle::List),
+            "ROWS" | "RANGE" => (frame.open == "(" && current == Some(ClauseStyle::List))
+                .then_some(ClauseStyle::Plain),
+            "LIMIT" | "FETCH" => Some(ClauseStyle::Plain),
             // `LIMIT 1 OFFSET 2` and `WITH OFFSET`
-            "OFFSET" => {
-                (previous != "WITH" && current != Some(Style::Plain)).then_some(Style::Plain)
-            }
+            "OFFSET" => (previous != "WITH" && current != Some(ClauseStyle::Plain))
+                .then_some(ClauseStyle::Plain),
             "UNION" | "EXCEPT" | "INTERSECT" | "MINUS" => {
                 // Not `* EXCEPT (a)`
                 let follows = QUERY.contains(&next)
                     || matches!(next, "ALL" | "DISTINCT" | "BY")
                     || self.query[at + 1];
-                follows.then_some(Style::Plain)
+                follows.then_some(ClauseStyle::Plain)
             }
-            "LATERAL" => (next == "VIEW").then_some(Style::Join),
-            "ON" if next == "CONFLICT" => Some(Style::Plain),
-            "ON" => matches!(current, Some(Style::Join | Style::On)).then_some(Style::On),
-            "JOIN" | "STRAIGHT_JOIN" => (self.join != at).then_some(Style::Join),
+            "LATERAL" => (next == "VIEW").then_some(ClauseStyle::Join),
+            "ON" if next == "CONFLICT" => Some(ClauseStyle::Plain),
+            "ON" => matches!(current, Some(ClauseStyle::Join | ClauseStyle::On))
+                .then_some(ClauseStyle::On),
+            "JOIN" | "STRAIGHT_JOIN" => (self.join != at).then_some(ClauseStyle::Join),
             _ if JOINS.contains(&keyword) && at > self.join => {
                 let end = (at + 1..self.words.len().min(at + 6))
                     .find(|&end| !JOINS.contains(&self.keyword(end)));
                 let end = end.filter(|&end| matches!(self.keyword(end), "JOIN" | "APPLY"));
                 end.map(|end| {
                     self.join = end;
-                    Style::Join
+                    ClauseStyle::Join
                 })
             }
             _ => None,
@@ -506,38 +576,72 @@ impl<'a> Builder<'a> {
         found.or(plain_start)
     }
 
-    fn start_clause(&mut self, at: usize, style: Style) {
+    fn open_fill(&mut self, at: usize) {
+        if let Some(frame) = self.frames.last_mut()
+            && frame.fill
+            && !frame.filled
+            && frame.first == at
+        {
+            self.ops.push(Op::Open);
+            frame.filled = true;
+        }
+    }
+
+    fn start_clause(&mut self, at: usize, style: ClauseStyle) {
         let words = self.words;
+        let word = &words[at];
+        let sqlfmt = self.options.style == Style::Sqlfmt;
+        let (first, bracket, in_case, after_with) =
+            self.frames
+                .last()
+                .map_or((true, false, false, false), |frame| {
+                    (
+                        frame.first == at,
+                        !frame.open.is_empty(),
+                        frame.mode == Mode::Case,
+                        frame.clause.as_ref().is_some_and(|clause| clause.is_with),
+                    )
+                });
         self.close_clause();
-        let first = self.frames.last().is_none_or(|frame| frame.first == at);
-        let bracket = self
-            .frames
-            .last()
-            .is_some_and(|frame| !frame.open.is_empty());
+        let is_set_op = matches!(
+            word.keyword.as_str(),
+            "UNION" | "EXCEPT" | "INTERSECT" | "MINUS"
+        );
+        let has_open = !(sqlfmt && in_case) && !(word.raw && style == ClauseStyle::On);
         let mut clause = Clause {
             style,
             indent: None,
             line: None,
             breaks: 0,
+            is_with: word.keyword == "WITH",
+            has_open,
         };
-        let before: &[Op<'_>] = match style {
-            Style::On => {
-                clause.breaks = 1;
-                &[Op::Open, Op::Indent, Op::Line]
+        let before: &[Op<'_>] = if word.raw {
+            if first && bracket { &[Op::Indent] } else { &[] }
+        } else {
+            match style {
+                ClauseStyle::On => {
+                    clause.breaks = 1;
+                    &[Op::Open, Op::Indent, Op::Line]
+                }
+                ClauseStyle::Continued => &[Op::Space],
+                _ if first && bracket => &[Op::Indent, Op::Break],
+                _ if at == 0 => &[],
+                _ if sqlfmt && (is_set_op || after_with) => &[Op::Newline],
+                _ => &[Op::Line],
             }
-            Style::Continued => &[Op::Space],
-            _ if first && bracket => &[Op::Indent, Op::Break],
-            _ if at == 0 => &[],
-            _ => &[Op::Line],
         };
         self.comments(at, first && bracket, before);
-        if style == Style::On {
+        self.open_fill(at);
+        if style == ClauseStyle::On && !word.raw {
             // Any will do: with a break the indentation stays
             clause.indent = Some(0);
-        } else {
+        } else if has_open {
             self.ops.push(Op::Open);
         }
-        self.ops.push(Op::Text(&words[at].text));
+        if !word.raw {
+            self.ops.push(Op::Text(&word.text));
+        }
         if let Some(frame) = self.frames.last_mut() {
             frame.between = 0;
             frame.clause = Some(clause);
@@ -558,6 +662,7 @@ impl<'a> Builder<'a> {
     fn item(&mut self, at: usize) {
         let words = self.words;
         let word = &words[at];
+        let sqlfmt = self.options.style == Style::Sqlfmt;
         let head = self.is_head(at);
         let space = self.space(at);
         let Some(frame) = self.frames.last_mut() else {
@@ -566,22 +671,33 @@ impl<'a> Builder<'a> {
         let after_comma = at > frame.first && words[at - 1].is(",");
         let leading = self.options.comma == Comma::Leading;
         let style = frame.clause.as_ref().map(|clause| clause.style);
+        let after_with = frame.clause.as_ref().is_some_and(|clause| clause.is_with);
         let mut starts_body = false;
         let mut separates = false;
+        let bracket_first = at == frame.first && !frame.open.is_empty();
         let mut before: &[Op<'_>] = if space { &[Op::Space] } else { &[] };
-        if at == frame.first && !frame.open.is_empty() {
+        if bracket_first {
             starts_body = true;
             before = &[Op::Indent, Op::Break];
         } else if let Some(clause) = &frame.clause
             && matches!(
                 clause.style,
-                Style::List | Style::Condition | Style::Continued
+                ClauseStyle::List | ClauseStyle::Condition | ClauseStyle::Continued
             )
             && clause.indent.is_none()
             && !head
         {
             starts_body = true;
             before = &[Op::Indent, Op::Line];
+        } else if sqlfmt
+            && after_with
+            && word.is("(")
+            && at > 0
+            && words[at - 1].is(")")
+            && self.query[at + 1]
+        {
+            separates = true;
+            before = &[Op::Newline];
         } else if word.is(",") {
             frame.between = 0;
             separates = leading;
@@ -596,14 +712,17 @@ impl<'a> Builder<'a> {
                 "AND" | "OR" => {
                     separates = match style {
                         // Not `CREATE OR REPLACE`
-                        Some(Style::Start) => !frame.open.is_empty(),
+                        Some(ClauseStyle::Start) => !frame.open.is_empty(),
                         Some(style) => {
-                            matches!(style, Style::Condition | Style::On | Style::When)
+                            matches!(
+                                style,
+                                ClauseStyle::Condition | ClauseStyle::On | ClauseStyle::When
+                            )
                         }
                         None => frame.mode == Mode::Items && !frame.has_comma,
                     };
                 }
-                "THEN" => separates = style == Some(Style::When),
+                "THEN" => separates = style == Some(ClauseStyle::When),
                 _ => {}
             }
             if separates {
@@ -622,41 +741,61 @@ impl<'a> Builder<'a> {
         let forced = word
             .comments
             .iter()
-            .any(|comment| comment.own || comment.ends);
+            .any(|comment| comment.own || comment.ends)
+            || word.raw
+            || word.raw_before.is_some();
         if let Some(clause) = &mut frame.clause {
             clause.breaks += usize::from(separates || forced);
         }
-        if let Some(clause) = &mut frame.clause
-            && clause.indent.is_none()
+        let push_indent = !word.raw
             && !starts_body
             && !head
-        {
+            && !(sqlfmt && style == Some(ClauseStyle::When))
+            && frame
+                .clause
+                .as_ref()
+                .is_some_and(|clause| clause.indent.is_none());
+        if push_indent && let Some(clause) = &mut frame.clause {
             clause.indent = Some(self.ops.len());
             self.ops.push(Op::Indent);
         }
+        let before: &[Op<'_>] = if word.raw {
+            if bracket_first { &[Op::Indent] } else { &[] }
+        } else {
+            before
+        };
         let start = self.comments(at, starts_body || after_comma, before);
-        if starts_body && let Some(clause) = self.frames.last_mut().and_then(|f| f.clause.as_mut())
+        if starts_body
+            && !word.raw
+            && let Some(clause) = self.frames.last_mut().and_then(|f| f.clause.as_mut())
         {
             (clause.indent, clause.line) = (Some(start), Some(start + 1));
         }
-        self.ops.push(Op::Text(&word.text));
+        self.open_fill(at);
+        if !word.raw {
+            self.ops.push(Op::Text(&word.text));
+        }
     }
 
     /// Writes the comments before a word around the ops `before` it: those that end the line of the
     /// word before go first. Returns where `before` starts.
     fn comments(&mut self, at: usize, to_next: bool, before: &[Op<'a>]) -> usize {
         let words = self.words;
-        let comments = &words[at].comments;
+        let word = &words[at];
+        let comments = &word.comments;
         let trailing = |comment: &&Comment<'_>| !comment.own && (comment.ends || !to_next);
         let count = comments.iter().take_while(trailing).count();
         self.ops
             .extend(comments[..count].iter().copied().map(Op::Comment));
+        if let Some(raw) = word.raw_before {
+            self.ops.push(Op::Raw(raw));
+        }
         let start = self.ops.len();
         self.ops.extend(before);
         self.ops
             .extend(comments[count..].iter().copied().map(Op::Comment));
         let inline = before.is_empty() || count < comments.len();
-        if inline && !comments.is_empty() && !matches!(&*words[at].text, "," | ";") {
+        if !word.raw && inline && !comments.is_empty() && !matches!(&*word.text, "," | ";") {
             self.ops.push(Op::Space);
         }
         start
@@ -725,134 +864,5 @@ impl<'a> Builder<'a> {
         let operand = at > 0 && self.words[at - 1].is_operand();
         let spaced_after = self.words.get(at + 1).is_some_and(|word| word.gap);
         operand && (spaced_after || !self.words[at].gap)
-    }
-}
-
-fn width(text: &str) -> usize {
-    text.chars().count()
-}
-
-fn print(ops: &[Op<'_>], options: &Options, newline: &str) -> String {
-    // What has to fit behind each `Open`: the group, and what follows up to the next break point
-    let mut needs = vec![0_usize; ops.len()];
-    let mut rest = 0_usize;
-    for (at, op) in ops.iter().enumerate().rev() {
-        match op {
-            Op::Text(text) => rest += width(text),
-            Op::Space => rest += 1,
-            // Not even one that ends no line: it would once the line is broken after it
-            Op::Comment(_) | Op::Line | Op::Break | Op::Newline => rest = 0,
-            Op::Close => needs[at] = rest,
-            Op::Nothing | Op::Open | Op::Indent | Op::Dedent => {}
-        }
-    }
-    let mut open = Vec::new();
-    let (mut flat, mut forced) = (0_usize, 0_usize);
-    for (at, op) in ops.iter().enumerate() {
-        match op {
-            Op::Text(text) => flat += width(text),
-            Op::Space | Op::Line => flat += 1,
-            Op::Comment(comment) if !comment.own && !comment.ends => {
-                flat += width(comment.text) + 1
-            }
-            Op::Comment(_) | Op::Newline => forced += 1,
-            Op::Open => open.push((at, flat, forced)),
-            Op::Close => {
-                if let Some((start, before, breaks)) = open.pop() {
-                    needs[start] = match forced == breaks {
-                        true => flat - before + needs[at],
-                        false => usize::MAX,
-                    };
-                }
-            }
-            Op::Nothing | Op::Break | Op::Indent | Op::Dedent => {}
-        }
-    }
-
-    let mut out = Printer {
-        text: String::new(),
-        newline,
-        step: usize::from(options.indent),
-        indent: 0,
-        column: 0,
-        space: false,
-        must_break: false,
-    };
-    let mut broken = Vec::new();
-    for (at, op) in ops.iter().enumerate() {
-        match *op {
-            Op::Nothing => {}
-            Op::Text(text) => out.write(text),
-            Op::Line | Op::Break if broken.last() == Some(&true) => out.break_line(),
-            Op::Space | Op::Line => out.space = true,
-            Op::Break => {}
-            Op::Newline => out.break_line(),
-            Op::Open => {
-                let start = out.start();
-                let inside = broken.last() != Some(&false);
-                broken.push(inside && start.saturating_add(needs[at]) > options.width);
-            }
-            Op::Close => drop(broken.pop()),
-            Op::Indent => out.indent += 1,
-            Op::Dedent => out.indent = out.indent.saturating_sub(1),
-            Op::Comment(comment) => {
-                if comment.own {
-                    out.break_line();
-                    if comment.blank {
-                        out.text.push_str(newline);
-                    }
-                }
-                out.space = true;
-                out.write(comment.text);
-                out.must_break = comment.ends;
-            }
-        }
-    }
-    out.text
-}
-
-struct Printer<'a> {
-    text: String,
-    newline: &'a str,
-    /// Columns per indentation.
-    step: usize,
-    indent: usize,
-    /// 0 is the start of a line, whose indentation is not written yet.
-    column: usize,
-    /// A space or a line break is due before the next text.
-    space: bool,
-    must_break: bool,
-}
-
-impl Printer<'_> {
-    fn break_line(&mut self) {
-        if self.column > 0 {
-            self.text.push_str(self.newline);
-        }
-        (self.column, self.space, self.must_break) = (0, false, false);
-    }
-
-    /// The column at which the next text starts.
-    fn start(&self) -> usize {
-        match self.column {
-            0 => (self.indent * self.step).min(MAX_INDENT),
-            _ if self.must_break => (self.indent * self.step).min(MAX_INDENT),
-            column => column + usize::from(self.space),
-        }
-    }
-
-    fn write(&mut self, text: &str) {
-        if self.must_break {
-            self.break_line();
-        }
-        let start = self.start();
-        self.text
-            .extend(std::iter::repeat_n(' ', start - self.column));
-        self.text.push_str(text);
-        self.column = match text.rfind('\n') {
-            Some(line) => width(&text[line + 1..]),
-            None => start + width(text),
-        };
-        self.space = false;
     }
 }

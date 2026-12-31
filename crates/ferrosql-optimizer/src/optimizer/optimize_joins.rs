@@ -206,20 +206,55 @@ fn other_table_names(ast: &Ast, join: NodeId) -> BTreeSet<String> {
     let Some(on) = ast.child(join, "on") else {
         return BTreeSet::new();
     };
-    let names = ast.column_table_names(on, ast.alias_or_name(join));
-    names.into_iter().map(str::to_owned).collect()
+    let mut names = BTreeSet::new();
+    let exclude = ast.alias_or_name(join);
+    let mut stack: Vec<(NodeId, Vec<&str>)> = vec![(on, Vec::new())];
+    while let Some((node, bound)) = stack.pop() {
+        if ast.is(node, Kind::Column) {
+            let table = ast.text(node, "table");
+            if !table.is_empty() && table != exclude && !bound.contains(&table) {
+                names.insert(table.to_owned());
+            }
+            continue;
+        }
+        let next_bound = if ast.is(node, Kind::Select) {
+            let mut next = bound;
+            next.extend(
+                ast.child(node, "from_")
+                    .into_iter()
+                    .chain(nodes(ast, node, "joins"))
+                    .map(|n| ast.alias_or_name(n))
+                    .filter(|alias| !alias.is_empty()),
+            );
+            next
+        } else {
+            bound
+        };
+        for child in ast.iter_expressions(node) {
+            stack.push((child, next_bound.clone()));
+        }
+    }
+    names
 }
 
 /// Whether joins can be reordered without changing query semantics.
 // py: optimizer/optimize_joins.py::_is_reorderable
 pub fn is_reorderable(ast: &Ast, joins: &[NodeId]) -> bool {
-    !joins.iter().any(|&join| {
+    let mut seen = (joins.len() > 16).then(BTreeSet::new);
+    !joins.iter().enumerate().any(|(i, &join)| {
         let kind = ast.text(join, "kind").to_uppercase();
         let method = ast.text(join, "method").to_uppercase();
+        let alias = ast.alias_or_name(join);
         !ast.text(join, "side").is_empty()
-            || matches!(kind.as_str(), "ASOF" | "ANY" | "PASTE")
+            || matches!(kind.as_str(), "SEMI" | "ANTI" | "ASOF" | "ANY" | "PASTE")
             || matches!(method.as_str(), "ASOF" | "POSITIONAL")
             || ast.get(join, "nearest").truthy()
-            || ast.alias_or_name(join).is_empty()
+            || alias.is_empty()
+            || match &mut seen {
+                Some(set) => !set.insert(alias),
+                None => joins[..i]
+                    .iter()
+                    .any(|&prev| ast.alias_or_name(prev) == alias),
+            }
     })
 }

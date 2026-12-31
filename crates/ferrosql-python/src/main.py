@@ -37,10 +37,11 @@ def main():
     command.add_argument("files", nargs="+", type=pathlib.Path, help="or - to format stdin to stdout")
     command.add_argument("--check", action="store_true", help="write nothing; exit with 1 if a file would change")
     command.add_argument("--dialect", help="such as databricks or duckdb")
-    command.add_argument("--indent", type=int, default=2)
-    command.add_argument("--width", type=int, default=88)
-    command.add_argument("--keyword-case", choices=["preserve", "upper", "lower"], default="preserve")
-    command.add_argument("--comma", choices=["trailing", "leading"], default="trailing")
+    command.add_argument("--style", choices=["default", "sqlfmt"], default="default")
+    command.add_argument("--indent", type=int)
+    command.add_argument("--width", type=int)
+    command.add_argument("--keyword-case", choices=["preserve", "upper", "lower"])
+    command.add_argument("--comma", choices=["trailing", "leading"])
     options = vars(parser.parse_args())
     if options.pop("command") == "check":
         if options["schema"] and not options["names"]:

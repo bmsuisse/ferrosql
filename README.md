@@ -10,9 +10,6 @@ It can parse, transpile between dialects, format, optimize, trace column lineage
 execute queries on tables in memory. It is inspired by [sqlglot](https://github.com/tobymao/sqlglot),
 started as a port of it, and we try to stay in parity.
 
-> [!NOTE]
-> Early work: the API is not stable.
-
 [User guide](https://bmsuisse.github.io/ferrosql/) | [Examples](https://github.com/bmsuisse/ferrosql/blob/main/examples/README.md) | [Changelog](https://github.com/bmsuisse/ferrosql/blob/main/CHANGELOG.md)
 
 ## Install
@@ -85,19 +82,20 @@ that may be wrong about rare statements, so it is not for a blocking hook. Both 
 
 ## Performance
 
-How many times faster ferrosql 0.6.2 is than sqlglot 30.41.0, on one core with nothing cached.
+How many times faster ferrosql 1.0.0 is than sqlglot 30.41.0, on one core with nothing cached.
 `sqlglot[c]` is sqlglot's compiled version.
 
 | Operation | vs `sqlglot[c]` | vs `sqlglot` |
 |---|--:|--:|
-| Tokenize | 11x | 60x |
-| Parse | 8x | 34x |
-| Generate | 13x | 32x |
-| Transpile | 39x | 125x |
-| Optimize | 14x | 22x |
-| Lineage | 13x | 22x |
+| Tokenize | 12x | 66x |
+| Parse | 6x | 30x |
+| Generate | 8x | 21x |
+| Transpile | 29x | 111x |
+| Optimize | 13x | 21x |
+| Lineage | 11x | 20x |
 
-Averages over the 121 queries of TPC-H and TPC-DS. See
+Averages over the 121 queries of TPC-H and TPC-DS, measured 2026-12-30 on an Apple M2 (8 cores,
+Python 3.13.1, non-PGO release build under host load 27–49). See
 [the performance page](https://bmsuisse.github.io/ferrosql/performance.html) for the method, batches on many
 cores and caching.
 
@@ -336,7 +334,7 @@ tables they read. Check `unresolved`, `used_by_unknown`, `coverage`, and consume
 before dropping or renaming a column.
 
 ```sh
-uvx ferrosql@0.8.0 lineage path/to/sql
+uvx ferrosql@1.0.0 lineage path/to/sql
 # from a checkout of this repository (needs Rust):
 cargo run --release -p ferrosql-lineage -- examples/lineage/jaffle_shop
 ```
@@ -367,7 +365,7 @@ codex plugin marketplace add https://github.com/bmsuisse/ferrosql.git && codex p
 agy plugin install https://github.com/bmsuisse/ferrosql.git
 
 # Any other MCP client: a stdio server
-uvx ferrosql@0.8.0 lineage mcp /path/to/sql
+uvx ferrosql@1.0.0 lineage mcp /path/to/sql
 ```
 
 Then ask, for example: "Where does `marts.customers.customer_lifetime_value` come from?" or

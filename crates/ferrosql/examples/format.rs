@@ -29,6 +29,14 @@ group by all"
     let found = format_sql("select a, -- x\nb from t", &dialect, &options)?;
     assert_eq!(found.sql, "SELECT\n  a -- x\n  , b\nFROM t");
 
+    // shandy-sqlfmt compatible preset (indent=4, width=88, keyword_case=Lower)
+    let found = format_sql(
+        "SELECT COUNT(*) FROM t  -- total",
+        &dialect,
+        &Options::sqlfmt(),
+    )?;
+    assert_eq!(found.sql, "select count(*) from t  -- total");
+
     // What cannot be formatted safely stays as it is
     let found = format_sql("select  1; select  (;", &dialect, &Options::default())?;
     assert_eq!(found.sql, "select 1;\nselect  (;");

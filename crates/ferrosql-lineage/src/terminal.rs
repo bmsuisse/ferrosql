@@ -48,16 +48,14 @@ pub fn generate_token() -> Result<String, String> {
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
+fn single_header(headers: &HeaderMap, name: header::HeaderName) -> Option<&str> {
+    let mut iter = headers.get_all(name).iter();
+    let val = iter.next()?;
+    iter.next().is_none().then_some(val)?.to_str().ok()
+}
+
 pub fn is_allowed_host(headers: &HeaderMap, port: u16) -> bool {
-    let mut iter = headers.get_all(header::HOST).iter();
-    let Some(val) = iter.next() else {
-        return false;
-    };
-    if iter.next().is_some() {
-        return false;
-    }
-    val.to_str()
-        .is_ok_and(|host| is_allowed_host_value(host, port))
+    single_header(headers, header::HOST).is_some_and(|host| is_allowed_host_value(host, port))
 }
 
 fn is_allowed_host_value(host: &str, port: u16) -> bool {
@@ -68,14 +66,7 @@ fn is_allowed_host_value(host: &str, port: u16) -> bool {
 }
 
 fn is_allowed_origin(headers: &HeaderMap, port: u16) -> bool {
-    let mut iter = headers.get_all(header::ORIGIN).iter();
-    let Some(val) = iter.next() else {
-        return false;
-    };
-    if iter.next().is_some() {
-        return false;
-    }
-    let Ok(origin) = val.to_str() else {
+    let Some(origin) = single_header(headers, header::ORIGIN) else {
         return false;
     };
     let Some((scheme, rest)) = origin.split_once("://") else {
@@ -145,7 +136,19 @@ pub async fn ws_handler(
     ws.on_upgrade(move |socket| handle_socket(socket, state))
 }
 
+async fn close_with_msg(socket: &mut WebSocket, msg: impl Into<axum::body::Bytes>) {
+    let _ = socket.send(Message::Binary(msg.into())).await;
+    let _ = socket.send(Message::Close(None)).await;
+}
+
 async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>) {
+    static PTY_SLOTS: std::sync::OnceLock<Arc<tokio::sync::Semaphore>> = std::sync::OnceLock::new();
+    let slots = Arc::clone(PTY_SLOTS.get_or_init(|| Arc::new(tokio::sync::Semaphore::new(4))));
+    let Ok(_permit) = slots.try_acquire_owned() else {
+        let msg = b"\r\n\x1b[31mToo many active terminal sessions\x1b[0m\r\n";
+        close_with_msg(&mut socket, msg.as_slice()).await;
+        return;
+    };
     let spawn_state = Arc::clone(&state);
     let spawned = tokio::task::spawn_blocking(move || {
         spawn_pty(
@@ -164,14 +167,12 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>) {
     } = match spawned {
         Ok(Ok(pty)) => pty,
         Ok(Err(msg)) => {
-            let _ = socket.send(Message::Binary(msg.into_bytes().into())).await;
-            let _ = socket.send(Message::Close(None)).await;
+            close_with_msg(&mut socket, msg.into_bytes()).await;
             return;
         }
         Err(err) => {
             let msg = format!("\r\n\x1b[31mFailed to spawn terminal task: {err}\x1b[0m\r\n");
-            let _ = socket.send(Message::Binary(msg.into_bytes().into())).await;
-            let _ = socket.send(Message::Close(None)).await;
+            close_with_msg(&mut socket, msg.into_bytes()).await;
             return;
         }
     };

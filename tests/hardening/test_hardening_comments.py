@@ -20,14 +20,10 @@ HERE = pathlib.Path(__file__).parent
 
 # What still differs on the second pass, by a piece of the input.
 KNOWN = {
-    "a STRING MASK -- c\n": "the text of `MASK` is kept as written, so its line is indented again when pretty",
     "sum(sb.hep_amount) as he": "a comment before `AS alias` moves behind it; sqlglot's tests pin the first pass",
     "inner join z": "a comment before chained joins moves behind `USING`; sqlglot's tests pin the first pass",
-    "ORDER BY a /* c */ NULLS LAST": "T-SQL repeats the key to place NULLs, and breaks the line there only later",
-    "WITH x /* a */ AS": "T-SQL names the columns of a CTE: the comment before the new `AS` moves behind it",
     "a NVARCHAR(100))": "no comment: DuckDB's `TEXT(100)` is written as `TEXT` the second time",
     "v ARRAY)": "no comment: DuckDB gets `[]` for a bare `ARRAY`, which cannot be read",
-    "TABLE dbo.t SWITCH TO": "a comment after `ALTER` of a statement kept as text is written before it as well, as in sqlglot",
     "ARRAY(/* why */ SELECT 1)": "no comment: Snowflake gets `[SELECT 1]`, which cannot be read",
 }
 
@@ -150,3 +146,19 @@ def test_open_parentheses_with_comments_are_read_in_linear_time() -> None:
         return min(times)
 
     assert best("/* c */ SELECT (") < 4 * best("SELECT (") + 0.05
+
+
+@pytest.mark.parametrize(
+    ("dialect", "sql"),
+    [
+        ("tsql", "SELECT a FROM t ORDER BY a /* c */ NULLS LAST"),
+        ("tsql", "WITH x /* a */ AS (SELECT 1 AS a) SELECT a FROM x"),
+        ("tsql", "ALTER /* c */ TABLE dbo.t SWITCH TO dbo.u"),
+        ("databricks", "CREATE TABLE t (a STRING MASK -- c\n f)"),
+    ],
+)
+def test_wave1_comment_fixes_are_stable(dialect: str, sql: str) -> None:
+    for pretty in (False, True):
+        once = write(sql, dialect, pretty)
+        assert comments(once, dialect) == comments(sql, dialect), (dialect, pretty, sql, once)
+        assert write(once, dialect, pretty) == once, (dialect, pretty, sql, once)

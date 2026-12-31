@@ -547,3 +547,27 @@ reads differently. No `FIXES` entry.
   <https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-functions-builtin#operator-precedence>
 
 sqlglot's tests pin the `TRUNC(x, 'DAY')` and the copied lambda index, so `tests/conformance/deviations.json` lists both.
+
+## 1.0.0: `ARRAY_ANY` and optimizer correctness
+
+- `ARRAY_ANY(arr, x -> pred)` returns `FALSE` for an empty array in DuckDB, Spark, Trino (`ANY_MATCH`) and
+  sqlglot's own Python executor; sqlglot's generated `ARRAY_SIZE(arr) = 0 OR ARRAY_SIZE(FILTER(...)) <> 0`
+  wrongly returned `TRUE`. Removed the `ARRAY_SIZE(arr) = 0 OR` branch in `arrayany_sql` and recorded the
+  11 pinned cases in `tests/conformance/deviations.json`.
+- Fixed optimizer bugs across `eliminate_joins`, `merge_subqueries`, `eliminate_subqueries`, `eliminate_ctes`,
+  `optimize_joins`, `unnest_subqueries`, and `simplify` (verified against DuckDB in
+  `tests/hardening/test_hardening_wrong_results.py` and `tests/hardening/test_hardening_engine.py`):
+  - Track `SEMI`/`ANTI` join sources across `Scope::rename_source`, `merge_ctes`, `eliminate_cte`,
+    `eliminate_ctes`, and exclude `SEMI`/`ANTI` joins and duplicate aliases from join reordering.
+  - Do not eliminate joins on `GROUPING SETS`/`ROLLUP`/`CUBE`/`TOTALS`/`ALL`, `UDTF`/`ExplodingGenerateSeries`,
+    `LIMIT 1 PERCENT`/`WITH TIES`, or `ANY`/`ALL` join predicates.
+  - Do not hoist correlated derived tables out of their enclosing scope in `eliminate_subqueries`, and propagate
+    `recursive` from nested `WITH` clauses.
+  - Guard `Sub` equality rewriting for non-exact floating arithmetic and skip `CASE` rewriting for
+    nondeterministic or subquery discriminants.
+  - Wrap `unnest_subqueries` when unnesting `HAVING` without `GROUP BY`, `QUALIFY`, `Window`, `UDTF`, or
+    complex `GROUP BY` clauses; resolve `on_clause` from the subquery `select`.
+- Wave 1 comment fixes (verified in `tests/hardening/test_hardening_comments.py`): preserve comments across `.`
+  and `::`, avoid duplicating comments in simulated `ORDER BY ... NULLS LAST` `CASE WHEN ... IS NULL`, and
+  keep comments stable around `WITH x /* a */ AS`, `MASK`, and T-SQL `SWITCH TO`.
+
