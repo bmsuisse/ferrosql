@@ -14,14 +14,12 @@ impl Generator {
             self.ast.is_any(parent, &WRAPPERS) && self.ast.child(parent, "this") == Some(id)
         });
         let mut call = id;
-        while let Some(inner) = self
-            .ast
-            .child(call, "this")
-            .filter(|_| self.ast.is_any(call, &WRAPPERS))
+        while self.ast.is_any(call, &WRAPPERS)
+            && let Some(inner) = self.ast.child(call, "this")
         {
             call = inner;
         }
-        if !self.ast[call].meta.get(FROM_DUCKDB).truthy() {
+        if self.ast[call].meta.is_empty() || !self.ast[call].meta.get(FROM_DUCKDB).truthy() {
             return Ok(None);
         }
         let kind = self.ast[call].kind;

@@ -308,7 +308,10 @@ fn typed(
     target: Target<'_>,
     schema: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<Parsed> {
-    let _pending = crate::expressions::overrides::PendingGuard::enter();
+    let _pending = dialect
+        .user
+        .is_some()
+        .then(crate::expressions::overrides::PendingGuard::enter);
     let parse = |schema: Option<&mut MappingSchema>| {
         unlocked_for(py, dialect, sql.len(), || {
             parse_typed(dialect, sql, options, target, schema)
@@ -411,7 +414,6 @@ pub fn parse_one<'py>(
     into: Option<&Bound<'py, PyAny>>,
     opts: Option<&Bound<'py, PyDict>>,
 ) -> PyResult<Option<Bound<'py, PyAny>>> {
-    let _pending = crate::expressions::overrides::PendingGuard::enter();
     let dialect = resolve(either(read, dialect)?)?;
     let found = single_statement(sql, parsed(py, sql, &dialect, into, opts)?);
     let (ast, root) = found.map_err(|error| to_py(py, &error))?;
@@ -470,8 +472,9 @@ fn transpile(
     error_level: Option<&Bound<'_, PyAny>>,
     opts: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<Vec<String>> {
-    let _pending = crate::expressions::overrides::PendingGuard::enter();
     let (read, write, parser) = transpile_settings(read, write, identity, error_level)?;
+    let _pending = (read.user.is_some() || write.user.is_some())
+        .then(crate::expressions::overrides::PendingGuard::enter);
     // `schema` is for the parser, the other options for the generator
     let (mut schema, mut copied) = (None, None);
     if let Some(opts) = opts

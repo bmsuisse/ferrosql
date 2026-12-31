@@ -87,15 +87,15 @@ How many times faster ferrosql 1.0.0 is than sqlglot 30.41.0, on one core with n
 
 | Operation | vs `sqlglot[c]` | vs `sqlglot` |
 |---|--:|--:|
-| Tokenize | 12x | 66x |
-| Parse | 6x | 30x |
-| Generate | 8x | 21x |
-| Transpile | 29x | 111x |
-| Optimize | 13x | 21x |
-| Lineage | 11x | 20x |
+| Tokenize | 13x | 72x |
+| Parse | 8x | 39x |
+| Generate | 12x | 32x |
+| Transpile | 32x | 128x |
+| Optimize | 15x | 25x |
+| Lineage | 12x | 23x |
 
-Averages over the 121 queries of TPC-H and TPC-DS, measured 2026-12-30 on an Apple M2 (8 cores,
-Python 3.13.1, non-PGO release build under host load 27–49). See
+Averages over the 121 queries of TPC-H and TPC-DS, measured 2026-12-31 on an Apple M2 (8 cores,
+Python 3.13.1, PGO release build under host load ~14). See
 [the performance page](https://bmsuisse.github.io/ferrosql/performance.html) for the method, batches on many
 cores and caching.
 

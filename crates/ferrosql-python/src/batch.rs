@@ -130,6 +130,12 @@ impl Transpiler {
     fn transpile<'py>(&self, py: Python<'py>, sql: &str) -> PyResult<Bound<'py, PyAny>> {
         // Warm uncontended cache hits avoid releasing and re-acquiring the GIL.
         let outcome = match self.0.try_get_cached(sql) {
+            Some(found) if !found.has_logs() => {
+                return match found.result() {
+                    Ok(found) => sqls_to_py(py, found),
+                    Err(error) => Err(to_py(py, error)),
+                };
+            }
             Some(found) => found,
             None => py.detach(|| self.0.transpile(sql)),
         };
@@ -174,6 +180,12 @@ impl Optimizer {
 
     fn optimize<'py>(&self, py: Python<'py>, sql: &str) -> PyResult<Bound<'py, PyAny>> {
         let outcome = match self.0.try_get_cached(sql) {
+            Some(found) if !found.has_logs() => {
+                return match found.result() {
+                    Ok(found) => sql_to_py(py, found),
+                    Err(error) => Err(to_py(py, error)),
+                };
+            }
             Some(found) => found,
             None => py.detach(|| self.0.optimize(sql)),
         };
