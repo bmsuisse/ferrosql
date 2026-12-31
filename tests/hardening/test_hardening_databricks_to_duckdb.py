@@ -82,12 +82,19 @@ def test_issue_43_translated_functions() -> None:
         "TRY_TO_TIMESTAMP('2025-03-15 14:30:00')"
     ) == [(datetime.datetime(2025, 3, 15, 14, 30), None, datetime.datetime(2025, 3, 15, 14, 30))]
 
-    union_res = _run_dbx("SELECT ARRAY_UNION(ARRAY(1, 2), ARRAY(2, 3))")[0][0]
-    assert sorted(union_res) == [1, 2, 3]
+    assert _run_dbx("SELECT ARRAY_UNION(ARRAY(1, 2), ARRAY(2, 3))") == [([1, 2, 3],)]
+    assert _run_dbx("SELECT ARRAY_UNION(ARRAY(1, 2, 3), ARRAY(1, 3, 5))") == [([1, 2, 3, 5],)]
+    assert _run_dbx("SELECT ARRAY_UNION(ARRAY(1, NULL, 2), ARRAY(NULL, 3, 1))") == [([1, None, 2, 3],)]
+    assert _run_dbx("SELECT ARRAY_UNION(ARRAY(), ARRAY(2, 1))") == [([2, 1],)]
     assert _run_dbx("SELECT ARRAY_UNION(ARRAY(1, 2), CAST(NULL AS ARRAY<INT>))") == [(None,)]
-    assert _run_dbx("SELECT ARRAYS_OVERLAP(ARRAY(1, 2), ARRAY(2, 3)), ARRAYS_OVERLAP(ARRAY(1, 2), ARRAY(3, 4))") == [
-        (True, False)
-    ]
+    assert _run_dbx(
+        "SELECT ARRAYS_OVERLAP(ARRAY(1, 2), ARRAY(2, 3)), "
+        "ARRAYS_OVERLAP(ARRAY(1, 2), ARRAY(3, 4)), "
+        "ARRAYS_OVERLAP(ARRAY(1, 2, NULL, 3), ARRAY(NULL, 4, 5)), "
+        "ARRAYS_OVERLAP(ARRAY(1, 2, NULL), ARRAY(2, NULL)), "
+        "ARRAYS_OVERLAP(ARRAY(), ARRAY(NULL)), "
+        "ARRAYS_OVERLAP(ARRAY(NULL), ARRAY(NULL))"
+    ) == [(True, False, None, True, False, None)]
     assert _run_dbx("SELECT ARRAY_REPEAT('x', 3), ARRAY_REPEAT('x', 0), ARRAY_REPEAT('x', -1)") == [
         (["x", "x", "x"], [], [])
     ]

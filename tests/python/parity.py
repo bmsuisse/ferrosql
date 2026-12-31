@@ -246,6 +246,9 @@ def changed(case):
     return case in CHANGED_OTHER or (len(case) == 3 and isinstance(case[2], str) and (case[0], case[2]) in CHANGED_SQL)
 
 
+DUCKDB_SPARK_FIXES = ("FROM_UTC_TIMESTAMP(t, 'z')", "ARRAY_REPEAT(x, 3)")
+
+
 def fixed(case):
     """Whether a case, `(read, ..., sql)` or `(sql, ...)`, is one a fix changes."""
     values = case if isinstance(case, tuple) else (case,)
@@ -260,6 +263,13 @@ def fixed(case):
         or case[0] in ("tsql", "fabric") and case[-1] in READER
         or case[:2] in WRONG_RESULTS
         or any(case[0] == read and any(part in case[-1] for part in parts) for read, parts in FIXED.values())
+        or (
+            len(case) == 4
+            and case[0] == "spark"
+            and case[1] == "duckdb"
+            and isinstance(case[3], str)
+            and any(part in case[3] for part in DUCKDB_SPARK_FIXES)
+        )
     )
 
 

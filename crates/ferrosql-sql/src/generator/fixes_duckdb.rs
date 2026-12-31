@@ -57,6 +57,7 @@ pub(crate) fn is_known_spark_fn(name: &str) -> bool {
 
 impl Generator {
     /// Additional DuckDB fixes for Databricks/Spark input (issues #43–#46).
+    #[inline(never)]
     pub(super) fn duckdb_extra_sql(&mut self, id: NodeId) -> Result<Option<String>, SqlglotError> {
         let from_spark = self.ast[id].meta.get(FROM_SPARK).truthy();
         match self.ast[id].kind {
@@ -112,6 +113,19 @@ impl Generator {
         let Some(this) = self.ast.child(id, "this") else {
             return Ok(None);
         };
+        let is_default_format = match self.ast.child(id, "format") {
+            None => true,
+            Some(fmt) => {
+                self.ast.is_string(fmt)
+                    && matches!(
+                        self.ast.name(fmt),
+                        "%Y-%mstrict-%dstrict %Hstrict:%Mstrict:%Sstrict" | "%Y-%m-%d %H:%M:%S"
+                    )
+            }
+        };
+        if !is_default_format {
+            return Ok(None);
+        }
         let inner = self.unparen_node(this);
         let is_temporal = self.ast.is_type(inner, TEMPORAL_TYPES)
             || matches!(
@@ -274,13 +288,32 @@ impl Generator {
         };
         let repeatable = self.repeatable(a)? && self.repeatable(b)?;
         let (a_sql, b_sql) = (self.sql(a)?, self.sql(b)?);
+        let dedup = "LIST_TRANSFORM(LIST_FILTER(RANGE(1, LEN(_u) + 1), LAMBDA _i : CASE WHEN _u[_i] IS NULL THEN NOT COALESCE(LIST_BOOL_OR(LIST_TRANSFORM(_u[1:_i - 1], LAMBDA _x : _x IS NULL)), FALSE) ELSE LIST_POSITION(_u, _u[_i]) = _i END), LAMBDA _i : _u[_i])";
         if repeatable {
             Ok(Some(format!(
-                "CASE WHEN {a_sql} IS NULL OR {b_sql} IS NULL THEN NULL ELSE LIST_DISTINCT(LIST_CONCAT({a_sql}, {b_sql})) END"
+                "CASE WHEN {a_sql} IS NULL OR {b_sql} IS NULL THEN NULL ELSE LIST_TRANSFORM([LIST_CONCAT({a_sql}, {b_sql})], LAMBDA _u : {dedup})[1] END"
             )))
         } else {
             Ok(Some(format!(
-                "LIST_DISTINCT(LIST_CONCAT({a_sql}, {b_sql}))"
+                "LIST_TRANSFORM([{{'a': {a_sql}, 'b': {b_sql}}}], LAMBDA _p : CASE WHEN _p.a IS NULL OR _p.b IS NULL THEN NULL ELSE LIST_TRANSFORM([LIST_CONCAT(_p.a, _p.b)], LAMBDA _u : {dedup})[1] END)[1]"
+            )))
+        }
+    }
+
+    fn spark_arrays_overlap(
+        &mut self,
+        a: NodeId,
+        b: NodeId,
+    ) -> Result<Option<String>, SqlglotError> {
+        let repeatable = self.repeatable(a)? && self.repeatable(b)?;
+        let (a_sql, b_sql) = (self.sql(a)?, self.sql(b)?);
+        if repeatable {
+            Ok(Some(format!(
+                "CASE WHEN {a_sql} IS NULL OR {b_sql} IS NULL THEN NULL WHEN LIST_HAS_ANY({a_sql}, {b_sql}) THEN TRUE WHEN LEN({a_sql}) > 0 AND LEN({b_sql}) > 0 AND (LIST_BOOL_OR(LIST_TRANSFORM({a_sql}, LAMBDA _x : _x IS NULL)) OR LIST_BOOL_OR(LIST_TRANSFORM({b_sql}, LAMBDA _x : _x IS NULL))) THEN NULL ELSE FALSE END"
+            )))
+        } else {
+            Ok(Some(format!(
+                "LIST_TRANSFORM([{{'a': {a_sql}, 'b': {b_sql}}}], LAMBDA _p : CASE WHEN _p.a IS NULL OR _p.b IS NULL THEN NULL WHEN LIST_HAS_ANY(_p.a, _p.b) THEN TRUE WHEN LEN(_p.a) > 0 AND LEN(_p.b) > 0 AND (LIST_BOOL_OR(LIST_TRANSFORM(_p.a, LAMBDA _x : _x IS NULL)) OR LIST_BOOL_OR(LIST_TRANSFORM(_p.b, LAMBDA _x : _x IS NULL))) THEN NULL ELSE FALSE END)[1]"
             )))
         }
     }
@@ -436,11 +469,7 @@ impl Generator {
                 Ok(Some(format!("TRY_CAST({} AS TIMESTAMP)", self.sql(s)?)))
             }
             ("TRY_TO_TIMESTAMP", &[s, fmt]) => self.spark_try_parse_time(s, fmt, false),
-            ("ARRAYS_OVERLAP", &[a, b]) => Ok(Some(format!(
-                "LIST_HAS_ANY({}, {})",
-                self.sql(a)?,
-                self.sql(b)?
-            ))),
+            ("ARRAYS_OVERLAP", &[a, b]) => self.spark_arrays_overlap(a, b),
             ("ARRAY_REPEAT", &[val, n]) => {
                 let (val_sql, n_sql) = (self.sql(val)?, self.sql(n)?);
                 if int_value(&self.ast, n).is_some_and(|k| k >= 0) {
