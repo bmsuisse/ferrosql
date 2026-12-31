@@ -1,7 +1,9 @@
+use std::sync::OnceLock;
+
 use crate::ast::{
     DType, FROM_DUCKDB, FROM_POSTGRES, FROM_SPARK, GROUP_SYNTAX, GROUPED, GroupSyntax, IS_DATE,
-    KNOWN_UNIT, Kind, LIKE_ESCAPE, MASK_CLAUSE, NodeId, UNREACHED_TABLE, VALUE_WORD, VALUE_WORDS,
-    Value, nodes,
+    KIND_INFO, KNOWN_UNIT, Kind, LIKE_ESCAPE, MASK_CLAUSE, NodeId, UNREACHED_TABLE, VALUE_WORD,
+    VALUE_WORDS, Value, nodes,
 };
 use crate::dialects::GeneratorClass;
 
@@ -120,6 +122,199 @@ const POSTGRES_RESERVED: &[&str] = &[
     "window",
     "with",
 ];
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum FixDialect {
+    Other,
+    Databricks,
+    Spark,
+    DuckDb,
+    Postgres,
+    Tsql,
+    Mysql,
+    ClickHouse,
+}
+
+impl FixDialect {
+    pub(super) fn of(name: &str) -> Self {
+        match name {
+            "databricks" => Self::Databricks,
+            "spark" => Self::Spark,
+            "duckdb" => Self::DuckDb,
+            "postgres" => Self::Postgres,
+            "tsql" | "fabric" => Self::Tsql,
+            "mysql" => Self::Mysql,
+            "clickhouse" => Self::ClickHouse,
+            _ => Self::Other,
+        }
+    }
+}
+
+/// Per-dialect 1-byte table of `Kind`s that `fixed_sql` may inspect or rewrite.
+pub(super) fn fixed_kinds(dialect: FixDialect) -> &'static [bool; KIND_INFO.len()] {
+    const _: () = assert!((FixDialect::ClickHouse as usize) < 8);
+    static CACHE: [OnceLock<[bool; KIND_INFO.len()]>; 8] = [const { OnceLock::new() }; 8];
+    CACHE[dialect as usize].get_or_init(|| {
+        let mut table = [false; KIND_INFO.len()];
+        for info in &KIND_INFO {
+            let kind = info.kind;
+            let is_a = |base: Kind| kind == base || info.ancestors.contains(&base);
+            let mut hit = is_a(Kind::RegexpReplace)
+                || is_a(Kind::ArrayPosition)
+                || matches!(
+                    kind,
+                    Kind::Like
+                        | Kind::ILike
+                        | Kind::Anonymous
+                        | Kind::Window
+                        | Kind::PositionalColumn
+                        | Kind::Column
+                        | Kind::Constraint
+                        | Kind::Create
+                        | Kind::Var
+                        | Kind::WithinGroup
+                        | Kind::PercentileCont
+                        | Kind::PercentileDisc
+                );
+            hit |= match dialect {
+                FixDialect::Tsql => matches!(kind, Kind::CurrentDate | Kind::Add | Kind::Sub),
+                FixDialect::Mysql => is_a(Kind::Values),
+                FixDialect::Postgres => {
+                    is_a(Kind::Table)
+                        || matches!(
+                            kind,
+                            Kind::IgnoreNulls
+                                | Kind::Aliases
+                                | Kind::Group
+                                | Kind::Dot
+                                | Kind::Bracket
+                                | Kind::SqlSecurityProperty
+                                | Kind::RegexpSplit
+                                | Kind::Map
+                                | Kind::VarMap
+                                | Kind::StarMap
+                                | Kind::ToMap
+                                | Kind::StrToMap
+                                | Kind::MapCat
+                                | Kind::MapContainsKey
+                                | Kind::MapDelete
+                                | Kind::MapInsert
+                                | Kind::MapKeys
+                                | Kind::MapPick
+                                | Kind::MapSize
+                                | Kind::MapValues
+                                | Kind::Cast
+                                | Kind::TryCast
+                                | Kind::Create
+                                | Kind::DefaultColumnConstraint
+                                | Kind::Ordered
+                                | Kind::Inline
+                                | Kind::Posexplode
+                                | Kind::PosexplodeOuter
+                                | Kind::ExplodeOuter
+                                | Kind::_ExplodeOuter
+                                | Kind::Lateral
+                                | Kind::DataType
+                        )
+                }
+                FixDialect::DuckDb => {
+                    is_a(Kind::Table)
+                        || matches!(
+                            kind,
+                            Kind::Aliases
+                                | Kind::Cast
+                                | Kind::TryCast
+                                | Kind::Lateral
+                                | Kind::Select
+                                | Kind::Create
+                                | Kind::DefaultColumnConstraint
+                                | Kind::Inline
+                                | Kind::PosexplodeOuter
+                                | Kind::ExplodeOuter
+                                | Kind::_ExplodeOuter
+                                | Kind::Anonymous
+                                | Kind::Explode
+                                | Kind::Unnest
+                                | Kind::PartitionedByProperty
+                                | Kind::Property
+                                | Kind::FileFormatProperty
+                                | Kind::LocationProperty
+                                | Kind::PartitionedByBucket
+                                | Kind::PartitionByTruncate
+                                | Kind::Reduce
+                                | Kind::Update
+                                | Kind::Merge
+                                | Kind::DateTrunc
+                                | Kind::TimestampTrunc
+                                | Kind::IgnoreNulls
+                                | Kind::TimeToStr
+                                | Kind::Rint
+                                | Kind::IntDiv
+                                | Kind::Extract
+                                | Kind::ArrayFilter
+                                | Kind::Transform
+                                | Kind::Quantile
+                        )
+                }
+                FixDialect::Spark | FixDialect::Databricks => {
+                    let spark = is_a(Kind::Table)
+                        || is_a(Kind::ToMap)
+                        || is_a(Kind::Paren)
+                        || kind.spark_bitwise_level().is_some()
+                        || matches!(
+                            kind,
+                            Kind::ArrayFilter
+                                | Kind::Transform
+                                | Kind::Left
+                                | Kind::Right
+                                | Kind::Substring
+                                | Kind::DateTrunc
+                                | Kind::TimestampTrunc
+                                | Kind::Cast
+                                | Kind::TryCast
+                                | Kind::StrPosition
+                        );
+                    let dbx = matches!(dialect, FixDialect::Databricks)
+                        && (is_a(Kind::Window)
+                            || is_a(Kind::Filter)
+                            || matches!(
+                                kind,
+                                Kind::Transaction
+                                    | Kind::Create
+                                    | Kind::DateAdd
+                                    | Kind::DateDiff
+                                    | Kind::ArgMax
+                                    | Kind::ArgMin
+                                    | Kind::Extract
+                                    | Kind::Anonymous
+                                    | Kind::Log
+                                    | Kind::Dayname
+                                    | Kind::Monthname
+                                    | Kind::ArrayAgg
+                                    | Kind::Corr
+                                    | Kind::RegrSlope
+                                    | Kind::Avg
+                                    | Kind::Quantile
+                                    | Kind::ArrayConcat
+                                    | Kind::ArrayDistinct
+                                    | Kind::ArrayPosition
+                                    | Kind::GenerateSeries
+                                    | Kind::IsNan
+                                    | Kind::JSONKeys
+                                    | Kind::TimeToUnix
+                                    | Kind::UnixToTime
+                                    | Kind::ToBinary
+                                    | Kind::Hash
+                            ));
+                    spark || dbx
+                }
+                FixDialect::ClickHouse | FixDialect::Other => false,
+            };
+            table[kind as usize] = hit;
+        }
+        table
+    })
+}
 
 impl Generator {
     pub(super) fn fixed_sql(&mut self, id: NodeId) -> Option<Sql> {
@@ -1732,12 +1927,16 @@ impl Generator {
     /// the same statement stays a string too.
     // ponytail: per statement, not per value; follow the columns if a mix has to keep a VARIANT
     pub(super) fn string_json_for_colon_access(&mut self, root: NodeId) {
-        let colon = |id| self.ast.is(id, Kind::JSONExtract) && self.flag(id, "variant_extract");
         if !self.class.lineage().contains(&GeneratorClass::Spark)
-            || !self
-                .ast
-                .find_all(root, &[Kind::JSONExtract], true)
-                .any(colon)
+            || !self.ast.may_hold(Kind::JSONExtract)
+        {
+            return;
+        }
+        let colon = |id| self.ast.is(id, Kind::JSONExtract) && self.flag(id, "variant_extract");
+        if !self
+            .ast
+            .find_all(root, &[Kind::JSONExtract], true)
+            .any(colon)
         {
             return;
         }
@@ -3162,4 +3361,27 @@ fn translate(replacement: &str, source: GroupSyntax, whole: &str) -> Option<Stri
         }
     }
     Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fixed_kinds_covers_hot_and_subclass_entries() {
+        let other = fixed_kinds(FixDialect::Other);
+        assert!(!other[Kind::Identifier as usize]);
+        assert!(!other[Kind::Literal as usize]);
+        assert!(other[Kind::Like as usize]);
+        assert!(other[Kind::RegexpReplace as usize]);
+        assert!(fixed_kinds(FixDialect::Tsql)[Kind::Add as usize]);
+        assert!(!other[Kind::Add as usize]);
+        assert!(fixed_kinds(FixDialect::Databricks)[Kind::Avg as usize]);
+        assert!(fixed_kinds(FixDialect::Databricks)[Kind::BitwiseOr as usize]);
+        assert!(fixed_kinds(FixDialect::DuckDb)[Kind::Select as usize]);
+        assert!(!other[Kind::Select as usize]);
+        assert!(fixed_kinds(FixDialect::Postgres)[Kind::Group as usize]);
+        assert!(fixed_kinds(FixDialect::Mysql)[Kind::Values as usize]);
+        assert!(!other[Kind::Values as usize]);
+    }
 }

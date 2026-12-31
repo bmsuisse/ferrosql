@@ -211,6 +211,7 @@ pub struct Generator {
     pub class: GeneratorClass,
     pub flags: Flags,
     table: &'static ClassTable,
+    fixed_kinds: &'static [bool; KIND_INFO.len()],
     pub options: GeneratorOptions,
     pub ast: Ast,
     pub unsupported_messages: Vec<String>,
@@ -270,6 +271,7 @@ impl Generator {
             }
         };
         let table = class_table(class);
+        let fixed_kinds = fixes::fixed_kinds(fixes::FixDialect::of(dialect.data.name));
         // py: generators/bigquery.py::BigQueryGenerator.__init__
         let escaped_identifier_end: Cow<'static, str> = match table.is_bigquery {
             true => Cow::Borrowed(r"\`"),
@@ -289,6 +291,7 @@ impl Generator {
             hooks: table.hooks,
             flags,
             table,
+            fixed_kinds,
             user: dialect.user.clone(),
             dialect,
             class,
@@ -480,7 +483,9 @@ impl Generator {
         {
             return sql;
         }
-        if let Some(sql) = self.fixed_sql(id) {
+        if self.fixed_kinds[kind as usize]
+            && let Some(sql) = self.fixed_sql(id)
+        {
             return sql;
         }
         match self.table.kinds[kind as usize].0 {
@@ -866,7 +871,8 @@ impl Generator {
                 if std::ptr::fn_addr_eq(fun, Generator::column_sql as SqlFn)
                     && std::ptr::fn_addr_eq(self.hooks.expr.column_parts, expr::HOOKS.column_parts)
                     && !self.flag(id, "join_mark")
-                    && !self.marked(id, crate::ast::UNREACHED_TABLE)
+                    && !(!self.ast[id].meta.is_empty()
+                        && self.marked(id, crate::ast::UNREACHED_TABLE))
                 {
                     self.depth += 1;
                     let res = self.push_column_sql(id, out);

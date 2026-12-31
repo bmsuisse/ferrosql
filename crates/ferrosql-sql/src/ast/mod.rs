@@ -418,6 +418,12 @@ impl<K> Default for Dict<K> {
     }
 }
 
+impl<K> Dict<K> {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
 impl<K: Borrow<str>> Dict<K> {
     /// `dict.get(key)`: an absent key reads as [`Value::None`].
     pub fn get(&self, key: &str) -> &Value {
@@ -661,6 +667,7 @@ const fn rare(kind: Kind) -> u8 {
     match kind {
         Kind::With => 1,
         Kind::Any => 2,
+        Kind::JSONExtract => 4,
         _ => 0,
     }
 }

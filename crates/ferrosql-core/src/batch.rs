@@ -6,6 +6,8 @@
 
 use std::cell::Cell;
 use std::collections::HashMap;
+use std::collections::hash_map::RandomState;
+use std::hash::{BuildHasher, Hasher};
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -53,6 +55,11 @@ impl<T> Outcome<T> {
     /// As [`Outcome::replay`], returning a reference without replaying into thread-local logs.
     pub fn result(&self) -> &Result<T, SqlglotError> {
         &self.result
+    }
+
+    /// Whether running this call recorded any log messages.
+    pub fn has_logs(&self) -> bool {
+        !self.logs.is_empty()
     }
 
     /// As [`Outcome::replay`], giving the result away.
@@ -382,19 +389,54 @@ where
 }
 
 const CACHE_SHARDS: usize = 16;
+const _: () = assert!(CACHE_SHARDS.is_power_of_two());
 
-fn hash_key(key: &str) -> usize {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for &b in key.as_bytes() {
-        h ^= u64::from(b);
-        h = h.wrapping_mul(0x0100_0000_01b3);
+const FX_K: u64 = 0x517c_c1b7_2722_0a95;
+
+fn fx_step(mut hash: u64, bytes: &[u8]) -> u64 {
+    let (chunks, rem) = bytes.as_chunks::<8>();
+    for &chunk in chunks {
+        hash = (hash.rotate_left(5) ^ u64::from_le_bytes(chunk)).wrapping_mul(FX_K);
     }
-    h as usize
+    if !rem.is_empty() {
+        let mut tail = [0_u8; 8];
+        tail[..rem.len()].copy_from_slice(rem);
+        hash = (hash.rotate_left(5) ^ u64::from_le_bytes(tail)).wrapping_mul(FX_K);
+    }
+    hash
+}
+
+#[derive(Clone, Copy)]
+struct SeededFx(u64);
+
+struct SeededFxHasher(u64);
+
+impl BuildHasher for SeededFx {
+    type Hasher = SeededFxHasher;
+
+    fn build_hasher(&self) -> Self::Hasher {
+        SeededFxHasher(self.0)
+    }
+}
+
+impl Hasher for SeededFxHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        self.0 = fx_step(self.0, bytes);
+    }
+
+    fn write_u8(&mut self, byte: u8) {
+        self.0 = (self.0.rotate_left(5) ^ u64::from(byte)).wrapping_mul(FX_K);
+    }
+
+    fn finish(&self) -> u64 {
+        self.0
+    }
 }
 
 /// The least recently used of at most `capacity` entries goes first. Sharded for concurrent reads
 /// with a soft byte budget per shard.
 struct Cache<V> {
+    seed: u64,
     shards: Vec<Shard<V>>,
 }
 
@@ -415,7 +457,7 @@ struct Entry<V> {
 const NO_INDEX: usize = usize::MAX;
 
 struct Entries<V> {
-    by_key: HashMap<Arc<str>, usize>,
+    by_key: HashMap<Arc<str>, usize, SeededFx>,
     slots: Vec<Option<Entry<V>>>,
     free: Vec<usize>,
     bytes: usize,
@@ -499,6 +541,7 @@ impl<V> Shard<V> {
 
 impl<V> Cache<V> {
     fn new(capacity: usize) -> Self {
+        let seed = RandomState::new().hash_one(0_u64);
         let shard_count = if capacity >= CACHE_SHARDS * 2 {
             CACHE_SHARDS
         } else {
@@ -512,7 +555,7 @@ impl<V> Cache<V> {
                 capacity: cap,
                 max_bytes,
                 entries: Mutex::new(Entries {
-                    by_key: HashMap::new(),
+                    by_key: HashMap::with_hasher(SeededFx(seed)),
                     slots: Vec::new(),
                     free: Vec::new(),
                     bytes: 0,
@@ -521,14 +564,19 @@ impl<V> Cache<V> {
                 }),
             });
         }
-        Self { shards }
+        Self { seed, shards }
     }
 
     fn shard(&self, key: &str) -> &Shard<V> {
         if self.shards.len() == 1 {
             &self.shards[0]
         } else {
-            &self.shards[hash_key(key) % self.shards.len()]
+            // Multiplication carries upward; take the high bits after one more mix so sequential
+            // suffixes like `"SELECT 1".."SELECT 9"` spread across shards.
+            let hash = fx_step(self.seed, key.as_bytes())
+                .rotate_left(5)
+                .wrapping_mul(FX_K);
+            &self.shards[(hash >> (u64::BITS - CACHE_SHARDS.trailing_zeros())) as usize]
         }
     }
 
@@ -889,5 +937,20 @@ mod tests {
             .filter(|key| capped.lookup(key, true).is_some())
             .count();
         assert!(kept < 32, "expected byte cap to evict entries, kept {kept}");
+    }
+
+    #[test]
+    fn sharded_cache_distributes_sequential_queries() {
+        let cache: Cache<usize> = Cache::new(64);
+        let mut shards: Vec<*const Shard<usize>> = (1..=32)
+            .map(|i| std::ptr::from_ref(cache.shard(&format!("SELECT {i}"))))
+            .collect();
+        shards.sort_unstable();
+        shards.dedup();
+        assert!(
+            shards.len() >= 6,
+            "expected sequential keys across at least 6 shards, got {}",
+            shards.len()
+        );
     }
 }
