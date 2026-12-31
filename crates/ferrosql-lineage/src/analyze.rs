@@ -126,6 +126,7 @@ pub struct LineageGraph {
     write_gaps: HashMap<String, String>,
     /// The words of each pre and post run file.
     hook_words: Vec<(String, Vec<String>)>,
+    hook_files: Vec<String>,
     hook_file_count: usize,
     hooks_by_last: HashMap<String, Vec<usize>>,
     /// Table, file, and why the file is not analyzed.
@@ -154,6 +155,7 @@ pub struct LineageGraph {
     shapes: BTreeMap<String, Shape>,
     /// The tables whose defining statement does not prove their columns, for `check`.
     open: HashSet<String>,
+    extra_columns: meta::ExtraColumns,
 }
 
 pub struct Summary {
@@ -228,6 +230,8 @@ enum Body {
     Query(ParsedBody),
     /// A file which only creates functions: it defines no table.
     Functions,
+    /// An empty or comment-only SQL file: skipped without error.
+    Empty,
 }
 
 /// The functions a file creates, and what their bodies show.
@@ -362,6 +366,14 @@ impl LineageGraph {
 
     pub(crate) fn write_gap(&self, id: &str) -> Option<&String> {
         self.write_gaps.get(id)
+    }
+
+    pub(crate) fn write_gaps(&self) -> &HashMap<String, String> {
+        &self.write_gaps
+    }
+
+    pub(crate) fn hook_files(&self) -> &[String] {
+        &self.hook_files
     }
 
     /// The pre and post run files which may name the table.
@@ -561,6 +573,25 @@ impl LineageGraph {
                 *schema = TableSchema::default();
             }
         }
+        if !self.extra_columns.is_empty() {
+            for (name, schema) in &mut tables {
+                if schema.complete || !schema.columns.is_empty() {
+                    let extras: Vec<(String, _)> = self
+                        .extra_columns
+                        .matching(name)
+                        .into_iter()
+                        .filter(|col| {
+                            !schema
+                                .columns
+                                .iter()
+                                .any(|(c, _)| c.eq_ignore_ascii_case(col))
+                        })
+                        .map(|col| (col, None))
+                        .collect();
+                    schema.columns.extend(extras);
+                }
+            }
+        }
         tables.into_iter().collect()
     }
 
@@ -685,9 +716,16 @@ pub(crate) fn analyze_capped(
     // pre and post run files define no table, but they can write and read any
     let (hooks, mut files): (Vec<SqlFile>, Vec<SqlFile>) =
         files.into_iter().partition(|f| is_hook(&f.rel_path));
-    let file_count = files.len();
+    let extra_columns = meta::load_extra_columns(root);
 
     let parsed = parse_all(&files, &dialect, max_bytes);
+    let func_names_by_file: Vec<Vec<String>> =
+        parsed.iter().map(|p| p.functions.names.clone()).collect();
+    let file_count = files
+        .iter()
+        .zip(&parsed)
+        .filter(|(_, p)| !is_empty_file(p))
+        .count();
 
     let hook_parsed = parse_all(&hooks, &dialect, max_bytes);
 
@@ -712,7 +750,12 @@ pub(crate) fn analyze_capped(
         .map(|(p, base)| is_function_file(p) && referenced.contains_key(base))
         .collect();
     let mut counts: HashMap<&str, usize> = HashMap::new();
-    for (base, _) in base_names.iter().zip(&taken).filter(|(_, taken)| !**taken) {
+    for ((base, _), _) in base_names
+        .iter()
+        .zip(&taken)
+        .zip(&parsed)
+        .filter(|((_, taken), p)| !**taken && !is_empty_file(p))
+    {
         *counts.entry(base.as_str()).or_default() += 1;
     }
     let mut used: HashSet<String> = HashSet::new();
@@ -743,6 +786,7 @@ pub(crate) fn analyze_capped(
 
     let n = files.len();
     let hook_file_count = hooks.len();
+    let hook_files: Vec<String> = hooks.iter().map(|h| h.rel_path.clone()).collect();
     let mut table_shapes: BTreeMap<String, Shape> = BTreeMap::new();
     for file in parsed.iter().chain(&hook_parsed) {
         for (name, shape) in &file.shapes {
@@ -821,6 +865,10 @@ pub(crate) fn analyze_capped(
     }
 
     for (idx, (file, result)) in files.iter().zip(parsed).enumerate() {
+        if matches!(result.body, Ok(Body::Empty)) {
+            done[idx] = true;
+            continue;
+        }
         file_map.insert(
             file.id.clone(),
             (file.rel_path.clone(), file.abs_path.clone()),
@@ -831,6 +879,9 @@ pub(crate) fn analyze_capped(
         }
         let local = result.created;
         match result.body {
+            Ok(Body::Empty) => {
+                done[idx] = true;
+            }
             Ok(Body::Functions) => {
                 done[idx] = true;
                 functions.insert(file.id.clone());
@@ -903,6 +954,19 @@ pub(crate) fn analyze_capped(
             }
         }
     }
+
+    let udf_taints: Vec<(usize, usize, crate::udf_taint::UdfTaint)> = calls
+        .links
+        .iter()
+        .map(|&(function, caller)| {
+            let names: HashSet<String> = func_names_by_file[function].iter().cloned().collect();
+            let taint = match &pending_ast[caller] {
+                Some((ast, stmt)) => crate::udf_taint::analyze_udf_taint(ast, *stmt, &names),
+                None => crate::udf_taint::UdfTaint::All,
+            };
+            (function, caller, taint)
+        })
+        .collect();
 
     let mut schemas: Vec<Option<Arc<TableSchema>>> = vec![None; n];
     let mut dependents: Vec<Vec<usize>> = vec![Vec::new(); n];
@@ -1057,7 +1121,15 @@ pub(crate) fn analyze_capped(
             done[idx] = true;
             let file = &files_ref[idx];
             match result {
-                Ok(analyzed) => {
+                Ok(mut analyzed) => {
+                    if !extra_columns.is_empty() {
+                        apply_extra_columns(
+                            &file.id,
+                            &mut analyzed.columns,
+                            Some(Arc::make_mut(&mut analyzed.schema)),
+                            &extra_columns,
+                        );
+                    }
                     schemas[idx] = Some(analyzed.schema);
                     for src_id in analyzed.edges {
                         edge_set.insert((src_id, file.id.clone()));
@@ -1128,6 +1200,13 @@ pub(crate) fn analyze_capped(
             },
         );
     }
+    if !extra_columns.is_empty() {
+        for (id, table) in &mut tables {
+            if !functions.contains(id) && table.error.is_none() {
+                apply_extra_columns(id, &mut table.columns, None, &extra_columns);
+            }
+        }
+    }
 
     let mut write_gaps = HashMap::new();
     // certain only if nothing but the statement which defines a table writes it
@@ -1171,15 +1250,30 @@ pub(crate) fn analyze_capped(
         }
         write_gaps.insert(id.clone(), gap);
     }
-    // what a function reads is not traced into the columns of its callers
-    for &(function, caller) in &calls.links {
+    // what a function reads is traced only into the columns whose expressions invoke it
+    for (function, caller, taint) in udf_taints {
         let gap = format!(
             "calls a function of {}, which reads or may read tables",
             files[function].rel_path
         );
         if let Some(table) = tables.get_mut(&files[caller].id) {
-            for column in &mut table.columns {
-                column.unresolved.push(gap.clone());
+            match taint {
+                crate::udf_taint::UdfTaint::None => {}
+                crate::udf_taint::UdfTaint::All => {
+                    for column in &mut table.columns {
+                        column.unresolved.push(gap.clone());
+                    }
+                }
+                crate::udf_taint::UdfTaint::Columns { indices, names } => {
+                    for (idx, column) in table.columns.iter_mut().enumerate() {
+                        let hit = indices.contains(&idx)
+                            || names.contains(&column.name.to_lowercase())
+                            || (is_star(&column.name) && !names.is_empty());
+                        if hit {
+                            column.unresolved.push(gap.clone());
+                        }
+                    }
+                }
             }
         }
     }
@@ -1299,6 +1393,7 @@ pub(crate) fn analyze_capped(
             notebook_reads,
             notebook_gaps,
             hook_words,
+            hook_files,
             hook_file_count,
             hooks_by_last,
             error_tables,
@@ -1315,6 +1410,7 @@ pub(crate) fn analyze_capped(
             check_index: OnceLock::new(),
             shapes: table_shapes,
             open,
+            extra_columns,
         },
         summary,
     ))
@@ -1322,6 +1418,32 @@ pub(crate) fn analyze_capped(
 
 fn is_function_file(file: &ParsedFile) -> bool {
     matches!(file.body, Ok(Body::Functions))
+}
+
+fn is_empty_file(file: &ParsedFile) -> bool {
+    matches!(file.body, Ok(Body::Empty))
+}
+
+fn apply_extra_columns(
+    table_id: &str,
+    columns: &mut Vec<ColumnInfo>,
+    mut schema: Option<&mut TableSchema>,
+    extra: &meta::ExtraColumns,
+) {
+    for col in extra.matching(table_id) {
+        if !columns.iter().any(|c| c.name.eq_ignore_ascii_case(&col)) {
+            columns.push(ColumnInfo {
+                name: col.clone(),
+                sources: Vec::new(),
+                unresolved: Vec::new(),
+            });
+        }
+        if let Some(s) = schema.as_deref_mut()
+            && !s.columns.iter().any(|(c, _)| c.eq_ignore_ascii_case(&col))
+        {
+            s.columns.extend([(col, None)]);
+        }
+    }
 }
 
 /// Whether the table `id` is `name`, with or without a catalog.
@@ -1375,12 +1497,12 @@ fn match_by_path(
     let owned: HashSet<String> = base_names
         .iter()
         .zip(parsed)
-        .filter(|(_, p)| !is_function_file(p))
+        .filter(|(_, p)| !is_function_file(p) && !is_empty_file(p))
         .map(|(name, _)| name.clone())
         .collect();
     let mut by_path: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for (i, (file, p)) in files.iter().zip(parsed).enumerate() {
-        if p.base_name.is_some() || is_function_file(p) {
+        if p.base_name.is_some() || is_function_file(p) || is_empty_file(p) {
             continue;
         }
         let mut parts = file.rel_path.split('/');
@@ -1835,7 +1957,7 @@ fn parse_one(file: &SqlFile, dialect: &Dialect, max_bytes: u64) -> ParsedFile {
             false => dialect
                 .parse(&sql, ParserOptions::default())
                 .map(|parsed| with_selects(parsed, dialect))
-                .map_err(|e| e.to_string()),
+                .map_err(|e| meta::strip_ansi(&e.to_string())),
         };
         let (ast, statements) = match parsed {
             Ok(parsed) => parsed,
@@ -1858,6 +1980,17 @@ fn parse_one(file: &SqlFile, dialect: &Dialect, max_bytes: u64) -> ParsedFile {
                 };
             }
         };
+        if statements
+            .iter()
+            .flatten()
+            .all(|&s| ast.is(s, Kind::Semicolon))
+        {
+            return ParsedFile {
+                meta,
+                body: Ok(Body::Empty),
+                ..ParsedFile::error(String::new())
+            };
+        }
         let base_name = create_target_name(&ast, &statements);
         let fallback = file.id.clone();
         let found = defining(&ast, &statements, &fallback);
@@ -2582,7 +2715,7 @@ fn analyze_one(
         })
     })) {
         Ok(Ok(found)) => Ok(found.columns),
-        Ok(Err(err)) => Err(err.to_string()),
+        Ok(Err(err)) => Err(meta::strip_ansi(&err.to_string())),
         Err(payload) => Err(format!("panic: {}", panic_message(payload))),
     }
 }

@@ -2286,3 +2286,249 @@ fn a_pivot_of_many_lists_of_values_is_not_expanded() {
         assert_eq!(found.last().map(String::as_str), Some("*:?"), "{found:?}");
     }
 }
+
+#[test]
+fn parse_errors_strip_ansi_escape_codes() {
+    let (_dir, graph) = scan(
+        "strip-ansi",
+        &[(
+            "docs/bad.sql",
+            "SELECT list_filter([1, 2], lambda x: x > 1) FROM raw.items",
+        )],
+    );
+    let table = graph
+        .summaries()
+        .into_iter()
+        .find(|t| t.id == "bad")
+        .unwrap();
+    let err = table.error.unwrap();
+    assert!(
+        !err.contains('\x1b'),
+        "ANSI leaked into table error: {err:?}"
+    );
+    let summary = graph.codebase_summary();
+    assert_eq!(summary.errors, 1);
+    assert!(
+        !summary.error_tables[0].error.contains('\x1b'),
+        "ANSI leaked into summary error: {:?}",
+        summary.error_tables[0].error
+    );
+}
+
+#[test]
+fn table_reading_udf_taints_only_calling_columns() {
+    let (_dir, graph) = scan(
+        "udf-scoped-taint",
+        &[
+            (
+                "udfs/get_pg.sql",
+                "CREATE FUNCTION fabricks.get_pg(id INT) RETURNS INT \
+                 RETURN (SELECT MAX(product_group_id) FROM core.dim_article)",
+            ),
+            (
+                "core/fact_sales.sql",
+                "CREATE VIEW core.fact_sales AS \
+                 SELECT fact.order_id, fabricks.get_pg(fact.article_id) AS pg_id \
+                 FROM transf.fact_sales fact",
+            ),
+            (
+                "marts/sales_summary.sql",
+                "CREATE VIEW marts.sales_summary AS \
+                 SELECT order_id, pg_id FROM core.fact_sales",
+            ),
+            (
+                "core/filtered_sales.sql",
+                "CREATE VIEW core.filtered_sales AS \
+                 SELECT order_id, amount FROM transf.fact_sales \
+                 WHERE fabricks.get_pg(article_id) = 1",
+            ),
+            (
+                "core/cte_sales.sql",
+                "CREATE VIEW core.cte_sales AS \
+                 WITH enriched AS ( \
+                   SELECT order_id, fabricks.get_pg(article_id) AS pg_id FROM transf.fact_sales \
+                 ) \
+                 SELECT order_id, pg_id FROM enriched",
+            ),
+        ],
+    );
+    let trace_clean = graph.trace("core.fact_sales", "order_id").unwrap();
+    assert!(
+        trace_clean.steps[0].unresolved.is_empty(),
+        "clean column should stay resolved: {:?}",
+        trace_clean.steps[0].unresolved
+    );
+    let trace_down_clean = graph.trace("marts.sales_summary", "order_id").unwrap();
+    assert!(
+        trace_down_clean.steps[0].unresolved.is_empty(),
+        "downstream clean column should stay resolved: {:?}",
+        trace_down_clean.steps[0].unresolved
+    );
+    let trace_tainted = graph.trace("core.fact_sales", "pg_id").unwrap();
+    assert!(
+        trace_tainted.steps[0]
+            .unresolved
+            .iter()
+            .any(|u| u.contains("calls a function of")),
+        "calling column should be tainted: {:?}",
+        trace_tainted.steps[0].unresolved
+    );
+    let trace_down_tainted = graph.trace("marts.sales_summary", "pg_id").unwrap();
+    assert!(
+        !trace_down_tainted.steps[0].unresolved.is_empty(),
+        "downstream consumer of tainted column should stay unresolved"
+    );
+    for col in ["order_id", "amount"] {
+        let t = graph.trace("core.filtered_sales", col).unwrap();
+        assert!(
+            t.steps[0]
+                .unresolved
+                .iter()
+                .any(|u| u.contains("calls a function of")),
+            "WHERE UDF call should taint {col}: {:?}",
+            t.steps[0].unresolved
+        );
+    }
+    let cte_clean = graph.trace("core.cte_sales", "order_id").unwrap();
+    assert!(
+        cte_clean.steps[0].unresolved.is_empty(),
+        "CTE clean column should stay resolved: {:?}",
+        cte_clean.steps[0].unresolved
+    );
+    let cte_tainted = graph.trace("core.cte_sales", "pg_id").unwrap();
+    assert!(
+        cte_tainted.steps[0]
+            .unresolved
+            .iter()
+            .any(|u| u.contains("calls a function of")),
+        "CTE tainted column should stay unresolved: {:?}",
+        cte_tainted.steps[0].unresolved
+    );
+}
+
+#[test]
+fn extra_columns_from_meta_allow_framework_columns_in_check_and_lineage() {
+    let (_dir, graph) = scan(
+        "extra-columns",
+        &[
+            (
+                "lineage.meta.toml",
+                "[_columns]\n\"transf.scd2_*\" = [\"__is_current\", \"__valid_from\"]\n",
+            ),
+            (
+                "transf/scd2_article.sql",
+                "CREATE VIEW transf.scd2_article AS SELECT id, name FROM raw.article",
+            ),
+            (
+                "marts/active_article.sql",
+                "CREATE VIEW marts.active_article AS \
+                 SELECT id, name, __is_current FROM transf.scd2_article WHERE __is_current = true",
+            ),
+        ],
+    );
+    let dialect = ferrosql::dialects::Dialect::get_or_raise("databricks").unwrap();
+    let ok = graph.check_sql(
+        "SELECT id, __is_current, __valid_from FROM transf.scd2_article WHERE __is_current = true",
+        &dialect,
+    );
+    assert!(ok.is_empty(), "unexpected diagnostics: {ok:?}");
+    let bad = graph.check_sql("SELECT __nope FROM transf.scd2_article", &dialect);
+    assert_eq!(bad.len(), 1, "expected unknown_column for __nope: {bad:?}");
+    assert_eq!(bad[0].kind.as_str(), "unknown_column");
+
+    let trace = graph.trace("marts.active_article", "__is_current").unwrap();
+    assert!(
+        trace.steps[0].unresolved.is_empty(),
+        "extra column lineage should resolve cleanly: {:?}",
+        trace.steps[0].unresolved
+    );
+}
+
+#[test]
+fn empty_and_comment_only_sql_files_do_not_count_as_parse_errors() {
+    let (_dir, graph) = scan(
+        "empty-sql",
+        &[
+            ("a/empty.sql", ""),
+            ("a/whitespace.sql", "   \n\t\n  "),
+            ("a/comments.sql", "-- just a comment\n/* block */\n;\n"),
+            ("a/real.sql", "CREATE VIEW marts.real AS SELECT 1 AS id"),
+        ],
+    );
+    let summary = graph.codebase_summary();
+    assert_eq!(summary.errors, 0);
+    assert_eq!(summary.coverage.parse_errors, 0);
+    assert!(summary.coverage.complete);
+    assert_eq!(summary.tables, 1);
+    assert_eq!(graph.summaries()[0].id, "marts.real");
+}
+
+#[test]
+fn notebook_parameterized_sql_and_is_delta_table() {
+    let nb = notebook(&[
+        "retrieval_df = spark.sql(\"\"\"\n\
+         SELECT c.id FROM core.dim_customer c\n\
+         WHERE c.id = {debug_customer_id}\n\
+         \"\"\", debug_customer_id=debug_customer_id or \"0\")",
+        "spark.sql(\"SELECT c.id FROM core.dim_customer c JOIN {df} ON c.id = {df}.id\", df=other)",
+        "if DeltaTable.isDeltaTable(spark, table_uri):\n    pass",
+    ]);
+    let (_dir, graph) = scan(
+        "notebook-params",
+        &[
+            (
+                "core/dim_customer.sql",
+                "CREATE VIEW core.dim_customer AS SELECT 1 AS id",
+            ),
+            ("nb.ipynb", &nb),
+        ],
+    );
+    let (used, _) = notebooks_of(&graph, "core.dim_customer");
+    assert!(used.contains(&"nb.ipynb#1".to_owned()), "{used:?}");
+    assert!(used.contains(&"nb.ipynb#2".to_owned()), "{used:?}");
+    let gaps = graph.notebook_gaps();
+    assert_eq!(
+        gaps.len(),
+        1,
+        "expected only the {{df}} placeholder gap: {gaps:?}"
+    );
+    assert_eq!(gaps[0].cell, Some(2));
+    assert!(gaps[0].reason.contains("placeholder"), "{gaps:?}");
+
+    // Pure parameterized query + isDeltaTable has zero gaps.
+    let clean_nb = notebook(&[
+        "retrieval_df = spark.sql(\"\"\"\n\
+         SELECT c.id FROM core.dim_customer c\n\
+         WHERE c.id = {debug_customer_id}\n\
+         \"\"\", debug_customer_id=debug_customer_id or \"0\")",
+        "if DeltaTable.isDeltaTable(spark, table_uri):\n    pass",
+    ]);
+    let (_dir2, clean_graph) = scan(
+        "notebook-params-clean",
+        &[
+            (
+                "core/dim_customer.sql",
+                "CREATE VIEW core.dim_customer AS SELECT 1 AS id",
+            ),
+            ("clean.ipynb", &clean_nb),
+        ],
+    );
+    assert_eq!(clean_graph.coverage().notebook_gaps, 0);
+    assert!(clean_graph.coverage().complete);
+
+    // Non-read DeltaTable.forPath still emits a gap, but only once per line (not twice).
+    let dedup_nb = notebook(&["if DeltaTable.forPath(spark, table_uri):\n    pass"]);
+    let (_dir3, dedup_graph) = scan(
+        "notebook-dedup-line",
+        &[
+            ("core/a.sql", "CREATE VIEW core.a AS SELECT 1 AS id"),
+            ("dedup.ipynb", &dedup_nb),
+        ],
+    );
+    assert_eq!(
+        dedup_graph.notebook_gaps().len(),
+        1,
+        "expected 1 deduplicated gap per line: {:?}",
+        dedup_graph.notebook_gaps()
+    );
+}

@@ -334,7 +334,7 @@ tables they read. Check `unresolved`, `used_by_unknown`, `coverage`, and consume
 before dropping or renaming a column.
 
 ```sh
-uvx ferrosql@1.0.0 lineage path/to/sql
+uvx ferrosql lineage path/to/sql
 # from a checkout of this repository (needs Rust):
 cargo run --release -p ferrosql-lineage -- examples/lineage/jaffle_shop
 ```
@@ -349,10 +349,11 @@ password.
 
 ### Use it from a coding agent
 
-The repository is a plugin with a read-only MCP server (`tables`, `lineage`, `trace`, `impact`,
-`search`, `summary`, `sql`, `duplicates`, `check`, `optimize`, `transpile`) and an `optimize-sql`
-skill. It needs [uv](https://docs.astral.sh/uv/). Start the agent in your SQL folder: the server
-scans the folder it is started in.
+The repository includes a plugin with a read-only MCP server (`tables`, `lineage`, `trace`, `impact`,
+`search`, `summary`, `sql`, `duplicates`, `check`, `optimize`, `reload`, `transpile`) and an
+`optimize-sql` skill. It needs [uv](https://docs.astral.sh/uv/). The server resolves the workspace
+folder from MCP `roots/list` (and refreshes on `notifications/roots/list_changed`), falling back to
+the working directory it is started in.
 
 ```bash
 # Claude Code
@@ -362,10 +363,10 @@ claude plugin marketplace add https://github.com/bmsuisse/ferrosql.git && claude
 codex plugin marketplace add https://github.com/bmsuisse/ferrosql.git && codex plugin add ferrosql@ferrosql
 
 # Antigravity (agy)
-agy plugin install https://github.com/bmsuisse/ferrosql.git
+git clone --depth 1 https://github.com/bmsuisse/ferrosql.git && agy plugin install ./ferrosql/plugin
 
-# Any other MCP client: a stdio server
-uvx ferrosql@1.0.0 lineage mcp /path/to/sql
+# Any other MCP client: a stdio server (folder is optional when the client supports roots/list)
+uvx ferrosql lineage mcp /path/to/sql
 ```
 
 Then ask, for example: "Where does `marts.customers.customer_lifetime_value` come from?" or

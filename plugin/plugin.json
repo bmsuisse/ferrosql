@@ -1,7 +1,7 @@
 {
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "ferrosql",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Table and column lineage, duplicate SQL and transpiling for a folder of SQL files.",
   "author": {
     "name": "ferrosql contributors"
@@ -9,5 +9,10 @@
   "repository": "https://github.com/bmsuisse/ferrosql",
   "license": "MIT",
   "displayName": "ferrosql",
-  "skills": "./plugin/skills"
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Summarize this SQL codebase and check static-analysis coverage",
+    "Trace where a column comes from and what breaks if I rename it",
+    "Find duplicated CTEs and subqueries across SQL files"
+  ]
 }

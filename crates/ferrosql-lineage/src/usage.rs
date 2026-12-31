@@ -98,6 +98,17 @@ pub(crate) fn all_used_by(
     table: &str,
     column: &str,
 ) -> (Vec<UsedBy>, Vec<UsedByUnknown>) {
+    let (used, mut specific, global) = all_used_by_split(graph, table, column);
+    specific.extend(global);
+    (used, specific)
+}
+
+/// Like [`all_used_by`], keeping table/column-specific unknowns separate from global repo-wide gaps.
+pub(crate) fn all_used_by_split(
+    graph: &LineageGraph,
+    table: &str,
+    column: &str,
+) -> (Vec<UsedBy>, Vec<UsedByUnknown>, Vec<UsedByUnknown>) {
     let mut used = Vec::new();
     let mut unknown = Vec::new();
     let readers: BTreeSet<&String> = graph
@@ -174,13 +185,25 @@ pub(crate) fn all_used_by(
             }
         }
     }
-    unknown.extend(table_unknown(graph, table));
-    (used, unknown)
+    let (specific, global) = table_unknown_split(graph, table);
+    unknown.extend(specific);
+    (used, unknown, global)
 }
 
 /// What may read any column of `table`: it is the same for every column, and has no expression.
+/// Table-specific unknowns come before repo-wide error tables and notebook gaps so caps never hide them.
 pub(crate) fn table_unknown(graph: &LineageGraph, table: &str) -> Vec<UsedByUnknown> {
-    let mut unknown = Vec::new();
+    let (mut specific, global) = table_unknown_split(graph, table);
+    specific.extend(global);
+    specific
+}
+
+pub(crate) fn table_unknown_split(
+    graph: &LineageGraph,
+    table: &str,
+) -> (Vec<UsedByUnknown>, Vec<UsedByUnknown>) {
+    let mut specific = Vec::new();
+    let mut global = Vec::new();
     let file_of = |id: &str| graph.table(id).and_then(|t| t.file.clone());
     let readers: BTreeSet<&String> = graph
         .direct_downstream(table)
@@ -198,7 +221,7 @@ pub(crate) fn table_unknown(graph: &LineageGraph, table: &str) -> Vec<UsedByUnkn
         }
         if let Some(reason) = &file_usage(graph, reader).failed {
             failed.insert(reader.as_str());
-            unknown.push(UsedByUnknown {
+            specific.push(UsedByUnknown {
                 cell: None,
                 table: reader.clone(),
                 file,
@@ -207,9 +230,9 @@ pub(crate) fn table_unknown(graph: &LineageGraph, table: &str) -> Vec<UsedByUnkn
             });
         }
     }
-    unknown.extend(unlinked_unknown(graph, table));
+    specific.extend(unlinked_unknown(graph, table));
     for file in graph.hooks_naming(table) {
-        unknown.push(UsedByUnknown {
+        specific.push(UsedByUnknown {
             cell: None,
             table: String::new(),
             file: file.clone(),
@@ -219,7 +242,7 @@ pub(crate) fn table_unknown(graph: &LineageGraph, table: &str) -> Vec<UsedByUnkn
     }
     for (reader, name) in graph.mentioned_as_other(table) {
         if let Some(file) = file_of(reader) {
-            unknown.push(UsedByUnknown {
+            specific.push(UsedByUnknown {
                 cell: None,
                 table: reader.clone(),
                 file,
@@ -228,11 +251,12 @@ pub(crate) fn table_unknown(graph: &LineageGraph, table: &str) -> Vec<UsedByUnkn
             });
         }
     }
+    specific.extend(graph.notebooks_reading(table).iter().map(notebook_unknown));
     for (id, file, why) in graph.error_tables() {
         if id == table || failed.contains(id.as_str()) {
             continue;
         }
-        unknown.push(UsedByUnknown {
+        global.push(UsedByUnknown {
             cell: None,
             table: id.clone(),
             file: file.clone().unwrap_or_default(),
@@ -240,9 +264,8 @@ pub(crate) fn table_unknown(graph: &LineageGraph, table: &str) -> Vec<UsedByUnkn
             reason: why.clone(),
         });
     }
-    unknown.extend(graph.notebooks_reading(table).iter().map(notebook_unknown));
-    unknown.extend(graph.notebook_gaps().iter().map(notebook_unknown));
-    unknown
+    global.extend(graph.notebook_gaps().iter().map(notebook_unknown));
+    (specific, global)
 }
 
 /// A notebook as what may read a column: which columns it reads is not followed. A notebook is
@@ -403,7 +426,7 @@ fn analyze_usage(graph: &LineageGraph, id: &str) -> Result<FileUsage, String> {
     let (mut ast, statements) = dialect
         .parse(&sql, ParserOptions::default())
         .map(|parsed| analyze::with_selects(parsed, &dialect))
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| meta::strip_ansi(&e.to_string()))?;
     // a file without a defining query is reported as failed, unless it only creates functions
     let defining = if graph.is_function_file(id) {
         None
@@ -535,9 +558,10 @@ fn analyze_usage(graph: &LineageGraph, id: &str) -> Result<FileUsage, String> {
         let found = match found {
             Ok(found) if found.columns.len() == reads.len() => found,
             other => {
-                let reason = other
-                    .err()
-                    .map_or_else(|| "columns not resolved".to_owned(), |e| e.to_string());
+                let reason = other.err().map_or_else(
+                    || "columns not resolved".to_owned(),
+                    |e| meta::strip_ansi(&e.to_string()),
+                );
                 for r in reads {
                     for name in names_of(&ast, r.column) {
                         usage
