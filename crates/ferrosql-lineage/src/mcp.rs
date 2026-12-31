@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 
 use ferrosql::ast::{Ast, Kind, NodeId};
 use ferrosql::dialects::Dialect;
@@ -14,12 +15,14 @@ use ferrosql::partial_lineage::TableSchema;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{CallToolResult, ContentBlock};
-use rmcp::{ServerHandler, ServiceExt, tool, tool_handler, tool_router};
+use rmcp::service::NotificationContext;
+use rmcp::{Peer, RoleServer, ServerHandler, ServiceExt, tool, tool_handler, tool_router};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::analyze::{self, ColumnSource, LineageGraph, TableSummary};
+use crate::analyze::{self, ColumnSource, LineageGraph, Summary, TableSummary};
 use crate::index::{MAX_IMPACT_ENTRIES, next_offset, page};
+use crate::mcp_roots::{self, FolderSource};
 use crate::trace::find_column;
 use crate::usage::{self, UsedBy, UsedByUnknown};
 
@@ -98,8 +101,8 @@ struct DuplicatesParams {
 
 #[derive(Deserialize, JsonSchema)]
 struct SummaryParams {
-    /// Entries of `error_tables`, `ambiguous_names` and `notebook_gaps` to skip: pass `next_offset` of the previous
-    /// answer.
+    /// Entries of `error_tables`, `ambiguous_names`, `write_gaps`, `hook_files` and `notebook_gaps`
+    /// to skip: pass `next_offset` of the previous answer.
     #[serde(default)]
     offset: Option<usize>,
 }
@@ -174,6 +177,18 @@ struct OptimizeResponse {
     dialect: String,
     sql: String,
     truncated: bool,
+}
+
+#[derive(Serialize)]
+struct ReloadResponse {
+    folder: String,
+    dialect: String,
+    files: usize,
+    tables: usize,
+    columns: usize,
+    unresolved: usize,
+    errors: usize,
+    seconds: f64,
 }
 
 #[derive(Serialize)]
@@ -254,6 +269,7 @@ struct DuplicateOccurrence {
 struct DuplicateGroup {
     files: usize,
     sql: String,
+    sql_truncated: bool,
     total_occurrences: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     next_occurrence_offset: Option<usize>,
@@ -311,30 +327,21 @@ struct PathCollector {
     steps: usize,
 }
 
-pub struct LineageMcp {
+struct GraphState {
+    folder: Option<PathBuf>,
     graph: LineageGraph,
     optimizer: Optimizer,
     duplicates: Arc<OnceLock<Vec<DuplicateGroup>>>,
-    tool_router: ToolRouter<Self>,
 }
 
-impl LineageMcp {
-    pub fn new(graph: LineageGraph) -> Self {
+impl GraphState {
+    fn new(graph: LineageGraph, folder: Option<PathBuf>) -> Self {
         Self {
+            folder,
             graph,
             optimizer: Optimizer::default(),
             duplicates: Arc::new(OnceLock::new()),
-            tool_router: Self::tool_router(),
         }
-    }
-
-    pub fn from_folder(folder: &Path) -> Result<Self, String> {
-        Self::from_folder_with_dialect(folder, analyze::DEFAULT_DIALECT)
-    }
-
-    pub fn from_folder_with_dialect(folder: &Path, dialect: &str) -> Result<Self, String> {
-        let (graph, _) = analyze::analyze_with_dialect(folder, dialect)?;
-        Ok(Self::new(graph))
     }
 
     fn neighbors(&self, table: &str, column: &str, dir: Direction) -> Vec<ColumnSource> {
@@ -482,6 +489,165 @@ impl LineageMcp {
         files.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
         Some((dialect, files))
     }
+}
+
+struct McpState {
+    source: FolderSource,
+    dialect: String,
+    current: RwLock<Option<Arc<GraphState>>>,
+    scan_lock: tokio::sync::Mutex<()>,
+    reloading: AtomicBool,
+    roots_dirty: AtomicBool,
+}
+
+struct FlagGuard<'a>(&'a AtomicBool);
+
+impl Drop for FlagGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+pub struct LineageMcp {
+    state: Arc<McpState>,
+    tool_router: ToolRouter<Self>,
+}
+
+impl LineageMcp {
+    pub fn new(graph: LineageGraph) -> Self {
+        let dialect = graph.dialect().to_owned();
+        let initial = Arc::new(GraphState::new(graph, None));
+        Self {
+            state: Arc::new(McpState {
+                source: FolderSource::Static,
+                dialect,
+                current: RwLock::new(Some(initial)),
+                scan_lock: tokio::sync::Mutex::new(()),
+                reloading: AtomicBool::new(false),
+                roots_dirty: AtomicBool::new(false),
+            }),
+            tool_router: Self::tool_router(),
+        }
+    }
+
+    fn deferred(source: FolderSource, dialect: String) -> Self {
+        Self {
+            state: Arc::new(McpState {
+                source,
+                dialect,
+                current: RwLock::new(None),
+                scan_lock: tokio::sync::Mutex::new(()),
+                reloading: AtomicBool::new(false),
+                roots_dirty: AtomicBool::new(false),
+            }),
+            tool_router: Self::tool_router(),
+        }
+    }
+
+    pub fn from_folder(folder: &Path) -> Result<Self, String> {
+        Self::from_folder_with_dialect(folder, analyze::DEFAULT_DIALECT)
+    }
+
+    pub fn from_folder_with_dialect(folder: &Path, dialect: &str) -> Result<Self, String> {
+        let canon = canonical_dir(folder)?;
+        let (graph, _) = analyze::analyze_with_dialect(&canon, dialect)?;
+        let dialect = graph.dialect().to_owned();
+        let initial = Arc::new(GraphState::new(graph, Some(canon.clone())));
+        Ok(Self {
+            state: Arc::new(McpState {
+                source: FolderSource::Fixed(canon),
+                dialect,
+                current: RwLock::new(Some(initial)),
+                scan_lock: tokio::sync::Mutex::new(()),
+                reloading: AtomicBool::new(false),
+                roots_dirty: AtomicBool::new(false),
+            }),
+            tool_router: Self::tool_router(),
+        })
+    }
+
+    fn current_graph(&self) -> Option<Arc<GraphState>> {
+        self.state
+            .current
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    async fn scan_and_install(
+        &self,
+        folder: PathBuf,
+    ) -> Result<(Arc<GraphState>, Summary), String> {
+        let dialect = self.state.dialect.clone();
+        let scan_folder = folder.clone();
+        let (graph, summary) = tokio::task::spawn_blocking(move || {
+            analyze::analyze_with_dialect(&scan_folder, &dialect)
+        })
+        .await
+        .map_err(|e| format!("failed to scan folder {}: {e}", folder.display()))??;
+        eprintln!(
+            "ferrosql-lineage mcp: dialect={} files={} tables={} columns={} unresolved={} errors={} seconds={:.2}",
+            graph.dialect(),
+            summary.files,
+            summary.tables,
+            summary.columns,
+            summary.unresolved,
+            summary.errors,
+            summary.seconds
+        );
+        let next = Arc::new(GraphState::new(graph, Some(folder)));
+        *self
+            .state
+            .current
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&next));
+        Ok((next, summary))
+    }
+
+    async fn ensure_loaded(
+        &self,
+        peer: Option<&Peer<RoleServer>>,
+    ) -> Result<Arc<GraphState>, String> {
+        if !self.state.roots_dirty.load(Ordering::Acquire)
+            && let Some(state) = self.current_graph()
+        {
+            return Ok(state);
+        }
+        let _guard = self.state.scan_lock.lock().await;
+        if !self.state.roots_dirty.load(Ordering::Acquire)
+            && let Some(state) = self.current_graph()
+        {
+            return Ok(state);
+        }
+        let folder = mcp_roots::resolve_folder(&self.state.source, peer).await?;
+        let was_dirty = self.state.roots_dirty.swap(false, Ordering::AcqRel);
+        if was_dirty
+            && let Some(existing) = self.current_graph()
+            && existing.folder.as_deref() == Some(folder.as_path())
+        {
+            return Ok(existing);
+        }
+        self.scan_and_install(folder).await.map(|(state, _)| state)
+    }
+
+    async fn refresh_from_roots(&self, peer: &Peer<RoleServer>) {
+        if !matches!(self.state.source, FolderSource::Auto { .. }) {
+            return;
+        }
+        self.state.roots_dirty.store(true, Ordering::Release);
+        let _dirty = FlagGuard(&self.state.roots_dirty);
+        let _guard = self.state.scan_lock.lock().await;
+        let Ok(folder) = mcp_roots::resolve_folder(&self.state.source, Some(peer)).await else {
+            return;
+        };
+        let unchanged = self
+            .current_graph()
+            .and_then(|g| g.folder.clone())
+            .is_some_and(|existing| existing == folder);
+        if !unchanged {
+            let _ = self.scan_and_install(folder).await;
+        }
+    }
 
     fn compute_duplicates(
         dialect: &Dialect,
@@ -512,10 +678,11 @@ impl LineageMcp {
                 if file_count < 2 {
                     return None;
                 }
-                let (capped, _) = truncate_utf8(&sql, MAX_DUP_SQL_BYTES);
+                let (capped, sql_truncated) = truncate_utf8(&sql, MAX_DUP_SQL_BYTES);
                 Some(DuplicateGroup {
                     files: file_count,
                     sql: capped.to_owned(),
+                    sql_truncated,
                     total_occurrences: occs.len(),
                     next_occurrence_offset: None,
                     occurrences: occs,
@@ -544,7 +711,15 @@ impl LineageMcp {
             open_world_hint = false
         )
     )]
-    fn tables(&self, Parameters(params): Parameters<TablesParams>) -> CallToolResult {
+    async fn tables(
+        &self,
+        peer: Peer<RoleServer>,
+        Parameters(params): Parameters<TablesParams>,
+    ) -> CallToolResult {
+        let state = match self.ensure_loaded(Some(&peer)).await {
+            Ok(state) => state,
+            Err(err) => return tool_error(err),
+        };
         let limit = params
             .limit
             .unwrap_or(DEFAULT_TABLES_LIMIT)
@@ -558,7 +733,7 @@ impl LineageMcp {
             .map(str::to_lowercase);
 
         let mut matched = Vec::new();
-        for t in self.graph.summaries() {
+        for t in state.graph.summaries() {
             if let Some(q) = &needle
                 && !t.id.to_lowercase().contains(q)
                 && !t.layer.to_lowercase().contains(q)
@@ -601,15 +776,23 @@ impl LineageMcp {
             open_world_hint = false
         )
     )]
-    fn lineage(&self, Parameters(params): Parameters<LineageParams>) -> CallToolResult {
-        let Some(table) = self.graph.table(&params.table) else {
-            return tool_error(self.unknown_table(&params.table));
+    async fn lineage(
+        &self,
+        peer: Peer<RoleServer>,
+        Parameters(params): Parameters<LineageParams>,
+    ) -> CallToolResult {
+        let state = match self.ensure_loaded(Some(&peer)).await {
+            Ok(state) => state,
+            Err(err) => return tool_error(err),
+        };
+        let Some(table) = state.graph.table(&params.table) else {
+            return tool_error(state.unknown_table(&params.table));
         };
 
         if let Some(col_name) = params.column.as_deref() {
             let Some(col) = find_column(table, col_name)
                 .cloned()
-                .or_else(|| usage::unlisted_column(&self.graph, &table.id, col_name))
+                .or_else(|| usage::unlisted_column(&state.graph, &table.id, col_name))
             else {
                 return tool_error(format!(
                     "unknown column '{}' on table '{}'",
@@ -618,10 +801,11 @@ impl LineageMcp {
             };
             let max = MAX_PATHS_COLUMN;
             let (upstream_paths, up_trunc) =
-                self.collect_paths(&table.id, &col.name, Direction::Upstream, max);
+                state.collect_paths(&table.id, &col.name, Direction::Upstream, max);
             let (downstream_paths, down_trunc) =
-                self.collect_paths(&table.id, &col.name, Direction::Downstream, max);
-            let (used_by, used_by_unknown, cut) = usage::used_by(&self.graph, &table.id, &col.name);
+                state.collect_paths(&table.id, &col.name, Direction::Downstream, max);
+            let (used_by, used_by_unknown, cut) =
+                usage::used_by(&state.graph, &table.id, &col.name);
             let mut resp = ColumnLineageResponse {
                 used_by,
                 used_by_unknown,
@@ -649,7 +833,7 @@ impl LineageMcp {
 
         let mut upstream_tables = BTreeSet::new();
         let mut downstream_tables = BTreeSet::new();
-        if let Some(hood) = self.graph.neighborhood(&table.id, 1, 1) {
+        if let Some(hood) = state.graph.neighborhood(&table.id, 1, 1) {
             for edge in hood.edges {
                 if edge.to == table.id {
                     upstream_tables.insert(edge.from.clone());
@@ -661,7 +845,7 @@ impl LineageMcp {
         }
 
         let max = MAX_PATHS_TABLE;
-        let mut shared = usage::table_unknown(&self.graph, &table.id);
+        let mut shared = usage::table_unknown(&state.graph, &table.id);
         let mut truncated = shared.len() > usage::MAX_USES;
         shared.truncate(usage::MAX_USES);
         let offset = params.offset.unwrap_or(0);
@@ -672,12 +856,12 @@ impl LineageMcp {
             .take(MAX_IMPACT_ENTRIES)
             .map(|col| {
                 let (upstream_paths, up_t) =
-                    self.collect_paths(&table.id, &col.name, Direction::Upstream, max);
+                    state.collect_paths(&table.id, &col.name, Direction::Upstream, max);
                 let (downstream_paths, down_t) =
-                    self.collect_paths(&table.id, &col.name, Direction::Downstream, max);
+                    state.collect_paths(&table.id, &col.name, Direction::Downstream, max);
                 truncated |= up_t || down_t;
                 let (used_by, mut used_by_unknown, cut) =
-                    usage::used_by(&self.graph, &table.id, &col.name);
+                    usage::used_by(&state.graph, &table.id, &col.name);
                 truncated |= cut;
                 used_by_unknown.retain(|u| !shared.contains(u));
                 ColumnSummaryLineage {
@@ -729,8 +913,16 @@ impl LineageMcp {
             open_world_hint = false
         )
     )]
-    fn trace(&self, Parameters(params): Parameters<TraceParams>) -> CallToolResult {
-        match self.graph.trace(&params.table, &params.column) {
+    async fn trace(
+        &self,
+        peer: Peer<RoleServer>,
+        Parameters(params): Parameters<TraceParams>,
+    ) -> CallToolResult {
+        let state = match self.ensure_loaded(Some(&peer)).await {
+            Ok(state) => state,
+            Err(err) => return tool_error(err),
+        };
+        match state.graph.trace(&params.table, &params.column) {
             Ok(mut resp) => {
                 let text = fit_json(&mut resp, |r| {
                     if r.steps.len() > 1 {
@@ -759,15 +951,23 @@ impl LineageMcp {
             open_world_hint = false
         )
     )]
-    async fn sql(&self, Parameters(params): Parameters<SqlParams>) -> CallToolResult {
-        let Some((rel, abs)) = self.graph.sql_file(&params.table) else {
-            return if self.graph.table(&params.table).is_some() {
+    async fn sql(
+        &self,
+        peer: Peer<RoleServer>,
+        Parameters(params): Parameters<SqlParams>,
+    ) -> CallToolResult {
+        let state = match self.ensure_loaded(Some(&peer)).await {
+            Ok(state) => state,
+            Err(err) => return tool_error(err),
+        };
+        let Some((rel, abs)) = state.graph.sql_file(&params.table) else {
+            return if state.graph.table(&params.table).is_some() {
                 tool_error(format!(
                     "table '{}' is an external source with no SQL file",
                     params.table
                 ))
             } else {
-                tool_error(self.unknown_table(&params.table))
+                tool_error(state.unknown_table(&params.table))
             };
         };
         let text = match tokio::fs::read_to_string(abs).await {
@@ -795,14 +995,22 @@ impl LineageMcp {
             open_world_hint = false
         )
     )]
-    async fn duplicates(&self, Parameters(params): Parameters<DuplicatesParams>) -> CallToolResult {
+    async fn duplicates(
+        &self,
+        peer: Peer<RoleServer>,
+        Parameters(params): Parameters<DuplicatesParams>,
+    ) -> CallToolResult {
+        let state = match self.ensure_loaded(Some(&peer)).await {
+            Ok(state) => state,
+            Err(err) => return tool_error(err),
+        };
         let limit = params
             .limit
             .unwrap_or(DEFAULT_DUPLICATES_LIMIT)
             .clamp(1, MAX_DUPLICATES_LIMIT);
-        if self.duplicates.get().is_none() {
-            let cache = Arc::clone(&self.duplicates);
-            let inputs = self.duplicate_inputs();
+        if state.duplicates.get().is_none() {
+            let cache = Arc::clone(&state.duplicates);
+            let inputs = state.duplicate_inputs();
             let init = tokio::task::spawn_blocking(move || {
                 cache.get_or_init(|| match inputs {
                     Some((dialect, files)) => Self::compute_duplicates(&dialect, &files),
@@ -814,7 +1022,7 @@ impl LineageMcp {
                 return tool_error("failed to compute duplicate queries".to_owned());
             }
         }
-        let Some(all) = self.duplicates.get() else {
+        let Some(all) = state.duplicates.get() else {
             return tool_error("failed to compute duplicate queries".to_owned());
         };
         let total = all.len();
@@ -852,7 +1060,7 @@ impl LineageMcp {
     }
 
     #[tool(
-        description = "High-level codebase summary: counts by layer, total tables/edges/columns/unresolved/errors, root sources, leaf tables, top upstream/downstream hubs, tables with parse errors, names which may mean several tables (`ambiguous_names`), and static-analysis `coverage` (`parse_errors`, `write_gaps`, `hook_files`, `ambiguous_names`, `notebook_gaps`, `notebooks_not_read`, `notebooks_unresolved`, `complete`). `errors` and `coverage.ambiguous_names` count all of the two lists; while `next_offset` is present, call again with it as `offset`.",
+        description = "High-level codebase summary: counts by layer, total tables/edges/columns/unresolved/errors, root sources, leaf tables, top upstream/downstream hubs, tables with parse errors, names which may mean several tables (`ambiguous_names`), `write_gaps`, `hook_files`, `notebook_gaps`, and static-analysis `coverage` (`parse_errors`, `write_gaps`, `hook_files`, `ambiguous_names`, `notebook_gaps`, `notebooks_not_read`, `notebooks_unresolved`, `complete`). While `next_offset` is present, call again with it as `offset`.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -860,10 +1068,37 @@ impl LineageMcp {
             open_world_hint = false
         )
     )]
-    fn summary(&self, Parameters(params): Parameters<SummaryParams>) -> CallToolResult {
-        let mut resp = self.graph.codebase_summary();
+    async fn summary(
+        &self,
+        peer: Peer<RoleServer>,
+        Parameters(params): Parameters<SummaryParams>,
+    ) -> CallToolResult {
+        let state = match self.ensure_loaded(Some(&peer)).await {
+            Ok(state) => state,
+            Err(err) => return tool_error(err),
+        };
+        let mut resp = state.graph.codebase_summary();
         resp.page(params.offset.unwrap_or(0));
-        ok_json(&resp)
+        let text = fit_json(&mut resp, |r| {
+            let lengths = [
+                r.error_tables.len(),
+                r.ambiguous_names.len(),
+                r.write_gaps.len(),
+                r.hook_files.len(),
+                r.notebook_gaps.len(),
+            ];
+            let Some(len) = shorter(&lengths) else {
+                return false;
+            };
+            r.error_tables.truncate(len);
+            r.ambiguous_names.truncate(len);
+            r.write_gaps.truncate(len);
+            r.hook_files.truncate(len);
+            r.notebook_gaps.truncate(len);
+            r.mark_page();
+            true
+        });
+        ok_text(text)
     }
 
     #[tool(
@@ -875,12 +1110,20 @@ impl LineageMcp {
             open_world_hint = false
         )
     )]
-    fn impact(&self, Parameters(params): Parameters<ImpactParams>) -> CallToolResult {
-        let Some(table) = self.graph.table(&params.table) else {
-            return tool_error(self.unknown_table(&params.table));
+    async fn impact(
+        &self,
+        peer: Peer<RoleServer>,
+        Parameters(params): Parameters<ImpactParams>,
+    ) -> CallToolResult {
+        let state = match self.ensure_loaded(Some(&peer)).await {
+            Ok(state) => state,
+            Err(err) => return tool_error(err),
+        };
+        let Some(table) = state.graph.table(&params.table) else {
+            return tool_error(state.unknown_table(&params.table));
         };
         let depth = params.max_depth.unwrap_or(16).clamp(1, 32);
-        let Some(mut resp) = self
+        let Some(mut resp) = state
             .graph
             .impact(&table.id, params.column.as_deref(), depth)
         else {
@@ -924,10 +1167,18 @@ impl LineageMcp {
             open_world_hint = false
         )
     )]
-    fn search(&self, Parameters(params): Parameters<SearchParams>) -> CallToolResult {
+    async fn search(
+        &self,
+        peer: Peer<RoleServer>,
+        Parameters(params): Parameters<SearchParams>,
+    ) -> CallToolResult {
+        let state = match self.ensure_loaded(Some(&peer)).await {
+            Ok(state) => state,
+            Err(err) => return tool_error(err),
+        };
         let limit = params.limit.unwrap_or(25).clamp(1, 100);
         let offset = params.offset.unwrap_or(0);
-        let mut resp = self.graph.search(&params.query, offset, limit);
+        let mut resp = state.graph.search(&params.query, offset, limit);
         let text = fit_json(&mut resp, |r| {
             let Some(len) = shorter(&[r.sql.len(), r.columns.len(), r.tables.len()]) else {
                 return false;
@@ -950,12 +1201,20 @@ impl LineageMcp {
             open_world_hint = false
         )
     )]
-    fn optimize(&self, Parameters(params): Parameters<OptimizeParams>) -> CallToolResult {
-        let dialect_name = self.graph.dialect_or(params.dialect.as_deref()).to_owned();
+    async fn optimize(
+        &self,
+        peer: Peer<RoleServer>,
+        Parameters(params): Parameters<OptimizeParams>,
+    ) -> CallToolResult {
+        let state = match self.ensure_loaded(Some(&peer)).await {
+            Ok(state) => state,
+            Err(err) => return tool_error(err),
+        };
+        let dialect_name = state.graph.dialect_or(params.dialect.as_deref()).to_owned();
         let pretty = params.pretty.unwrap_or(false);
-        let found = self
+        let found = state
             .optimizer
-            .run(&self.graph, &dialect_name, &params.sql, pretty);
+            .run(&state.graph, &dialect_name, &params.sql, pretty);
         let sql = match found {
             Ok(sql) => sql,
             Err(err) => return tool_error(err),
@@ -969,6 +1228,19 @@ impl LineageMcp {
     }
 
     #[tool(
+        description = "Rescan the workspace folder's SQL files and notebooks with the configured dialect, refreshing all lineage, schema, and duplicate caches. Returns updated summary counts.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn reload(&self, peer: Peer<RoleServer>) -> CallToolResult {
+        self.reload_with_peer(Some(&peer)).await
+    }
+
+    #[tool(
         description = "Validate a SQL query against the folder's tables and schemas. Does not run it or check data.",
         annotations(
             read_only_hint = true,
@@ -977,9 +1249,17 @@ impl LineageMcp {
             open_world_hint = false
         )
     )]
-    fn check(&self, Parameters(params): Parameters<CheckParams>) -> CallToolResult {
-        let read = self.graph.dialect_or(params.read.as_deref());
-        let diagnostics = match check_diagnostics(&self.graph, &params.sql, read) {
+    async fn check(
+        &self,
+        peer: Peer<RoleServer>,
+        Parameters(params): Parameters<CheckParams>,
+    ) -> CallToolResult {
+        let state = match self.ensure_loaded(Some(&peer)).await {
+            Ok(state) => state,
+            Err(err) => return tool_error(err),
+        };
+        let read = state.graph.dialect_or(params.read.as_deref());
+        let diagnostics = match check_diagnostics(&state.graph, &params.sql, read) {
             Ok(found) => found,
             Err(err) => return tool_error(err),
         };
@@ -1010,7 +1290,11 @@ impl LineageMcp {
         )
     )]
     fn transpile(&self, Parameters(params): Parameters<TranspileParams>) -> CallToolResult {
-        let read = self.graph.dialect_or(params.read.as_deref()).to_owned();
+        let read = params
+            .read
+            .as_deref()
+            .unwrap_or(&self.state.dialect)
+            .to_owned();
         let pretty = params.pretty.unwrap_or(false);
         let result = catch_unwind(AssertUnwindSafe(|| {
             let mut gen_opts = GeneratorOptions::default();
@@ -1025,7 +1309,7 @@ impl LineageMcp {
         }));
         let statements = match result {
             Ok(Ok(stmts)) => stmts,
-            Ok(Err(err)) => return tool_error(err.to_string()),
+            Ok(Err(err)) => return tool_error(crate::meta::strip_ansi(&err.to_string())),
             Err(_) => return tool_error("internal error while transpiling SQL"),
         };
         let mut capped = Vec::with_capacity(statements.len());
@@ -1064,35 +1348,93 @@ impl LineageMcp {
     }
 }
 
+impl LineageMcp {
+    async fn reload_with_peer(&self, peer: Option<&Peer<RoleServer>>) -> CallToolResult {
+        if matches!(self.state.source, FolderSource::Static) {
+            return tool_error(
+                "cannot reload: server was constructed from an in-memory graph without a folder",
+            );
+        }
+        if self
+            .state
+            .reloading
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return tool_error("reload already in progress");
+        }
+        let _reloading = FlagGuard(&self.state.reloading);
+        let _guard = self.state.scan_lock.lock().await;
+        self.state.roots_dirty.store(false, Ordering::Release);
+        let folder = match mcp_roots::resolve_folder(&self.state.source, peer).await {
+            Ok(folder) => folder,
+            Err(err) => return tool_error(err),
+        };
+        let (state, summary) = match self.scan_and_install(folder.clone()).await {
+            Ok(res) => res,
+            Err(err) => return tool_error(err),
+        };
+        ok_json(&ReloadResponse {
+            folder: folder.display().to_string(),
+            dialect: state.graph.dialect().to_owned(),
+            files: summary.files,
+            tables: summary.tables,
+            columns: summary.columns,
+            unresolved: summary.unresolved,
+            errors: summary.errors,
+            seconds: summary.seconds,
+        })
+    }
+}
+
 #[tool_handler(
     router = self.tool_router,
     name = "ferrosql-lineage",
     instructions = "Scope & Coverage: static analysis of the SQL files and notebooks (table level) of the scanned folder only. Inspect `unresolved`, `used_by_unknown`, `coverage` (on `summary` and `impact`), and consumers outside the folder before dropping or renaming columns."
 )]
-impl ServerHandler for LineageMcp {}
+impl ServerHandler for LineageMcp {
+    async fn on_initialized(&self, context: NotificationContext<RoleServer>) {
+        let _ = self.ensure_loaded(Some(&context.peer)).await;
+    }
+
+    async fn on_roots_list_changed(&self, context: NotificationContext<RoleServer>) {
+        self.refresh_from_roots(&context.peer).await;
+    }
+}
+
+fn canonical_dir(folder: &Path) -> Result<PathBuf, String> {
+    let canon = std::fs::canonicalize(folder)
+        .map_err(|e| format!("invalid folder {}: {e}", folder.display()))?;
+    if !canon.is_dir() {
+        return Err(format!("folder is not a directory: {}", folder.display()));
+    }
+    Ok(canon)
+}
+
+fn is_cur_dir(path: &Path) -> bool {
+    path.components().all(|c| matches!(c, Component::CurDir))
+}
 
 pub async fn serve_stdio(folder: &Path) -> Result<(), String> {
-    serve_stdio_with_dialect(folder, analyze::DEFAULT_DIALECT).await
+    serve_stdio_optional(Some(folder), analyze::DEFAULT_DIALECT).await
 }
 
 pub async fn serve_stdio_with_dialect(folder: &Path, dialect: &str) -> Result<(), String> {
-    let folder = std::fs::canonicalize(folder)
-        .map_err(|e| format!("invalid folder {}: {e}", folder.display()))?;
-    if !folder.is_dir() {
-        return Err(format!("folder is not a directory: {}", folder.display()));
-    }
-    let (graph, summary) = analyze::analyze_with_dialect(&folder, dialect)?;
-    eprintln!(
-        "ferrosql-lineage mcp: dialect={} files={} tables={} columns={} unresolved={} errors={} seconds={:.2}",
-        graph.dialect(),
-        summary.files,
-        summary.tables,
-        summary.columns,
-        summary.unresolved,
-        summary.errors,
-        summary.seconds
-    );
-    let server = LineageMcp::new(graph);
+    serve_stdio_optional(Some(folder), dialect).await
+}
+
+pub async fn serve_stdio_optional(folder: Option<&Path>, dialect: &str) -> Result<(), String> {
+    Dialect::get_or_raise(dialect).map_err(|e| format!("invalid --dialect '{dialect}': {e}"))?;
+    let source = match folder {
+        None => FolderSource::Auto {
+            fallback: std::env::current_dir().and_then(std::fs::canonicalize).ok(),
+        },
+        Some(p) if is_cur_dir(p) => FolderSource::Auto {
+            fallback: std::env::current_dir().and_then(std::fs::canonicalize).ok(),
+        },
+        Some(p) => FolderSource::Fixed(canonical_dir(p)?),
+    };
+    let server = LineageMcp::deferred(source, dialect.to_owned());
     let running = server
         .serve(rmcp::transport::stdio())
         .await
@@ -1384,7 +1726,7 @@ impl Optimizer {
             dialect.generate_in_place(&mut ast, root, gen_opts)
         }));
         match found {
-            Ok(found) => found.map_err(|err| err.to_string()),
+            Ok(found) => found.map_err(|err| crate::meta::strip_ansi(&err.to_string())),
             Err(_) => Err("internal error while optimizing SQL".to_owned()),
         }
     }
@@ -1409,7 +1751,7 @@ pub(crate) fn check_diagnostics(
                 start: d.span.start,
                 end: d.span.end,
                 snippet: snippet.to_owned(),
-                message: d.message,
+                message: crate::meta::strip_ansi(&d.message),
                 suggestions: d.suggestions,
             }
         })
@@ -1418,4 +1760,35 @@ pub(crate) fn check_diagnostics(
 
 fn tool_error(msg: impl Into<String>) -> CallToolResult {
     CallToolResult::error(vec![ContentBlock::text(msg.into())])
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::Ordering;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use super::LineageMcp;
+
+    #[tokio::test]
+    async fn concurrent_reload_returns_error() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "ferrosql-lineage-reload-unit-{}-{stamp}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.sql"), "CREATE VIEW a AS SELECT 1 AS id").unwrap();
+
+        let server = LineageMcp::from_folder(&dir).unwrap();
+        server.state.reloading.store(true, Ordering::Release);
+        let result = server.reload_with_peer(None).await;
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert_eq!(result.is_error, Some(true));
+        let text = serde_json::to_string(&result.content).unwrap();
+        assert!(text.contains("reload already in progress"), "{text}");
+    }
 }

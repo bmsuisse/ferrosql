@@ -33,7 +33,7 @@ or `SIGTERM`.
 
 ```text
 ferrosql lineage <folder> [--port N] [--dialect NAME] [--web DIR] [--terminal] [--agent PROGRAM]
-ferrosql lineage mcp <folder> [--dialect NAME]
+ferrosql lineage mcp [folder] [--dialect NAME]
 ferrosql lineage meta <folder> --database <databricks | path.duckdb> [--warehouse ID]
 ```
 
@@ -57,10 +57,12 @@ left. Search highlights tables; clicking one opens its column lineage.
 
 ## Coding agents (MCP)
 
-`lineage mcp <folder>` is a read-only Model Context Protocol server over stdio. The repository is
-also a plugin which registers it, with an `optimize-sql` skill. The plugin runs
-`uvx ferrosql lineage mcp .`, so it needs `uv`, and it scans the folder the agent is started
-in: start the agent in your SQL folder.
+`lineage mcp [folder]` is a read-only Model Context Protocol server over stdio. The repository also
+ships a plugin which registers it, with an `optimize-sql` skill. The plugin runs
+`uvx ferrosql lineage mcp .`, so it needs `uv`. When `[folder]` is omitted or `.`, the server
+resolves the workspace folder from MCP `roots/list` (and refreshes on
+`notifications/roots/list_changed`), falling back to the process working directory if the client does
+not advertise `roots`. The folder scan is deferred until after the MCP `initialize` handshake.
 
 ### Claude Code
 
@@ -84,7 +86,8 @@ cd path/to/sql && codex
 ### Antigravity (agy)
 
 ```sh
-agy plugin install https://github.com/bmsuisse/ferrosql.git
+git clone --depth 1 https://github.com/bmsuisse/ferrosql.git
+agy plugin install ./ferrosql/plugin
 cd path/to/sql && agy
 ```
 
@@ -107,11 +110,13 @@ Any other MCP client: run `uvx ferrosql lineage mcp /path/to/sql` as a stdio ser
 | `lineage(table, column?, offset?)` | Upstream and downstream, and `used_by`: where other files read a column in filters, joins and the like. Without `column`, what may read any column (`used_by_unknown`, such as a file which failed) is listed once for the table |
 | `trace(table, column)` | Each step back to the sources, with its expression and clauses |
 | `sql(table, offset?)` | The SQL file of a table, 48 KiB per call |
-| `duplicates(offset?, limit?, occurrence_offset?)` | CTEs and subqueries repeated across files, 20 occurrences of each per call |
+| `duplicates(offset?, limit?, occurrence_offset?)` | CTEs and subqueries repeated across files, 20 occurrences of each per call (`sql_truncated` flags cut SQL) |
 | `check(sql, read?)` | Check SQL against the folder's tables and columns (defaults to the configured `--dialect`) |
+| `optimize(sql, dialect?, pretty?)` | Optimize a SQL query using the folder's analyzed table schemas |
+| `reload()` | Rescan the workspace folder and refresh all lineage, schema, and duplicate caches |
 | `transpile(sql, write, read?)` | Translate SQL to another dialect (defaults to the configured `--dialect`) |
 | `search(query, offset?, limit?)` | Matching tables, column names and SQL lines |
-| `summary(offset?)` | Codebase counts, hubs, parse errors, and static-analysis `coverage` |
+| `summary(offset?)` | Codebase counts, hubs, parse errors, `write_gaps`, `hook_files`, `ambiguous_names`, `notebook_gaps`, and static-analysis `coverage` |
 | `impact(table, column?, max_depth?, offset?, limit?)` | Transitive downstream impact, `used_by` / `used_by_unknown`, and `coverage`. At most 500 entries of each list per call |
 
 While an answer of `tables`, `search`, `duplicates`, `summary`, `impact`, `sql` or `lineage`
@@ -178,6 +183,16 @@ The rules:
   `lineage.meta.json`) and also apply to source tables with no SQL file. A bad file logs one error
   to stderr and is ignored. Files over 10 MiB, symlinks and non-regular files are ignored.
 
+- **`_columns` (framework-injected columns):** in `lineage.meta.toml` or `lineage.meta.json`,
+  declare extra columns added at runtime (for example SCD2 metadata columns) keyed by table ID or
+  glob pattern (`*` and `?`, case-insensitive) so `check` and column lineage accept them without
+  false-positive `unknown_column` errors:
+
+  ```toml
+  [_columns]
+  "transf.scd2_*" = ["__is_current", "__valid_from", "__valid_to"]
+  ```
+
 `ferrosql-lineage meta <folder> --database <databricks | path.duckdb> [--warehouse ID]` writes
 `<folder>/lineage.meta.generated.toml` for tables found in the scanned SQL only, using the installed CLI
 (`duckdb` or `databricks`, no client libraries). It reads catalog metadata only and never runs user
@@ -227,8 +242,8 @@ nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and a compati
 ## File discovery and table names
 
 The scanner walks `<folder>` recursively for `.sql` files (case-insensitive), skipping symlinks,
-hidden directories (`.` prefix), `node_modules`, `target`, and files ending in `.pre_run.sql` or
-`.post_run.sql`. Each file is parsed with the configured dialect (`databricks` by default; override
+hidden directories (`.` prefix), `node_modules`, `target`, empty/comment-only `.sql` files, and
+files ending in `.pre_run.sql` or `.post_run.sql`. Each file is parsed with the configured dialect (`databricks` by default; override
 with `--dialect`). The columns come from the
 statement which defines the table: its `CREATE ... AS`, for a `CREATE` without a query the last
 `INSERT` into it, and in a file without `CREATE` the last query. They are marked unresolved, and so
@@ -271,10 +286,11 @@ table the same file creates, if another file writes to the table, or if a file w
 
 `.ipynb` files are read as consumers of tables, not as tables of their own, and not for columns or for
 what they write. Read are SQL cells (a cell which starts with `%sql` or `%%sql` as a whole, or one
-whose language is SQL), `spark.sql(..)` with a string literal or a variable which is assigned one
-string literal and nothing else, `spark.table(..)`, `spark.read.table(..)` and
-`DeltaTable.forName(spark, ..)` with a literal, in the SQL dialect of the scan. Outputs are not read
-and nothing is run. A file may be up to 50 MiB, its code up to 1 MiB.
+whose language is SQL), `spark.sql(..)` with a string literal (including PySpark 3.4+ parameterized
+`spark.sql("...", **kwargs)`) or a variable which is assigned one string literal and nothing else,
+`spark.table(..)`, `spark.read.table(..)` and `DeltaTable.forName(spark, ..)` with a literal, in the
+SQL dialect of the scan. `DeltaTable.isDeltaTable(spark, ..)` existence checks are ignored. Outputs
+are not read and nothing is run. A file may be up to 50 MiB, its code up to 1 MiB.
 
 `impact` of a table lists them in `used_by` (`clause` is `notebook`, with `file` and `cell`), also
 those which read a table downstream of it. For a column they are in `used_by_unknown`, as which

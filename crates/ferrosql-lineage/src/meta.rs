@@ -6,6 +6,8 @@ use serde::Serialize;
 
 pub(crate) const MAX_META_BYTES: u64 = 10 * 1024 * 1024;
 pub const MANAGED_KEY: &str = "_managed";
+/// Framework-injected metadata columns declared per table or glob pattern in `lineage.meta.*`.
+pub const COLUMNS_KEY: &str = "_columns";
 /// Written by `ferrosql-lineage meta`; the user's meta files override it.
 pub const GENERATED_FILE: &str = "lineage.meta.generated.toml";
 
@@ -140,6 +142,238 @@ fn load_file(
     }
 }
 
+type ColumnRules = Vec<(String, Vec<String>)>;
+
+/// Framework-injected columns (e.g. SCD2 `__is_current`) matched against table IDs by glob pattern.
+#[derive(Clone, Debug, Default)]
+pub struct ExtraColumns {
+    rules: ColumnRules,
+}
+
+impl ExtraColumns {
+    pub fn is_empty(&self) -> bool {
+        self.rules.is_empty()
+    }
+
+    /// Returns deduplicated (case-insensitive) extra columns declared for `table_id`.
+    pub fn matching(&self, table_id: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        for (pattern, cols) in &self.rules {
+            if pattern_matches(pattern, table_id) {
+                for col in cols {
+                    if !out.iter().any(|c: &String| c.eq_ignore_ascii_case(col)) {
+                        out.push(col.clone());
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Case-insensitive glob match supporting `*` (0+ chars) and `?` (any 1 char).
+pub fn pattern_matches(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.chars().flat_map(char::to_lowercase).collect();
+    let t: Vec<char> = text.chars().flat_map(char::to_lowercase).collect();
+    let (mut pi, mut ti) = (0_usize, 0_usize);
+    let mut star: Option<usize> = None;
+    let mut match_ti = 0_usize;
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star = Some(pi);
+            pi += 1;
+            match_ti = ti;
+        } else if let Some(s) = star {
+            pi = s + 1;
+            match_ti += 1;
+            ti = match_ti;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+pub fn load_extra_columns(root: &Path) -> ExtraColumns {
+    let mut rules: Vec<(String, Vec<String>)> = Vec::new();
+    load_columns_file(root, "lineage.meta.json", parse_columns_json, &mut rules);
+    load_columns_file(root, "lineage.meta.toml", parse_columns_toml, &mut rules);
+    ExtraColumns { rules }
+}
+
+fn load_columns_file(
+    root: &Path,
+    name: &str,
+    parse: fn(&str) -> ColumnRules,
+    out: &mut ColumnRules,
+) {
+    let path = root.join(name);
+    if path.is_symlink() {
+        return;
+    }
+    if let Ok(Some(content)) = read_capped(&path, MAX_META_BYTES) {
+        for (pattern, cols) in parse(&content) {
+            if let Some((_, existing)) = out.iter_mut().find(|(p, _)| *p == pattern) {
+                for col in cols {
+                    if !existing.iter().any(|c| c.eq_ignore_ascii_case(&col)) {
+                        existing.push(col);
+                    }
+                }
+            } else {
+                out.push((pattern, cols));
+            }
+        }
+    }
+}
+
+fn parse_columns_toml(input: &str) -> Vec<(String, Vec<String>)> {
+    let input = input.strip_prefix('\u{feff}').unwrap_or(input);
+    let Ok(table) = toml::from_str::<toml::Table>(input) else {
+        return Vec::new();
+    };
+    let Some(toml::Value::Table(cols_table)) = table.get(COLUMNS_KEY) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    collect_columns_map(
+        "",
+        cols_table,
+        toml::Value::as_table,
+        |v| {
+            v.as_array().map(|arr| {
+                arr.iter()
+                    .filter_map(|item| item.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .collect()
+            })
+        },
+        &mut out,
+    );
+    out
+}
+
+fn parse_columns_json(input: &str) -> Vec<(String, Vec<String>)> {
+    let input = input.strip_prefix('\u{feff}').unwrap_or(input);
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(input) else {
+        return Vec::new();
+    };
+    let Some(cols_obj) = value
+        .as_object()
+        .and_then(|o| o.get(COLUMNS_KEY)?.as_object())
+    else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    collect_columns_map(
+        "",
+        cols_obj,
+        serde_json::Value::as_object,
+        |v| {
+            v.as_array().map(|arr| {
+                arr.iter()
+                    .filter_map(|item| item.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .collect()
+            })
+        },
+        &mut out,
+    );
+    out
+}
+
+fn collect_columns_map<'a, V: 'a, M>(
+    prefix: &str,
+    map: &'a M,
+    as_map: fn(&'a V) -> Option<&'a M>,
+    as_list: fn(&'a V) -> Option<Vec<String>>,
+    out: &mut Vec<(String, Vec<String>)>,
+) where
+    &'a M: IntoIterator<Item = (&'a String, &'a V)>,
+{
+    for (k, v) in map {
+        let key = join_prefix(prefix, k);
+        if let Some(sub) = as_map(v) {
+            collect_columns_map(&key, sub, as_map, as_list, out);
+        } else if let Some(cols) = as_list(v) {
+            let mut deduped: Vec<String> = Vec::new();
+            for col in cols {
+                if !deduped.iter().any(|c| c.eq_ignore_ascii_case(&col)) {
+                    deduped.push(col);
+                }
+            }
+            if !deduped.is_empty() {
+                out.push((key.to_lowercase(), deduped));
+            }
+        }
+    }
+}
+
+/// Remove ANSI CSI, OSC, and 2-byte escape sequences while keeping UTF-8 text and newlines intact.
+pub(crate) fn strip_ansi(text: &str) -> String {
+    if !text.as_bytes().contains(&0x1b) {
+        return text.to_owned();
+    }
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != 0x1b {
+            out.push(bytes[i]);
+            i += 1;
+            continue;
+        }
+        i += 1;
+        let Some(&next) = bytes.get(i) else {
+            break;
+        };
+        match next {
+            // CSI: ESC [ params intermediates final
+            b'[' => {
+                i += 1;
+                while i < bytes.len() && (0x30..=0x3F).contains(&bytes[i]) {
+                    i += 1;
+                }
+                while i < bytes.len() && (0x20..=0x2F).contains(&bytes[i]) {
+                    i += 1;
+                }
+                if i < bytes.len() && (0x40..=0x7E).contains(&bytes[i]) {
+                    i += 1;
+                }
+            }
+            // OSC: ESC ] ... (BEL or ESC \)
+            b']' => {
+                i += 1;
+                while i < bytes.len() {
+                    if bytes[i] == 0x07 {
+                        i += 1;
+                        break;
+                    }
+                    if bytes[i] == 0x1b && bytes.get(i + 1) == Some(&b'\\') {
+                        i += 2;
+                        break;
+                    }
+                    i += 1;
+                }
+            }
+            0x40..=0x7E => {
+                i += 1;
+            }
+            _ => {}
+        }
+    }
+    String::from_utf8(out).unwrap_or_else(|_| text.to_owned())
+}
+
 /// `text` without the control characters which could drive the terminal it is printed to.
 pub(crate) fn printable(text: &str) -> String {
     text.chars()
@@ -215,7 +449,7 @@ fn collect_meta_map<'a, V: 'a, M>(
     let mut values = map.into_iter().peekable();
     if prefix.is_empty() || (values.peek().is_some() && values.all(|(_, v)| as_map(v).is_some())) {
         for (k, v) in map {
-            if prefix.is_empty() && k == MANAGED_KEY {
+            if prefix.is_empty() && (k == MANAGED_KEY || k == COLUMNS_KEY) {
                 continue;
             }
             if let Some(sub) = as_map(v) {
@@ -559,6 +793,74 @@ size = \"512MB\"
 
         let toml_path = dir.join("lineage.meta.toml");
         assert!(read_capped(&toml_path, 4).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn strip_ansi_removes_sgr_and_preserves_utf8() {
+        let input = "Expecting ). Line 381, Col: 24.\n ... lambda \x1b[4mx\x1b[0m:x is not null — café \x1b]0;title\x07ok";
+        assert_eq!(
+            strip_ansi(input),
+            "Expecting ). Line 381, Col: 24.\n ... lambda x:x is not null — café ok"
+        );
+        assert_eq!(strip_ansi("plain text\nline 2"), "plain text\nline 2");
+        assert_eq!(
+            strip_ansi("a\x1b]8;;https://x\x1b\\link\x1b]8;;\x1b\\b"),
+            "alinkb"
+        );
+        assert_eq!(strip_ansi("end\x1b"), "end");
+    }
+
+    #[test]
+    fn extra_columns_patterns_from_toml_and_json() {
+        assert!(pattern_matches("transf.scd2_*", "transf.scd2_article"));
+        assert!(pattern_matches("TRANSF.SCD2_*", "transf.scd2_x"));
+        assert!(pattern_matches("*.scd2_?", "core.scd2_a"));
+        assert!(!pattern_matches("*.scd2_?", "core.scd2_ab"));
+        assert!(!pattern_matches("transf.scd2_*", "core.scd2_article"));
+
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "ferrosql-lineage-extra-cols-{}-{stamp}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("lineage.meta.json"),
+            r#"{"_columns": {"*.dim_*": ["__loaded_at"], "transf.scd2_*": ["__is_current"]}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("lineage.meta.toml"),
+            "\
+[_columns]
+\"transf.scd2_*\" = [\"__is_current\", \"__valid_from\", \"  __VALID_FROM  \", \"\"]
+
+[_columns.core]
+\"fact_?\" = [\"__batch_id\"]
+
+[marts.orders]
+rows = \"10K\"
+",
+        )
+        .unwrap();
+
+        let meta = load(&dir);
+        assert_eq!(meta.len(), 1);
+        assert!(meta.contains_key("marts.orders"));
+
+        let extra = load_extra_columns(&dir);
+        assert_eq!(
+            extra.matching("transf.scd2_article"),
+            vec!["__is_current", "__valid_from"]
+        );
+        assert_eq!(extra.matching("core.dim_customer"), vec!["__loaded_at"]);
+        assert_eq!(extra.matching("core.fact_1"), vec!["__batch_id"]);
+        assert!(extra.matching("core.fact_12").is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

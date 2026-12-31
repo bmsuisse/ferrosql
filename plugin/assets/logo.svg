@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="-12 -14 152 152" role="img" aria-label="ferrosql" shape-rendering="crispEdges">
+<title>ferrosql</title>
+<defs>
+<g id="disk">
+<path fill="#A13614" d="M8 36H120V52H112V56H104V60H92V64H80V68H48V64H36V60H24V56H16V52H8Z"/>
+<path fill="#EF520C" d="M8 36H64V64H48V60H36V56H24V52H16V48H8Z"/>
+<path fill="#C7400B" d="M64 36H120V48H112V52H104V56H92V60H80V64H64Z"/>
+<path fill="#FF892D" d="M8 32H16V28H24V24H36V20H48V16H80V20H92V24H104V28H112V32H120V40H112V44H104V48H92V52H80V56H48V52H36V48H24V44H16V40H8Z"/>
+<path fill="#FFB653" d="M8 36H16V40H24V44H36V48H48V52H64V56H48V52H36V48H24V44H16V40H8Z"/>
+</g>
+<mask id="ga" maskUnits="userSpaceOnUse" x="0" y="0" width="128" height="140"><path fill="#fff" d="M0 0H128V140H0Z"/><path fill="#000" transform="translate(0 36)" d="M8 32H16V28H24V24H36V20H48V16H80V20H92V24H104V28H112V32H120V52H112V56H104V60H92V64H80V68H48V64H36V60H24V56H16V52H8Z"/></mask>
+<mask id="gb" maskUnits="userSpaceOnUse" x="0" y="0" width="128" height="140"><path fill="#fff" d="M0 0H128V140H0Z"/><path fill="#000" transform="translate(0 8)" d="M8 32H16V28H24V24H36V20H48V16H80V20H92V24H104V28H112V32H120V52H112V56H104V60H92V64H80V68H48V64H36V60H24V56H16V52H8Z"/></mask>
+</defs>
+<g transform="translate(0 -4)">
+<g mask="url(#ga)"><use href="#disk" y="56"/></g>
+<g mask="url(#gb)"><use href="#disk" y="28"/></g>
+<g>
+<use href="#disk"/>
+<path fill="#FFDA86" d="M20 32H28V28H40V24H52V20H68V24H52V28H40V32H28V36H20Z"/>
+</g>
+</g>
+</svg>

@@ -191,6 +191,14 @@ pub struct AmbiguousName {
 }
 
 #[derive(Clone, Serialize)]
+pub struct WriteGap {
+    pub table: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    pub reason: String,
+}
+
+#[derive(Clone, Serialize)]
 pub struct CodebaseSummary {
     pub tables: usize,
     pub edges: usize,
@@ -205,28 +213,41 @@ pub struct CodebaseSummary {
     pub error_tables: Vec<ErrorTable>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub ambiguous_names: Vec<AmbiguousName>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub write_gaps: Vec<WriteGap>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub hook_files: Vec<String>,
     /// Notebooks which are not read, and the places of notebooks which may read any table.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub notebook_gaps: Vec<NotebookPlace>,
     pub coverage: Coverage,
-    /// Into `error_tables`, `ambiguous_names` and `notebook_gaps`.
+    /// Into `error_tables`, `ambiguous_names`, `write_gaps`, `hook_files` and `notebook_gaps`.
     pub offset: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_offset: Option<usize>,
 }
 
 impl CodebaseSummary {
-    /// Keeps a page of `error_tables` and `ambiguous_names` from `offset` on.
+    /// Keeps a page of `error_tables`, `ambiguous_names`, `write_gaps`, `hook_files` and
+    /// `notebook_gaps` from `offset` on.
     pub fn page(&mut self, offset: usize) {
         self.offset = offset;
         page(&mut self.error_tables, offset, MAX_ERROR_TABLES);
         page(&mut self.ambiguous_names, offset, MAX_ERROR_TABLES);
+        page(&mut self.write_gaps, offset, MAX_ERROR_TABLES);
+        page(&mut self.hook_files, offset, MAX_ERROR_TABLES);
         page(&mut self.notebook_gaps, offset, MAX_ERROR_TABLES);
+        self.mark_page();
+    }
+
+    pub(crate) fn mark_page(&mut self) {
         self.next_offset = next_offset(
-            offset,
+            self.offset,
             &[
                 (self.error_tables.len(), self.errors),
                 (self.ambiguous_names.len(), self.coverage.ambiguous_names),
+                (self.write_gaps.len(), self.coverage.write_gaps),
+                (self.hook_files.len(), self.coverage.hook_files),
                 (self.notebook_gaps.len(), self.coverage.notebook_gaps),
             ],
         );
@@ -462,6 +483,7 @@ pub(crate) fn impact(
     let mut affected_columns = Vec::new();
     let mut used_by = Vec::new();
     let mut used_by_unknown = Vec::new();
+    let mut global_unknown = Vec::new();
     let mut col_name_out = None;
 
     if let Some(col_raw) = column {
@@ -503,20 +525,13 @@ pub(crate) fn impact(
                 .then_with(|| a.column.cmp(&b.column))
         });
 
-        (used_by, used_by_unknown) = usage::all_used_by(graph, &info.id, &col);
+        (used_by, used_by_unknown, global_unknown) =
+            usage::all_used_by_split(graph, &info.id, &col);
     }
 
     let key = |u: &UsedByUnknown| (u.table.clone(), u.reason.clone(), u.file.clone(), u.cell);
     let mut listed: HashSet<_> = used_by_unknown.iter().map(key).collect();
     let mut shown = HashSet::new();
-    // what may read any table, once; a column has it already
-    if column.is_none() {
-        for found in graph.notebook_gaps().iter().map(usage::notebook_unknown) {
-            if listed.insert(key(&found)) {
-                used_by_unknown.push(found);
-            }
-        }
-    }
     let ids = std::iter::once(&info.id).chain(affected_tables.iter().map(|t| &t.id));
     for id in ids {
         let mut found = usage::unlinked_unknown(graph, id);
@@ -537,6 +552,20 @@ pub(crate) fn impact(
             }
         }
         for found in found {
+            if listed.insert(key(&found)) {
+                used_by_unknown.push(found);
+            }
+        }
+    }
+    // Keep repo-wide unknowns after all table/column-specific entries so caps never hide specifics.
+    if column.is_none() {
+        for found in graph.notebook_gaps().iter().map(usage::notebook_unknown) {
+            if listed.insert(key(&found)) {
+                used_by_unknown.push(found);
+            }
+        }
+    } else {
+        for found in global_unknown {
             if listed.insert(key(&found)) {
                 used_by_unknown.push(found);
             }
@@ -607,11 +636,11 @@ pub(crate) fn codebase_summary(graph: &LineageGraph) -> CodebaseSummary {
             continue;
         };
         errors += 1;
-        let err = info.error.as_deref().unwrap_or(why);
+        let err = crate::meta::strip_ansi(info.error.as_deref().unwrap_or(why));
         error_tables.push(ErrorTable {
             id: info.id.clone(),
             layer: info.layer.clone(),
-            error: truncate_utf8(err, MAX_SNIPPET_BYTES).0.to_owned(),
+            error: truncate_utf8(&err, MAX_SNIPPET_BYTES).0.to_owned(),
         });
     }
 
@@ -649,6 +678,17 @@ pub(crate) fn codebase_summary(graph: &LineageGraph) -> CodebaseSummary {
         .collect();
     layers.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.layer.cmp(&b.layer)));
 
+    let mut write_gaps: Vec<WriteGap> = graph
+        .write_gaps()
+        .iter()
+        .map(|(table, reason)| WriteGap {
+            table: table.clone(),
+            file: graph.sql_file(table).map(|(rel, _)| rel.to_owned()),
+            reason: reason.clone(),
+        })
+        .collect();
+    write_gaps.sort_by(|a, b| a.table.cmp(&b.table));
+
     CodebaseSummary {
         tables: tables_map.len(),
         edges: edges.len(),
@@ -669,6 +709,8 @@ pub(crate) fn codebase_summary(graph: &LineageGraph) -> CodebaseSummary {
                 tables: tables.clone(),
             })
             .collect(),
+        write_gaps,
+        hook_files: graph.hook_files().to_vec(),
         notebook_gaps: graph.notebook_gaps().to_vec(),
         coverage: graph.coverage(),
         offset: 0,

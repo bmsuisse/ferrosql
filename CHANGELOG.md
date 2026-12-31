@@ -1,5 +1,38 @@
 # Changelog
 
+## 1.0.1
+
+Bugfix release for `ferrosql-lineage` MCP and coding-agent plugin bundles:
+
+- **MCP workspace root resolution (`#27`):**
+  - Made `[folder]` optional in `ferrosql lineage mcp [folder] [--dialect NAME]`.
+  - When `[folder]` is omitted or `.`, the server completes the MCP `initialize` handshake first (deferring the initial folder scan until `notifications/initialized` or the first folder-backed tool call), resolves the workspace folder from MCP `roots/list` (handling `file://`, `localhost`, percent-encoding, and Windows drive URIs with a 5-second timeout), refreshes on `notifications/roots/list_changed`, and falls back to `cwd` when the client does not advertise `capabilities.roots`.
+  - Kept `transpile` independent of the folder scan.
+- **MCP `reload` tool (`#30`):**
+  - Added a `reload` MCP tool matching `POST /api/reload` that rescans the workspace folder (re-resolving `roots/list` in auto mode), refreshes lineage, schema, optimizer, and duplicate caches atomically, returns `{ folder, dialect, files, tables, columns, unresolved, errors, seconds }`, and rejects concurrent reloads cleanly.
+- **Unpinned plugin `uvx` invocations (`#28`):**
+  - Removed hardcoded `ferrosql@<version>` pins from `plugin/mcp_config.json`, `.claude-plugin/plugin.json`, `.codex-plugin/mcp.json`, and `README.md` so plugin installs from `main` always resolve against published PyPI releases.
+  - Updated `tests/test_release_files.py` and `docs/RELEASING.md` to enforce unpinned `uvx` invocations and manifest version parity.
+- **Antigravity plugin bundle (`#29`):**
+  - Moved the Antigravity plugin manifest and MCP config into `plugin/` (`plugin/plugin.json`, `plugin/mcp_config.json`, `plugin/README.md`) with a square icon at `plugin/assets/logo.svg`, and removed root `plugin.json` and `mcp_config.json` so `agy plugin validate --strict plugin` passes with 0 errors and 0 warnings.
+  - Updated Antigravity install instructions in `README.md` and `book/src/lineage-app.md`, and updated `plugin/skills/optimize-sql/SKILL.md` to mention `reload`.
+- **Clean JSON error strings (`#31`):**
+  - Stripped ANSI escape sequences (CSI, OSC, 2-byte escapes) from error strings returned in lineage tables, `summary.error_tables`, `check`, `optimize`, `transpile`, usage analysis, and notebook scan gaps.
+- **`used_by_unknown` ordering (`#32`):**
+  - Placed table/column-specific unknowns (failed direct readers, unlinked callers, hooks naming the table, and notebooks reading the table) strictly before repo-wide `error_tables` and `notebook_gaps` so the 64-entry `lineage` cap no longer buries table-specific unknowns.
+- **Scoped UDF tainting (`#33`):**
+  - Added `udf_taint` analysis so calling a table-reading SQL UDF in one projection taints only that output column (and its downstream consumers) instead of every pass-through column in the file; calls inside `WHERE`/`JOIN`/`GROUP BY`/`HAVING`/`QUALIFY`/`WINDOW`/`ORDER BY`/`LIMIT`/`LATERAL` still taint the whole query.
+- **Framework-injected metadata columns (`#34`):**
+  - Added `[_columns]` support in `lineage.meta.toml` and `lineage.meta.json` (with case-insensitive `*`/`?` glob patterns such as `"transf.scd2_*" = ["__is_current", "__valid_from"]`) so `check` and column lineage recognize framework-added metadata columns without false-positive `unknown_column` errors.
+- **`duplicates` truncation flag and empty `.sql` files (`#35`):**
+  - Added `sql_truncated` boolean to MCP `duplicates` groups when SQL is truncated at 2,048 bytes.
+  - Skipped empty and comment-only `.sql` files so they no longer count as `parse_errors` or set `coverage.complete = false`.
+- **`summary` gap lists (`#36`):**
+  - Exposed paginated `write_gaps` and `hook_files` lists on `summary` alongside `error_tables`, `ambiguous_names`, and `notebook_gaps`.
+- **Notebook scanner fixes (`#37`):**
+  - Parsed static SQL literals passed to PySpark 3.4+ parameterized `spark.sql("...", **kwargs)`, emitting a gap only when a table name itself contains a dynamic placeholder.
+  - Ignored `DeltaTable.isDeltaTable(spark, ...)` existence checks and deduplicated unresolved notebook gaps to one entry per source line.
+
 ## 1.0.0
 
 First stable production release: API stability declared (`Development Status :: 5 - Production/Stable`).

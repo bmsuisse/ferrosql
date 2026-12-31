@@ -155,6 +155,7 @@ JOIN paid_copy p ON s.customer_id = p.customer_id;
             "impact",
             "lineage",
             "optimize",
+            "reload",
             "search",
             "sql",
             "summary",
@@ -364,4 +365,496 @@ JOIN paid_copy p ON s.customer_id = p.customer_id;
     );
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("ferrosql-lineage mcp:"), "stderr: {stderr}");
+}
+
+fn temp_test_dir(prefix: &str) -> std::path::PathBuf {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!(
+        "ferrosql-lineage-{prefix}-{}-{stamp}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn recv_msg(stdout: &mut impl BufRead) -> Value {
+    let mut line = String::new();
+    let n = stdout.read_line(&mut line).unwrap();
+    assert!(n > 0, "unexpected EOF waiting for message");
+    serde_json::from_str(&line).unwrap_or_else(|e| panic!("invalid JSON line {line:?}: {e}"))
+}
+
+fn send_msg(stdin: &mut impl Write, msg: &Value) {
+    writeln!(stdin, "{msg}").unwrap();
+    stdin.flush().unwrap();
+}
+
+fn path_to_file_uri(path: &std::path::Path) -> String {
+    let canon = std::fs::canonicalize(path).unwrap();
+    let raw = canon.to_string_lossy().replace('\\', "/");
+    let mut out = String::from("file://");
+    if !raw.starts_with('/') {
+        out.push('/');
+    }
+    for b in raw.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_' | b'.' | b'~' | b':') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+fn reply_roots_list(stdin: &mut impl Write, stdout: &mut impl BufRead, dir: &std::path::Path) {
+    let req = recv_msg(stdout);
+    assert_eq!(req["method"], "roots/list", "expected roots/list: {req}");
+    send_msg(
+        stdin,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": req["id"],
+            "result": {
+                "roots": [{ "uri": path_to_file_uri(dir) }]
+            }
+        }),
+    );
+}
+
+#[test]
+fn mcp_roots_list_resolves_workspace_and_handles_changes() {
+    let empty_dir = temp_test_dir("empty");
+    let ws_a = temp_test_dir("ws-a");
+    let ws_b = temp_test_dir("ws-b");
+    std::fs::write(
+        ws_a.join("alpha.sql"),
+        "CREATE VIEW alpha AS SELECT 1 AS id",
+    )
+    .unwrap();
+    std::fs::write(ws_b.join("beta.sql"), "CREATE VIEW beta AS SELECT 2 AS id").unwrap();
+
+    for extra_arg in [None, Some(".")] {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_ferrosql-lineage"));
+        cmd.arg("mcp");
+        if let Some(arg) = extra_arg {
+            cmd.arg(arg);
+        }
+        let mut child = cmd
+            .current_dir(&empty_dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+
+        let mut stdin = child.stdin.take().unwrap();
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
+
+        let init = send_recv(
+            &mut stdin,
+            &mut stdout,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-11-25",
+                    "capabilities": { "roots": { "listChanged": true } },
+                    "clientInfo": { "name": "test", "version": "0.1.0" }
+                }
+            }),
+        );
+        assert!(init["result"]["capabilities"]["tools"].is_object());
+
+        send_msg(
+            &mut stdin,
+            &json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
+        );
+        reply_roots_list(&mut stdin, &mut stdout, &ws_a);
+
+        let tables_a = parse_tool_json(&call_tool(&mut stdin, &mut stdout, 2, "tables", json!({})));
+        assert_eq!(tables_a["total"], 1, "extra_arg={extra_arg:?}: {tables_a}");
+        assert_eq!(tables_a["tables"][0]["id"], "alpha");
+
+        send_msg(
+            &mut stdin,
+            &json!({ "jsonrpc": "2.0", "method": "notifications/roots/list_changed" }),
+        );
+        reply_roots_list(&mut stdin, &mut stdout, &ws_b);
+
+        let tables_b = parse_tool_json(&call_tool(&mut stdin, &mut stdout, 3, "tables", json!({})));
+        assert_eq!(tables_b["total"], 1, "extra_arg={extra_arg:?}: {tables_b}");
+        assert_eq!(tables_b["tables"][0]["id"], "beta");
+
+        drop(stdin);
+        drop(stdout);
+        let output = child.wait_with_output().unwrap();
+        assert!(
+            output.status.success(),
+            "server failed (extra_arg={extra_arg:?}): {:?}",
+            output.status
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&empty_dir);
+    let _ = std::fs::remove_dir_all(&ws_a);
+    let _ = std::fs::remove_dir_all(&ws_b);
+}
+
+#[test]
+fn mcp_auto_folder_falls_back_to_cwd_without_roots_capability() {
+    let dir = temp_test_dir("cwd-fallback");
+    std::fs::write(
+        dir.join("orders.sql"),
+        "CREATE VIEW orders AS SELECT 1 AS order_id",
+    )
+    .unwrap();
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ferrosql-lineage"))
+        .arg("mcp")
+        .current_dir(&dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+
+    let init = send_recv(
+        &mut stdin,
+        &mut stdout,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-11-25",
+                "capabilities": {},
+                "clientInfo": { "name": "test", "version": "0.1.0" }
+            }
+        }),
+    );
+    assert!(init["result"]["capabilities"]["tools"].is_object());
+    send_msg(
+        &mut stdin,
+        &json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
+    );
+
+    let tables = parse_tool_json(&call_tool(&mut stdin, &mut stdout, 2, "tables", json!({})));
+    assert_eq!(tables["total"], 1);
+    assert_eq!(tables["tables"][0]["id"], "orders");
+
+    drop(stdin);
+    drop(stdout);
+    let output = child.wait_with_output().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(output.status.success());
+}
+
+#[test]
+fn mcp_transpile_works_without_waiting_for_folder_scan() {
+    let empty_dir = temp_test_dir("transpile-only");
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ferrosql-lineage"))
+        .arg("mcp")
+        .current_dir(&empty_dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+
+    send_recv(
+        &mut stdin,
+        &mut stdout,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-11-25",
+                "capabilities": {},
+                "clientInfo": { "name": "test", "version": "0.1.0" }
+            }
+        }),
+    );
+    let transpiled = parse_tool_json(&call_tool(
+        &mut stdin,
+        &mut stdout,
+        2,
+        "transpile",
+        json!({ "sql": "SELECT `x` FROM t", "write": "postgres" }),
+    ));
+    assert_eq!(transpiled["statements"][0], r#"SELECT "x" FROM t"#);
+
+    drop(stdin);
+    drop(stdout);
+    let output = child.wait_with_output().unwrap();
+    let _ = std::fs::remove_dir_all(&empty_dir);
+    assert!(output.status.success());
+}
+
+#[test]
+fn mcp_reload_rescans_edits_and_refreshes_duplicates() {
+    let dir = temp_test_dir("reload");
+    let shared_cte = "\
+WITH paid AS (
+  SELECT customer_id, SUM(amount) AS total_amount
+  FROM raw.orders
+  WHERE status = 'paid'
+  GROUP BY customer_id
+)";
+    std::fs::write(
+        dir.join("first.sql"),
+        format!(
+            "CREATE VIEW marts.first AS\n{shared_cte}\nSELECT customer_id, total_amount FROM paid"
+        ),
+    )
+    .unwrap();
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ferrosql-lineage"))
+        .arg("mcp")
+        .arg(&dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+
+    send_recv(
+        &mut stdin,
+        &mut stdout,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-11-25",
+                "capabilities": {},
+                "clientInfo": { "name": "test", "version": "0.1.0" }
+            }
+        }),
+    );
+    send_msg(
+        &mut stdin,
+        &json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
+    );
+
+    let initial_dups = parse_tool_json(&call_tool(
+        &mut stdin,
+        &mut stdout,
+        2,
+        "duplicates",
+        json!({}),
+    ));
+    assert_eq!(initial_dups["total"], 0);
+
+    std::fs::write(
+        dir.join("first.sql"),
+        format!(
+            "CREATE VIEW marts.first AS\n{shared_cte}\nSELECT customer_id, total_amount, 1 AS extra_col FROM paid"
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("second.sql"),
+        format!("CREATE VIEW marts.second AS\n{shared_cte}\nSELECT customer_id FROM paid"),
+    )
+    .unwrap();
+
+    let reloaded = parse_tool_json(&call_tool(&mut stdin, &mut stdout, 3, "reload", json!({})));
+    let expected_folder = std::fs::canonicalize(&dir).unwrap();
+    assert_eq!(reloaded["folder"], expected_folder.display().to_string());
+    assert_eq!(reloaded["dialect"], "databricks");
+    assert_eq!(reloaded["files"], 2);
+    assert_eq!(reloaded["errors"], 0);
+    assert_eq!(reloaded["tables"], 3);
+
+    let tables = parse_tool_json(&call_tool(&mut stdin, &mut stdout, 4, "tables", json!({})));
+    assert_eq!(tables["total"], 3);
+
+    let lineage = parse_tool_json(&call_tool(
+        &mut stdin,
+        &mut stdout,
+        5,
+        "lineage",
+        json!({ "table": "marts.first", "column": "extra_col" }),
+    ));
+    assert_eq!(lineage["column"], "extra_col");
+
+    let dups = parse_tool_json(&call_tool(
+        &mut stdin,
+        &mut stdout,
+        6,
+        "duplicates",
+        json!({}),
+    ));
+    assert_eq!(dups["total"], 1, "expected refreshed duplicate: {dups}");
+
+    let check = parse_tool_json(&call_tool(
+        &mut stdin,
+        &mut stdout,
+        7,
+        "check",
+        json!({ "sql": "SELECT extra_col FROM marts.first" }),
+    ));
+    assert_eq!(check["ok"], true);
+
+    drop(stdin);
+    drop(stdout);
+    let output = child.wait_with_output().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(output.status.success());
+}
+
+#[test]
+fn mcp_summary_write_gaps_hooks_sql_truncated_and_unknown_priority() {
+    let dir = temp_test_dir("issues-31-36");
+    std::fs::write(
+        dir.join("a.sql"),
+        "CREATE VIEW marts.target AS SELECT id FROM raw.src",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("b.sql"),
+        "INSERT INTO marts.target SELECT id FROM raw.src;\nCREATE VIEW marts.other AS SELECT id FROM raw.src",
+    )
+    .unwrap();
+    std::fs::write(dir.join("setup.pre_run.sql"), "SELECT id FROM marts.target").unwrap();
+    std::fs::write(dir.join("cleanup.post_run.sql"), "SELECT 1").unwrap();
+    std::fs::write(
+        dir.join("reader.ipynb"),
+        serde_json::json!({
+            "cells": [{"cell_type": "code", "source": "spark.table('marts.target')"}],
+            "metadata": {},
+            "nbformat": 4
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    // Create > 64 global notebook gaps so table-specific entries would be buried without prioritization.
+    for n in 0..3 {
+        let cells: Vec<Value> = (0..30)
+            .map(|i| {
+                json!({
+                    "cell_type": "code",
+                    "source": format!("spark.sql(f'SELECT {n}_{i} FROM {{tbl_{n}_{i}}}')")
+                })
+            })
+            .collect();
+        std::fs::write(
+            dir.join(format!("noisy_{n}.ipynb")),
+            json!({ "cells": cells, "metadata": {}, "nbformat": 4 }).to_string(),
+        )
+        .unwrap();
+    }
+
+    // Create a duplicate CTE longer than 2048 bytes to verify sql_truncated: true.
+    let long_cols: String = (0..120)
+        .map(|i| format!("COALESCE(col_{i:03}, 'default_val_{i:03}') AS out_col_{i:03}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let long_cte =
+        format!("WITH big_cte AS (SELECT {long_cols} FROM raw.wide WHERE status = 'active')");
+    std::fs::write(
+        dir.join("dup1.sql"),
+        format!("CREATE VIEW marts.dup1 AS {long_cte} SELECT * FROM big_cte"),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("dup2.sql"),
+        format!("CREATE VIEW marts.dup2 AS {long_cte} SELECT * FROM big_cte"),
+    )
+    .unwrap();
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ferrosql-lineage"))
+        .arg("mcp")
+        .arg(&dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+
+    send_recv(
+        &mut stdin,
+        &mut stdout,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-11-25",
+                "capabilities": {},
+                "clientInfo": { "name": "test", "version": "0.1.0" }
+            }
+        }),
+    );
+    send_msg(
+        &mut stdin,
+        &json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
+    );
+
+    let summary = parse_tool_json(&call_tool(&mut stdin, &mut stdout, 2, "summary", json!({})));
+    assert_eq!(summary["coverage"]["write_gaps"], 1, "{summary}");
+    assert_eq!(summary["coverage"]["hook_files"], 2, "{summary}");
+    assert_eq!(summary["write_gaps"].as_array().unwrap().len(), 1);
+    assert_eq!(summary["write_gaps"][0]["table"], "marts.target");
+    assert_eq!(summary["write_gaps"][0]["file"], "a.sql");
+    assert_eq!(
+        summary["hook_files"],
+        json!(["cleanup.post_run.sql", "setup.pre_run.sql"])
+    );
+
+    let lineage = parse_tool_json(&call_tool(
+        &mut stdin,
+        &mut stdout,
+        3,
+        "lineage",
+        json!({ "table": "marts.target", "column": "id" }),
+    ));
+    let unknown = lineage["used_by_unknown"].as_array().unwrap();
+    assert!(
+        unknown
+            .iter()
+            .take(5)
+            .any(|u| u["file"] == "setup.pre_run.sql"),
+        "table-specific hook should appear before global notebook gaps: {unknown:?}"
+    );
+    assert!(
+        unknown.iter().take(5).any(|u| u["file"] == "reader.ipynb"),
+        "table-specific notebook reader should appear before global notebook gaps: {unknown:?}"
+    );
+
+    let dups = parse_tool_json(&call_tool(
+        &mut stdin,
+        &mut stdout,
+        4,
+        "duplicates",
+        json!({}),
+    ));
+    let groups = dups["duplicates"].as_array().unwrap();
+    assert_eq!(groups.len(), 1, "{dups}");
+    assert_eq!(groups[0]["sql_truncated"], true, "{dups}");
+
+    drop(stdin);
+    drop(stdout);
+    let output = child.wait_with_output().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(output.status.success());
 }

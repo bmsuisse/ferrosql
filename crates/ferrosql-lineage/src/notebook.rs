@@ -469,9 +469,13 @@ impl<'a> Python<'a> {
         end
     }
 
+    fn line_start(&self, at: usize) -> usize {
+        self.lines[self.lines.partition_point(|&start| start <= at) - 1]
+    }
+
     /// The line at `at`, cut.
     fn line(&self, at: usize) -> &str {
-        let start = self.lines[self.lines.partition_point(|&start| start <= at) - 1];
+        let start = self.line_start(at);
         let (cut, _) = truncate_utf8(&self.code[start..], MAX_EXPR_BYTES);
         cut.split('\n').next().unwrap_or_default().trim()
     }
@@ -622,7 +626,7 @@ fn parse(sql: &str, dialect: &Dialect) -> Parsed {
     let (ast, statements) = match dialect.parse(sql, ParserOptions::default()) {
         Ok(parsed) => analyze::with_selects(parsed, dialect),
         Err(e) => {
-            let first = e.to_string();
+            let first = crate::meta::strip_ansi(&e.to_string());
             let first = first.lines().next().unwrap_or_default();
             found
                 .gaps
@@ -635,7 +639,16 @@ fn parse(sql: &str, dialect: &Dialect) -> Parsed {
             .gaps
             .push("the SQL takes text from a variable".to_owned());
     }
-    let (mut named, mut opaque) = (false, false);
+    let has_dynamic_part = |node| {
+        ["this", "db", "catalog"].iter().any(|part| {
+            ast.child(node, part)
+                .is_some_and(|c| ast.is_any(c, &[Kind::Placeholder, Kind::Parameter]))
+        })
+    };
+    let mut dynamic_table = false;
+    let mut named = false;
+    let mut opaque = false;
+    let mut reads = Vec::new();
     for &statement in statements.iter().flatten() {
         named |= analyze::reads_by_string(&ast, statement);
         if ast.is(statement, Kind::Command) {
@@ -648,17 +661,43 @@ fn parse(sql: &str, dialect: &Dialect) -> Parsed {
                 .flat_map(|w| w.split_whitespace())
                 .any(|w| w.eq_ignore_ascii_case("from") || w.eq_ignore_ascii_case("join"));
         }
+        let mut created = ast
+            .is(statement, Kind::Create)
+            .then(|| ast.child(statement, "this"))
+            .flatten();
+        if let Some(schema) = created.filter(|&c| ast.is(c, Kind::Schema)) {
+            created = ast.child(schema, "this");
+        }
+        for node in ast.walk(statement, true) {
+            if Some(node) == created || !ast.is(node, Kind::Table) {
+                continue;
+            }
+            if has_dynamic_part(node) {
+                dynamic_table = true;
+                continue;
+            }
+            if !ast.name(node).is_empty() {
+                let read = analyze::raw_read(&ast, node);
+                if !read.cte {
+                    reads.push(read);
+                }
+            }
+        }
     }
     if named {
         found
             .gaps
             .push("SQL reads a table which a string names".to_owned());
     }
+    if dynamic_table {
+        found
+            .gaps
+            .push("SQL reads a table from a placeholder".to_owned());
+    }
     if opaque {
         found.gaps.push("a statement is not understood".to_owned());
     }
-    let mentioned = analyze::mentioned_tables(&ast, &statements);
-    found.reads = mentioned.into_iter().filter(|read| !read.cte).collect();
+    found.reads = reads;
     found
 }
 
@@ -732,14 +771,19 @@ impl Scan<'_> {
                     }
                     Some(Token::Name(name)) if name == "DeltaTable" => {
                         if python.is(i + 1, ".")
-                            && python.name(i + 2) == Some("forName")
                             && python.is(i + 3, "(")
                             && python.name(i + 4) == Some("spark")
                             && python.is(i + 5, ",")
                         {
-                            python.cover(i);
-                            python.cover(i + 4);
-                            self.argument(python, i + 6, false, &variables);
+                            if python.name(i + 2) == Some("forName") {
+                                python.cover(i);
+                                python.cover(i + 4);
+                                self.argument(python, i + 6, false, &variables);
+                            } else if python.name(i + 2) == Some("isDeltaTable") {
+                                // Existence check only: reads no table data or columns.
+                                python.cover(i);
+                                python.cover(i + 4);
+                            }
                         }
                     }
                     Some(Token::Name(name)) if name == "from" || name == "import" => {
@@ -748,9 +792,13 @@ impl Scan<'_> {
                     _ => {}
                 }
             }
+            let mut reported_lines: HashSet<usize> = HashSet::new();
             for (at, word) in python.unresolved() {
                 if self.found.gaps.len() >= MAX_GAPS {
                     break;
+                }
+                if !reported_lines.insert(python.line_start(at)) {
+                    continue;
                 }
                 let line = cut(python.line(at));
                 self.gap(format!("`{word}` which is not followed: {line}"));
@@ -839,12 +887,9 @@ impl Scan<'_> {
         let what = if sql { "spark.sql" } else { "a table name" };
         let mut variable = None;
         let text: Option<&str> = match &text {
-            // `spark.sql("..{t}..", t=df)` is filled in at run time
-            Some((text, false))
-                if ends(python, at) && !(python.is(at, ",") && text.contains('{')) =>
-            {
-                Some(text)
-            }
+            // PySpark 3.4+ parameterized `spark.sql("... WHERE id = {id}", id=val)`:
+            // parse the static SQL literal and report gaps only for dynamic table placeholders.
+            Some((text, false)) if ends(python, at) && (sql || !python.is(at, ",")) => Some(text),
             None if ends(python, at + 1) => python.name(at).and_then(|name| {
                 variable = Some(name.to_owned());
                 variables.get(name)?.as_deref()

@@ -3,12 +3,14 @@ mod api;
 pub mod check;
 pub mod index;
 pub mod mcp;
+mod mcp_roots;
 pub mod meta;
 pub mod meta_sync;
 pub mod notebook;
 mod shapes;
 mod terminal;
 pub mod trace;
+mod udf_taint;
 pub mod usage;
 mod writes;
 
@@ -18,7 +20,7 @@ use std::sync::Arc;
 
 const USAGE: &str = "\
 usage: ferrosql-lineage <folder> [--port N] [--dialect NAME] [--web DIR] [--terminal] [--agent PROGRAM]
-       ferrosql-lineage mcp <folder> [--dialect NAME]
+       ferrosql-lineage mcp [folder] [--dialect NAME]
        ferrosql-lineage meta <folder> --database <databricks | path.duckdb> [--warehouse ID]";
 
 enum Command {
@@ -37,7 +39,7 @@ struct Config {
 }
 
 struct McpConfig {
-    folder: PathBuf,
+    folder: Option<PathBuf>,
     dialect: String,
 }
 
@@ -145,7 +147,6 @@ fn parse_mcp_args(mut args: impl Iterator<Item = String>) -> Result<McpConfig, S
             folder_arg(arg, &mut folder)?;
         }
     }
-    let folder = folder.ok_or_else(|| USAGE.to_owned())?;
     Ok(McpConfig { folder, dialect })
 }
 
@@ -208,9 +209,10 @@ fn run_command(args: impl Iterator<Item = String>, mcp_command: Vec<String>) -> 
     match parse_args(args)? {
         Command::Meta(cfg) => meta_sync::run(&cfg.folder, &cfg.database, cfg.warehouse.as_deref()),
         Command::Serve(config) => build_runtime()?.block_on(serve(config, mcp_command)),
-        Command::Mcp(cfg) => {
-            build_runtime()?.block_on(mcp::serve_stdio_with_dialect(&cfg.folder, &cfg.dialect))
-        }
+        Command::Mcp(cfg) => build_runtime()?.block_on(mcp::serve_stdio_optional(
+            cfg.folder.as_deref(),
+            &cfg.dialect,
+        )),
     }
 }
 
