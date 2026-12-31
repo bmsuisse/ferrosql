@@ -37,7 +37,11 @@ These test suites were run with that call and nothing else, next to sqlglot 30.4
 | databricks-labs-lsql 0.18.0 | `tests/unit` | 450 passed | 450 passed |
 | dbt-colibri 0.3.7 | `tests` | 729 passed, 2 failed | 729 passed, the same 2 failed |
 
-Apart from two Ibis tests of its Flink dialect, the same tests fail with both.
+Apart from two Ibis tests of its Flink dialect, the same tests fail with both. For `dbt-colibri 0.3.7`
+(locked against `sqlglot 30.0.3`), both failures are identical under upstream `sqlglot 30.41.0` and
+`ferrosql`: `test_union_all_traces_to_both_branches` (returns `[]` for a `SELECT * ... UNION ALL SELECT *`
+CTE fixture) and `test_real_top_clause_still_parses[select top (5) a from t]` (Snowflake `TOP (5)` parses
+as a function call with `limit=None`).
 
 The public names each module defines, as far as they are there:
 
