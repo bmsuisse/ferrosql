@@ -49,6 +49,8 @@ pub(crate) enum Origin {
     Named,
     /// `struct_column.*`, whose field names the types would tell.
     Struct(NodeId),
+    /// A qualified `*` matching multiple distinct relations with the same qualifier.
+    Ambiguous(Vec<String>),
     Unsupported(String),
 }
 
@@ -57,6 +59,7 @@ impl Output {
     fn size(&self) -> usize {
         let source = match &self.origin {
             Origin::Star { .. } => 1 + size(&self.name),
+            Origin::Ambiguous(candidates) => candidates.iter().map(|c| size(c)).sum(),
             _ => 0,
         };
         2 + size(&self.name) + source
@@ -69,6 +72,7 @@ impl Output {
             Origin::Star { column: None, .. }
                 | Origin::Position { open: true, .. }
                 | Origin::Struct(_)
+                | Origin::Ambiguous(_)
                 | Origin::Unsupported(_)
         )
     }
@@ -1584,7 +1588,7 @@ impl<'a, 'l> Analysis<'a, 'l> {
         Some((closest, proven))
     }
 
-    fn same_table(&self, one: &Relation, other: &Relation) -> bool {
+    pub(crate) fn same_table(&self, one: &Relation, other: &Relation) -> bool {
         match (one.source, other.source) {
             (Source::Table(one), Source::Table(other)) => {
                 table_name(self.ast, one) == table_name(self.ast, other)
@@ -2302,26 +2306,29 @@ impl<'a, 'l> Analysis<'a, 'l> {
         let outputs = self.outputs(scope);
         let mut shape = vec![None; outputs.len()];
         for &at in &outputs.open {
-            let Origin::Star { source, .. } = &outputs[at].origin else {
-                continue;
-            };
-            self.work += relations.len() / SCAN;
-            let Some(relation) = relations.iter().find(|r| r.node == *source) else {
-                continue;
-            };
-            let token = match relation.source {
-                Source::Table(_) => self.describe(relation),
-                // A derived table has the layout of what its own stars are over
-                Source::Scope(child) => {
-                    let (_, inner) = self.shape(child);
-                    // This doubles at each level too
-                    let length = inner.iter().flatten().map(String::len).sum::<usize>();
-                    if !self.spend((length + inner.len()) / SCAN) {
-                        break;
+            let token = match &outputs[at].origin {
+                Origin::Star { source, .. } => {
+                    self.work += relations.len() / SCAN;
+                    let Some(relation) = relations.iter().find(|r| r.node == *source) else {
+                        continue;
+                    };
+                    match relation.source {
+                        Source::Table(_) => self.describe(relation),
+                        // A derived table has the layout of what its own stars are over
+                        Source::Scope(child) => {
+                            let (_, inner) = self.shape(child);
+                            // This doubles at each level too
+                            let length = inner.iter().flatten().map(String::len).sum::<usize>();
+                            if !self.spend((length + inner.len()) / SCAN) {
+                                break;
+                            }
+                            let inner = inner.iter().map(|token| token.as_deref().unwrap_or(""));
+                            inner.collect::<Vec<_>>().join(",")
+                        }
                     }
-                    let inner = inner.iter().map(|token| token.as_deref().unwrap_or(""));
-                    inner.collect::<Vec<_>>().join(",")
                 }
+                Origin::Ambiguous(candidates) => format!("?ambiguous:{}", candidates.join(",")),
+                _ => continue,
             };
             self.work += size(&token);
             shape[at] = Some(token);
@@ -2454,7 +2461,7 @@ impl<'a, 'l> Analysis<'a, 'l> {
             .collect();
         if !qualifier.is_empty() {
             let parts: Vec<&str> = qualifier.iter().map(String::as_str).collect();
-            let filtered: Vec<Relation> = relations
+            let mut filtered: Vec<Relation> = relations
                 .iter()
                 .filter(|relation| self.matches_qualifier(relation, &parts, projection))
                 .cloned()
@@ -2466,6 +2473,19 @@ impl<'a, 'l> Analysis<'a, 'l> {
                 });
                 return;
             }
+            if filtered
+                .iter()
+                .skip(1)
+                .any(|r| !self.same_table(r, &filtered[0]))
+            {
+                let candidates = filtered.iter().map(|r| self.describe(r)).collect();
+                outputs.push(Output {
+                    name: "*".to_owned(),
+                    origin: Origin::Ambiguous(candidates),
+                });
+                return;
+            }
+            filtered.truncate(1);
             relations = Rc::new(filtered);
         }
         let query = self.scopes[scope].expression;

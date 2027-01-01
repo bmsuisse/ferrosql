@@ -134,6 +134,108 @@ fn duplicate_short_names_report_ambiguity_and_resolve_when_qualified() {
 }
 
 #[test]
+fn ambiguous_qualified_star_reports_ambiguity_without_picking_a_side() {
+    let d = databricks();
+    for from in ["hr.sal JOIN sal ON true", "sal JOIN hr.sal ON true"] {
+        let sql = format!(
+            "WITH sal AS (SELECT a AS x, id FROM s.t), \
+             c AS (SELECT sal.* FROM {from}) \
+             SELECT upper(x) AS k FROM c WHERE x = 1"
+        );
+        let found = partial_lineage(&sql, &d, |_, _, _| None).unwrap();
+        assert!(!found.columns[0].is_complete(), "{sql}: {found:?}");
+        assert!(found.columns[0].sources.is_empty(), "{sql}: {found:?}");
+        assert!(
+            found.columns[0].unresolved.iter().any(|u| matches!(
+                u,
+                Unresolved::Ambiguous { column, candidates }
+                    if column == "x"
+                        && candidates.iter().any(|c| c == "hr.sal")
+                        && candidates.iter().any(|c| c == "sal")
+            )),
+            "{sql}: {found:?}"
+        );
+        let blocks = query_blocks(&sql, &d, |_, _, _| None).unwrap();
+        let where_pred = blocks.blocks.iter().flat_map(|b| &b.where_).next().unwrap();
+        let block_idx = blocks
+            .blocks
+            .iter()
+            .position(|b| b.where_.iter().any(|p| p.node == where_pred.node))
+            .unwrap();
+        assert!(!where_pred.complete, "{sql}: {where_pred:?}");
+        assert!(!where_pred.columns.is_empty(), "{sql}: {where_pred:?}");
+        assert!(
+            where_pred.columns.iter().all(|c| !c.direct),
+            "{sql}: {where_pred:?}"
+        );
+        assert!(
+            matches!(
+                render_physical(&blocks, block_idx, where_pred.node, short),
+                Err(NotPhysical::Column(_))
+            ),
+            "{sql}: {blocks:?}"
+        );
+    }
+
+    for sql in [
+        "SELECT sal.* FROM hr.sal JOIN sal ON true",
+        "SELECT sal.* FROM s.sal JOIN hr.sal ON true",
+    ] {
+        let found = partial_lineage(sql, &d, |_, _, _| None).unwrap();
+        assert_eq!(found.columns.len(), 1, "{sql}: {found:?}");
+        assert_eq!(found.columns[0].name, "*", "{sql}: {found:?}");
+        assert!(found.columns[0].sources.is_empty(), "{sql}: {found:?}");
+        assert!(
+            found.columns[0]
+                .unresolved
+                .iter()
+                .any(|u| matches!(u, Unresolved::Ambiguous { .. })),
+            "{sql}: {found:?}"
+        );
+    }
+
+    let qualified = partial_lineage(
+        "WITH sal AS (SELECT a AS x, id FROM s.t), \
+         c AS (SELECT hr.sal.* FROM hr.sal JOIN sal ON true) \
+         SELECT x FROM c",
+        &d,
+        |_, _, _| None,
+    )
+    .unwrap();
+    assert!(qualified.columns[0].is_complete(), "{qualified:?}");
+    assert_eq!(source_names(&qualified.columns[0].sources), ["hr.sal.x"]);
+
+    for sql in [
+        "SELECT struct(sal.*) AS s FROM hr.sal JOIN sal ON true",
+        "SELECT sal.* EXCEPT (id) FROM hr.sal JOIN sal ON true",
+    ] {
+        let found = partial_lineage(sql, &d, |_, _, _| None).unwrap();
+        assert_eq!(found.columns.len(), 1, "{sql}: {found:?}");
+        assert!(found.columns[0].sources.is_empty(), "{sql}: {found:?}");
+        assert!(
+            found.columns[0]
+                .unresolved
+                .iter()
+                .any(|u| matches!(u, Unresolved::Ambiguous { .. })),
+            "{sql}: {found:?}"
+        );
+    }
+
+    let schema = |_: Option<&str>, _: Option<&str>, table: &str| match table {
+        "sal" => Some(ferrosql::partial_lineage::TableSchema {
+            complete: true,
+            columns: [("id".into(), None), ("pay".into(), None)].into(),
+        }),
+        _ => None,
+    };
+    let self_join =
+        partial_lineage("SELECT sal.* FROM s.sal JOIN s.sal ON true", &d, schema).unwrap();
+    assert_eq!(self_join.columns.len(), 2, "{self_join:?}");
+    let names: Vec<&str> = self_join.columns.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["id", "pay"]);
+}
+
+#[test]
 fn star_except_and_identifier_calls() {
     let d = databricks();
     let sql = "WITH c AS (SELECT x AS n FROM hr.sal), d AS (SELECT id FROM s.u) \

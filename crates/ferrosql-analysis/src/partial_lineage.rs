@@ -1156,6 +1156,13 @@ impl<'a, 'l> Graph<'a, 'l> {
                 }
             }
             Origin::Struct(column) => self.struct_star(node, scope, Some(column), column),
+            Origin::Ambiguous(candidates) => {
+                let gap = Unresolved::Ambiguous {
+                    column: "*".to_owned(),
+                    candidates,
+                };
+                self.gap(node, output.name, gap);
+            }
             Origin::Unsupported(what) => {
                 self.gap(node, output.name, Unresolved::Unsupported { what });
             }
@@ -1333,16 +1340,31 @@ impl<'a, 'l> Graph<'a, 'l> {
                 .analysis
                 .relations_at(scope, column)
                 .unwrap_or_default();
-            let mut found = false;
-            for relation in relations.iter() {
-                if self.analysis.matches_qualifier(relation, &parts, column) {
-                    found = true;
-                    self.relation_star(node, scope, relation, star);
-                }
-            }
-            if !found {
+            let matching: Vec<&Relation> = relations
+                .iter()
+                .filter(|relation| self.analysis.matches_qualifier(relation, &parts, column))
+                .collect();
+            let Some(&first) = matching.first() else {
                 self.struct_star(node, scope, site, column);
+                return;
+            };
+            if matching
+                .iter()
+                .skip(1)
+                .any(|relation| !self.analysis.same_table(relation, first))
+            {
+                let candidates = matching
+                    .iter()
+                    .map(|relation| self.analysis.describe(relation))
+                    .collect();
+                let gap = Unresolved::Ambiguous {
+                    column: "*".to_owned(),
+                    candidates,
+                };
+                self.gap(node, "*".to_owned(), gap);
+                return;
             }
+            self.relation_star(node, scope, first, star);
             return;
         }
         let ast = &*self.analysis.ast;
@@ -1847,7 +1869,27 @@ impl<'a, 'l> Graph<'a, 'l> {
         match stars[..] {
             [only] if open.len() == 1 => self.relation(through, scope, only, column, fields),
             _ => {
-                let candidates = stars.iter().map(|r| self.analysis.describe(r)).collect();
+                let mut candidates = Vec::new();
+                for output in &open {
+                    match &output.origin {
+                        Origin::Star { source, .. } => {
+                            if let Some(relation) = relations.iter().find(|r| r.node == *source) {
+                                let name = self.analysis.describe(relation);
+                                if !candidates.contains(&name) {
+                                    candidates.push(name);
+                                }
+                            }
+                        }
+                        Origin::Ambiguous(amb) => {
+                            for name in amb {
+                                if !candidates.contains(name) {
+                                    candidates.push(name.clone());
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
                 let column = owned;
                 let gap = Unresolved::Ambiguous { column, candidates };
                 self.gap(through, label.to_owned(), gap);
