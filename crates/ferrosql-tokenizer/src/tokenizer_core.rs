@@ -10,10 +10,17 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use crate::errors::TokenError;
 use crate::helper::{decode_unicode_escapes, seq_get};
 use crate::plain::Plain;
+use crate::spans::SpanTokens;
 use crate::tokens::{
     HeredocTagPattern, HexStringWhitespace, Text, Token, TokenType, TokenizerConfig,
 };
 use crate::trie::{FastMap, Trie, new_trie};
+
+/// Token-stream summary flags recorded during tokenization so the parser can skip pre-scans.
+pub const TOKEN_FLAG_HAS_COMMENTS: u8 = 1;
+pub const TOKEN_FLAG_HAS_SEMI_OR_UESCAPE: u8 = 2;
+pub const TOKEN_FLAG_HAS_PIPE: u8 = 4;
+pub const TOKEN_FLAG_VALID: u8 = 0x80;
 
 // py: sqlglot.tokenizer_core::tokenize (TokenizerCore built by tokens.py::Tokenizer._init_core)
 pub fn tokenize(sql: &str, config: &TokenizerConfig) -> Result<Vec<Token>, TokenError> {
@@ -128,13 +135,13 @@ pub struct TokenizerTables {
     has_bit_strings: bool,
     has_hex_strings: bool,
     hex_string_whitespace: Option<HexStringWhitespace>,
-    numeric_literals: BTreeMap<String, String>,
+    pub(crate) numeric_literals: BTreeMap<String, String>,
     pub(crate) var_single_tokens: Vec<char>,
     string_escapes_allowed_in_raw_strings: bool,
     heredoc_tag_pattern: Option<HeredocTagPattern>,
     heredoc_string_alternative: TokenType,
     pub(crate) keyword_trie: Trie<char>,
-    numbers_can_be_underscore_separated: bool,
+    pub(crate) numbers_can_be_underscore_separated: bool,
     pub(crate) numbers_can_have_decimals: bool,
     identifiers_can_start_with_digit: bool,
     unescaped_sequences: BTreeMap<String, String>,
@@ -170,6 +177,7 @@ pub struct TokenizerCore {
     pub(crate) _peek: Option<char>,
     pub(crate) _prev_token_line: Option<usize>,
     pub(crate) _has_unicode_identifiers: bool,
+    pub(crate) token_flags: u8,
     /// Position where `_advance` would index past the input; reported as an error at the end.
     _index_error: Option<usize>,
 }
@@ -406,6 +414,7 @@ impl TokenizerCore {
             _peek: None,
             _prev_token_line: None,
             _has_unicode_identifiers: false,
+            token_flags: 0,
             _index_error: None,
         }
     }
@@ -442,6 +451,7 @@ impl TokenizerCore {
         self._peek = None;
         self._prev_token_line = None;
         self._has_unicode_identifiers = false;
+        self.token_flags = 0;
         self._index_error = None;
     }
 
@@ -458,11 +468,46 @@ impl TokenizerCore {
         Ok(std::mem::take(&mut self.tokens))
     }
 
+    /// Summary flags (`TOKEN_FLAG_*`) recorded by the most recent tokenize call.
+    #[inline]
+    pub fn token_flags(&self) -> u8 {
+        self.token_flags
+    }
+
+    /// Tokenizes `sql` into compact byte-span tokens, avoiding per-token string allocations on the
+    /// plain ASCII fast path.
+    pub fn tokenize_spans(&mut self, sql: &str) -> Result<SpanTokens, TokenError> {
+        self.reset();
+        self.size = sql.len();
+        let mut out = SpanTokens::with_capacity(sql.len() / 3 + 4);
+        self._scan_plain_spans(sql, &mut out);
+        if self._current >= sql.len() && self._index_error.is_none() {
+            if !self._comments.is_empty()
+                && let Some(last) = out.tokens.last_mut()
+            {
+                let taken = std::mem::take(&mut self._comments);
+                if last.has_comments() {
+                    if let Some(existing) = out.comments.get_mut(last.comment_idx as usize) {
+                        existing.extend(taken);
+                    }
+                } else {
+                    let idx = out.comments.len() as u32;
+                    out.comments.push(taken);
+                    last.set_comment_idx(idx);
+                }
+            }
+            return Ok(out);
+        }
+        // Fallback: replay from byte 0 into the full scanner so complex syntax/errors match `_run`.
+        self._run(sql)?;
+        Ok(SpanTokens::from_tokens(std::mem::take(&mut self.tokens)))
+    }
+
     fn _run(&mut self, sql: &str) -> Result<(), TokenError> {
         self.reset();
         self.size = sql.len();
-        // About one token per four characters of typical SQL
-        self.tokens.reserve(sql.len() / 4 + 1);
+        // Dense SQL averages roughly one token per three characters.
+        self.tokens.reserve(sql.len() / 3 + 4);
         self._scan_plain_str(sql);
         if self._current >= sql.len() && self._index_error.is_none() {
             if !self._comments.is_empty()
@@ -904,13 +949,24 @@ impl TokenizerCore {
                 return Ok(());
             }
             if prev_space || single_token || char.is_none() {
-                let word = word.to_uppercase();
-                if let Some(token_type) = self.keywords.get(&word).copied() {
+                let mut buf = [0u8; 64];
+                let token_type = if word.is_ascii() && word.len() <= buf.len() {
+                    for (dst, src) in buf[..word.len()].iter_mut().zip(word.bytes()) {
+                        *dst = src.to_ascii_uppercase();
+                    }
+                    std::str::from_utf8(&buf[..word.len()])
+                        .ok()
+                        .and_then(|upper| self.keywords.get(upper).copied())
+                } else {
+                    self.keywords.get(&word.to_uppercase()).copied()
+                };
+                if let Some(token_type) = token_type {
+                    let upper = word.to_uppercase();
                     self._advance(size as isize - 1, false);
                     if matches!(token_type, TokenType::STAGE_PATH | TokenType::URI_START) {
                         self._scan_unquoted_path(token_type)?;
                     } else {
-                        self._add(token_type, Some(word.into()))?;
+                        self._add(token_type, Some(upper.into()))?;
                     }
                     return Ok(());
                 }
