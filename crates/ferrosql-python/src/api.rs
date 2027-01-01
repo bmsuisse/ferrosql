@@ -23,7 +23,7 @@ use pyo3::types::{PyBool, PyDict, PyList, PyString, PyTuple, PyType};
 use crate::code;
 use crate::errors::{self, level, to_py};
 use crate::expressions::overrides;
-use crate::expressions::{with_schema, wrap_fresh_root, wrap_roots};
+use crate::expressions::{with_schema, wrap_compact_root, wrap_fresh_root, wrap_roots};
 
 /// `ferrosql.dialects`; `import` takes longer than writing a short query.
 pub(crate) fn dialects(py: Python<'_>) -> PyResult<&Bound<'_, PyModule>> {
@@ -415,6 +415,13 @@ pub fn parse_one<'py>(
     opts: Option<&Bound<'py, PyDict>>,
 ) -> PyResult<Option<Bound<'py, PyAny>>> {
     let dialect = resolve(either(read, dialect)?)?;
+    if into.is_none()
+        && !has_custom_dialects()
+        && opts.is_none_or(|d| d.is_empty())
+        && let Some(tree) = compact::parse_tree(sql, &dialect, &ParserOptions::default())
+    {
+        return Ok(Some(wrap_compact_root(py, tree)?.into_any()));
+    }
     let found = single_statement(sql, parsed(py, sql, &dialect, into, opts)?);
     let (ast, root) = found.map_err(|error| to_py(py, &error))?;
     let node = wrap_fresh_root(py, ast, root)?;

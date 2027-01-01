@@ -8,6 +8,7 @@
 use std::cell::Cell;
 use std::sync::OnceLock;
 
+use crate::ast::Kind;
 use crate::dialects::Dialect;
 use crate::generator::GeneratorOptions;
 use crate::parser::ParserOptions;
@@ -429,6 +430,125 @@ fn pack(start: [u8; 16], len: usize) -> u128 {
     }
 }
 
+/// Lazily parsed compact representation of a single `SELECT` or `UNION` statement.
+/// Avoids building the full `Ast` arena when callers only inspect the root kind or call `.sql()`.
+#[derive(Clone)]
+pub struct CompactTree {
+    sql: String,
+    read: &'static str,
+    root: Id,
+    root_kind: Kind,
+    source: Vec<u8>,
+    tokens: Vec<Token>,
+    nodes: Vec<Node>,
+    selects: Vec<Select>,
+}
+
+impl CompactTree {
+    pub fn root_kind(&self) -> Kind {
+        self.root_kind
+    }
+
+    pub fn sql_source(&self) -> &str {
+        &self.sql
+    }
+
+    pub fn read_dialect(&self) -> &'static str {
+        self.read
+    }
+
+    pub fn write(&self, write: &Dialect, generator: &GeneratorOptions) -> Option<String> {
+        if !write.is_stock() || *generator != GeneratorOptions::default() {
+            return None;
+        }
+        if write.data.name == self.read {
+            return with_way(write, write, |way| {
+                let out = vec![0; self.source.len() * 2 + 256];
+                let mut writer = Writer {
+                    compact: way,
+                    source: &self.source,
+                    tokens: &self.tokens,
+                    nodes: &self.nodes,
+                    selects: &self.selects,
+                    out,
+                    chain: Vec::new(),
+                    at: 0,
+                };
+                writer.node(self.root);
+                let end = writer.at;
+                writer.out.truncate(end);
+                String::from_utf8(writer.out).ok()
+            });
+        }
+        let read = Dialect::get_or_raise(self.read).ok()?;
+        with_way(&read, write, |way| way.transpile(&self.sql))
+    }
+}
+
+fn with_way<R>(
+    read: &Dialect,
+    write: &Dialect,
+    fun: impl FnOnce(&Compact) -> Option<R>,
+) -> Option<R> {
+    /// Others change whole statements, which asking for one construct at a time does not show.
+    const KNOWN: [&str; 2] = ["duckdb", "databricks"];
+    static WAYS: [[OnceLock<Option<Compact>>; 2]; 2] =
+        [const { [const { OnceLock::new() }; 2] }; 2];
+    let at = |dialect: &Dialect| KNOWN.iter().position(|name| *name == dialect.data.name);
+    let way = &WAYS[at(read)?][at(write)?];
+    let off = || std::env::var_os("FERROSQL_COMPACT").is_some_and(|value| value == "0");
+    // The first call asks the normal way, which needs more than a small thread has;
+    // deep compact queries also run inside this single stack guard.
+    stacker::maybe_grow(STACK, 2 * STACK, || {
+        let way = way.get_or_init(|| {
+            if off() {
+                None
+            } else {
+                crate::log::quietly(|| Compact::new(read, write))
+            }
+        });
+        fun(way.as_ref()?)
+    })
+}
+
+/// Parses a single stock `duckdb`/`databricks` query into a lazy [`CompactTree`], or returns `None`
+/// to fall back to the full parser.
+pub fn parse_tree(sql: &str, read: &Dialect, parser: &ParserOptions) -> Option<CompactTree> {
+    if !read.is_stock() || *parser != ParserOptions::default() {
+        return None;
+    }
+    let rest = sql.find(';').map_or("", |at| &sql[at + 1..]);
+    if !rest.trim_ascii_start().is_empty() {
+        return None;
+    }
+    with_way(read, read, |way| {
+        with_space(|space| {
+            way.scan(sql, space)?;
+            let root = way.parse(space)?;
+            let root_node = space.nodes.get(root as usize)?;
+            if root_node.kind != N::Select {
+                return None;
+            }
+            let select = space.selects.get(root_node.a as usize)?;
+            let root_kind = if select.union != NONE {
+                Kind::Union
+            } else {
+                Kind::Select
+            };
+            Some(CompactTree {
+                sql: sql.to_owned(),
+                read: read.data.name,
+                root,
+                root_kind,
+                source: space.source.clone(),
+                tokens: space.tokens.clone(),
+                nodes: space.nodes.clone(),
+                selects: space.selects.clone(),
+            })
+        })
+    })
+}
+
 /// The statements of `sql` as [`Dialect::transpile`] writes them, or `None` to take the normal way:
 /// with other options or dialects than those below, and for whatever this module does not know. The
 /// environment variable `FERROSQL_COMPACT=0` turns it off; a process reads it at its first such
@@ -440,12 +560,6 @@ pub fn transpile(
     parser: &ParserOptions,
     generator: &GeneratorOptions,
 ) -> Option<Vec<String>> {
-    /// Others change whole statements, which asking for one construct at a time does not show.
-    const KNOWN: [&str; 2] = ["duckdb", "databricks"];
-    static WAYS: [[OnceLock<Option<Compact>>; 2]; 2] =
-        [const { [const { OnceLock::new() }; 2] }; 2];
-    let at = |dialect: &Dialect| KNOWN.iter().position(|name| *name == dialect.data.name);
-    let way = &WAYS[at(read)?][at(write)?];
     let settled = read.is_stock()
         && write.is_stock()
         && *parser == ParserOptions::default()
@@ -453,17 +567,7 @@ pub fn transpile(
     if !settled {
         return None;
     }
-    let off = || std::env::var_os("FERROSQL_COMPACT").is_some_and(|value| value == "0");
-    // The first call asks the normal way, which needs more than a small thread has
-    stacker::maybe_grow(STACK, 2 * STACK, || {
-        let way = way.get_or_init(|| {
-            if off() {
-                None
-            } else {
-                crate::log::quietly(|| Compact::new(read, write))
-            }
-        });
-        let way = way.as_ref()?;
+    with_way(read, write, |way| {
         let rest = sql.find(';').map_or("", |at| &sql[at + 1..]);
         if rest.trim_ascii_start().is_empty() {
             return way.transpile(sql).map(|found| vec![found]);
@@ -1905,3 +2009,38 @@ const NAMES: [Short; FUNCTIONS.len()] = {
     }
     table
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compact_tree_matches_full_parse_and_generate() {
+        let queries = [
+            "SELECT a, b FROM t WHERE a = 1 AND b > 2 ORDER BY a DESC LIMIT 10",
+            "WITH cte AS (SELECT x, y FROM s WHERE x IS NOT NULL) SELECT x, COUNT(y) AS c FROM cte GROUP BY x",
+            "SELECT a FROM t1 UNION SELECT a FROM t2",
+            "SELECT a FROM t1 UNION ALL SELECT a FROM t2 ORDER BY a LIMIT 5",
+        ];
+        for read_name in ["duckdb", "databricks"] {
+            let read = Dialect::get_or_raise(read_name).unwrap();
+            for sql in queries {
+                let Some(tree) = parse_tree(sql, &read, &ParserOptions::default()) else {
+                    continue;
+                };
+                let (mut ast, root) = read.parse_one(sql, ParserOptions::default()).unwrap();
+                assert_eq!(tree.root_kind(), ast[root].kind, "{read_name}: {sql}");
+                for write_name in ["duckdb", "databricks"] {
+                    let write = Dialect::get_or_raise(write_name).unwrap();
+                    let expected = write
+                        .generate(&mut ast, root, GeneratorOptions::default())
+                        .unwrap();
+                    if let Some(actual) = tree.write(&write, &GeneratorOptions::default()) {
+                        assert_eq!(actual, expected, "{read_name}->{write_name}: {sql}");
+                    }
+                }
+            }
+            assert!(parse_tree("SELECT 1; SELECT 2", &read, &ParserOptions::default()).is_none());
+        }
+    }
+}

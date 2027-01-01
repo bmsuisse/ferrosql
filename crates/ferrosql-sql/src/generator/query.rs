@@ -231,7 +231,11 @@ impl Generator {
                 ..Expressions::flat("joins")
             },
         )?;
-        let joins = self.indent(&joins, 0, None, true, false);
+        let joins = if self.options.pretty && !joins.is_empty() {
+            self.indent(&joins, 0, None, true, false)
+        } else {
+            joins
+        };
         let laterals = self.expressions(
             id,
             Expressions {
@@ -1954,7 +1958,11 @@ impl Generator {
                 ..Expressions::flat("joins")
             },
         )?;
-        let joins = self.indent(&joins, 0, None, true, false);
+        let joins = if self.options.pretty && !joins.is_empty() {
+            self.indent(&joins, 0, None, true, false)
+        } else {
+            joins
+        };
         Ok(format!("{table}{alias}{pivots}{sample}{joins}"))
     }
 
@@ -2306,7 +2314,11 @@ impl Generator {
                 ..Expressions::flat("joins")
             },
         )?;
-        let joins = self.indent(&joins, 0, None, true, false);
+        let joins = if self.options.pretty && !joins.is_empty() {
+            self.indent(&joins, 0, None, true, false)
+        } else {
+            joins
+        };
         let source = self.sql_key(id, "this")?;
         let keyword = self.seg("MATCH_RECOGNIZE", " ");
         Ok(format!(

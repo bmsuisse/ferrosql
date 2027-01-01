@@ -154,6 +154,7 @@ fn class_of(cls: &Bound<'_, PyType>) -> PyResult<(Kind, Option<&'static Subclass
 #[pyclass(frozen, subclass, weakref, module = "ferrosql.expressions")]
 pub(crate) struct Node {
     handle: OnceLock<Handle>,
+    compact: Mutex<Option<Box<ferrosql_core::compact::CompactTree>>>,
     /// The next object of the ring; `None` if this one is alone.
     next: Mutex<Option<Py<Node>>>,
     set: Mutex<Option<Arc<Set>>>,
@@ -282,6 +283,31 @@ fn handle(node: &Bound<'_, Node>) -> PyResult<Handle> {
         }
         return Ok(handle.clone());
     }
+    {
+        let mut compact = lock(&node.get().compact);
+        if let Some(handle) = node.get().handle.get() {
+            return Ok(handle.clone());
+        }
+        if let Some(tree) = compact.as_ref() {
+            let (ast, root) = Dialect::get_or_raise(tree.read_dialect())
+                .and_then(|d| {
+                    d.parse_one(
+                        tree.sql_source(),
+                        ferrosql_core::parser::ParserOptions::default(),
+                    )
+                })
+                .map_err(|error| to_py(node.py(), &error))?;
+            let handle = node
+                .get()
+                .handle
+                .get_or_init(|| Handle::new(ast, root))
+                .clone();
+            *compact = None;
+            drop(compact);
+            remember(node, handle.clone())?;
+            return Ok(handle);
+        }
+    }
     let (kind, subclass) = class_of(&node.get_type())?;
     let mut ast = Ast::new();
     let id = ast.push(kind);
@@ -342,12 +368,10 @@ fn live_object<'py>(py: Python<'py>, handle: &Handle) -> PyResult<Option<Bound<'
         .transpose()
 }
 
-fn wrap_new<'py>(
+fn new_node<'py>(
     py: Python<'py>,
-    handle: &Handle,
     kind: Kind,
     subclass: Option<&'static Subclass>,
-    above: Option<Bound<'py, Node>>,
 ) -> PyResult<Bound<'py, Node>> {
     static NODE_NEW: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
     let cls = registered(py, kind, subclass)?;
@@ -358,13 +382,36 @@ fn wrap_new<'py>(
                 .unbind(),
         )
     })?;
-    let node = node_new.bind(py).call1((cls,))?;
-    let node: Bound<'py, Node> = node.cast_into()?;
+    node_new
+        .bind(py)
+        .call1((cls,))?
+        .cast_into()
+        .map_err(Into::into)
+}
+
+fn wrap_new<'py>(
+    py: Python<'py>,
+    handle: &Handle,
+    kind: Kind,
+    subclass: Option<&'static Subclass>,
+    above: Option<Bound<'py, Node>>,
+) -> PyResult<Bound<'py, Node>> {
+    let node = new_node(py, kind, subclass)?;
     node.get().handle.get_or_init(|| handle.clone());
     let node = remember(&node, handle.clone())?;
     if let Some(above) = above {
         join(&node, &above);
     }
+    Ok(node)
+}
+
+/// Wraps a lazily parsed [`ferrosql_core::compact::CompactTree`] without building a full `Ast`.
+pub(crate) fn wrap_compact_root<'py>(
+    py: Python<'py>,
+    tree: ferrosql_core::compact::CompactTree,
+) -> PyResult<Bound<'py, Node>> {
+    let node = new_node(py, tree.root_kind(), None)?;
+    *lock(&node.get().compact) = Some(Box::new(tree));
     Ok(node)
 }
 
@@ -787,6 +834,7 @@ impl Node {
     fn new(_args: &Bound<'_, PyTuple>, _kwargs: Option<&Bound<'_, PyDict>>) -> Self {
         Self {
             handle: OnceLock::new(),
+            compact: Mutex::default(),
             next: Mutex::default(),
             set: Mutex::default(),
         }
@@ -801,6 +849,7 @@ impl Node {
     }
 
     fn __clear__(&self) {
+        *lock(&self.compact) = None;
         // The whole ring is garbage: undone here one by one, as dropping one link would
         // free the objects recursively and overflow the stack
         let mut next = lock(&self.next).take();
@@ -1102,6 +1151,15 @@ impl Node {
     ) -> PyResult<String> {
         let dialect = resolve(dialect)?;
         let options = generator_options(slf.py(), opts)?;
+        if slf.get().handle.get().is_none()
+            && dialect.user.is_none()
+            && let Some(out) = lock(&slf.get().compact)
+                .as_ref()
+                .and_then(|tree| tree.write(&dialect, &options))
+        {
+            emit_logs(slf.py())?;
+            return Ok(out);
+        }
         // An override runs Python, so then the generator gets a copy outside the lock, whatever
         // `copy` says
         let sql = match dialect.user.is_some() {
@@ -1117,7 +1175,7 @@ impl Node {
                     false => dialect.generate_in_place(tree.ast, id, opts),
                 };
                 // Avoid GIL detach/reattach on small uncontended trees; fall back when busy/large.
-                match handle.try_with_small(512, |tree, id| run(tree, id, options.clone())) {
+                match handle.try_with_small(4096, |tree, id| run(tree, id, options.clone())) {
                     Some(sql) => sql,
                     None => slf
                         .py()

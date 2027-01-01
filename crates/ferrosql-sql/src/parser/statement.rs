@@ -329,10 +329,18 @@ impl Parser {
     /// could not go on otherwise, and then for the rest of that query. `ahead`: before the
     /// `FROM` is parsed, from the first `|` whose next word cannot be an operand.
     fn read_bar_pipes(&mut self, ahead: bool) {
+        if self.dialect.data.name != "databricks" {
+            return;
+        }
+        if self.token_flags & crate::tokenizer_core::TOKEN_FLAG_VALID != 0
+            && self.token_flags & crate::tokenizer_core::TOKEN_FLAG_HAS_PIPE == 0
+        {
+            return;
+        }
         let Ok(start) = usize::try_from(self.index) else {
             return;
         };
-        if self.dialect.data.name != "databricks" || !(ahead || self.opens_bar_operator(start)) {
+        if !(ahead || self.opens_bar_operator(start)) {
             return;
         }
         let mut found = !ahead;

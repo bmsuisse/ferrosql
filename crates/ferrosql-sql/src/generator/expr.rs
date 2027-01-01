@@ -224,37 +224,51 @@ impl Generator {
     pub(crate) fn push_identifier_sql(&self, id: NodeId, out: &mut String) {
         self.reach("identifier_sql");
         let name = self.ast.name(id);
-        let lower: Cow<'_, str> =
-            if name.is_ascii() && !name.bytes().any(|b| b.is_ascii_uppercase()) {
-                Cow::Borrowed(name)
-            } else {
-                Cow::Owned(name.to_lowercase())
-            };
+        let mut lower_buf = [0u8; 64];
+        let is_plain_ascii = name.is_ascii()
+            && !name.is_empty()
+            && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+        let has_upper = name.bytes().any(|b| b.is_ascii_uppercase());
+        let owned_lower;
+        let lower: &str = if !has_upper && name.is_ascii() {
+            name
+        } else if name.is_ascii() && name.len() <= lower_buf.len() {
+            for (dst, &src) in lower_buf[..name.len()].iter_mut().zip(name.as_bytes()) {
+                *dst = src.to_ascii_lowercase();
+            }
+            std::str::from_utf8(&lower_buf[..name.len()]).unwrap_or(name)
+        } else {
+            owned_lower = name.to_lowercase();
+            &owned_lower
+        };
         let quoted = self.flag(id, "quoted");
         let mut text: Cow<'_, str> = match self.options.normalize && !quoted {
-            true => Cow::Borrowed(lower.as_ref()),
+            true => Cow::Borrowed(lower),
             false => Cow::Borrowed(name),
         };
         let (start, end) = (self.dialect.identifier_start, self.dialect.identifier_end);
-        for (char, escaped) in self.identifier_escapes() {
-            if text.contains(char) {
-                text = Cow::Owned(text.replace(char, escaped));
+        if !is_plain_ascii {
+            for (char, escaped) in self.identifier_escapes() {
+                if text.contains(char) {
+                    text = Cow::Owned(text.replace(char, escaped));
+                }
+            }
+            if text.contains(end) {
+                text = Cow::Owned(text.replace(end, &self.escaped_identifier_end));
             }
         }
-        if text.contains(end) {
-            text = Cow::Owned(text.replace(end, &self.escaped_identifier_end));
-        }
-        let mut reserved = self.table.reserved_keywords.contains(lower.as_ref());
+        let mut reserved = self.table.reserved_keywords.contains(lower);
         // PostgreSQL folds a plain name to lower case
-        if !quoted && self.class == GeneratorClass::Postgres && self.quotes_reserved(id, &lower) {
+        if !quoted && self.class == GeneratorClass::Postgres && self.quotes_reserved(id, lower) {
             reserved = true;
-            text = Cow::Borrowed(lower.as_ref());
+            text = Cow::Borrowed(lower);
         }
         if quoted
             || self.dialect.can_quote(&self.ast, id, self.options.identify)
             || reserved
             || (!self.dialect.identifiers_can_start_with_digit
-                && text.chars().next().is_some_and(char::is_numeric))
+                && (text.as_bytes().first().is_some_and(u8::is_ascii_digit)
+                    || (!is_plain_ascii && text.chars().next().is_some_and(char::is_numeric))))
         {
             if self.options.pretty && text.contains('\n') {
                 text = Cow::Owned(self.replace_line_breaks(&text));
@@ -283,8 +297,11 @@ impl Generator {
         }
         let (start, end) = (self.dialect.quote_start, self.dialect.quote_end);
         // Fast path for plain printable strings without quotes or escapes.
-        let plain_str = !text.bytes().any(|b| b < 0x20 || b == b'\\')
-            && !text.contains(end)
+        let single_end = (end.len() == 1).then(|| end.as_bytes()[0]);
+        let plain_str = !text
+            .bytes()
+            .any(|b| b < 0x20 || b == b'\\' || single_end == Some(b))
+            && (single_end.is_some() || !text.contains(end))
             && (!self.dialect.strings_support_escaped_sequences
                 || self
                     .dialect
