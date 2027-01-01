@@ -58,7 +58,8 @@ left. Search highlights tables; clicking one opens its column lineage.
 ## Coding agents (MCP)
 
 `lineage mcp [folder]` is a read-only Model Context Protocol server over stdio. The repository also
-ships a plugin which registers it, with an `optimize-sql` skill. The plugin runs
+ships a plugin which registers it, with five skills (`optimize-sql`, `impact-analysis`, `sql-audit`,
+`transpile-sql`, `setup-lineage-meta`). The plugin runs
 `uvx ferrosql lineage mcp .`, so it needs `uv`. When `[folder]` is omitted or `.`, the server
 resolves the workspace folder from MCP `roots/list` (and refreshes on
 `notifications/roots/list_changed`), falling back to the process working directory if the client does
