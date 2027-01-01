@@ -1520,7 +1520,25 @@ fn _qualify<'py>(
     let own = PyAnnotator::default();
     let borrowed = annotator.as_ref().map(|found| found.borrow());
     let annotator = borrowed.as_deref().unwrap_or(&own);
-    let found = with_schema(schema, dialect.user.is_some(), |schema| {
+    let fast_schema = if db.is_none()
+        && catalog.is_none()
+        && dialect.user.is_none()
+        && schema.cast::<PySchema>().is_err()
+    {
+        handle(&named)?.with(&[], |tree, id, _| {
+            super::schema_ingest::schema_from_pydict_for_ast(
+                expression.py(),
+                schema,
+                tree.ast,
+                id,
+                &[],
+                &dialect,
+            )
+        })?
+    } else {
+        None
+    };
+    let run_rest = |schema: &mut MappingSchema| {
         annotator.with(named.as_any(), |tree, id, memory| {
             let cell = RefCell::new(std::mem::take(memory));
             let options = qualify::Options {
@@ -1543,7 +1561,11 @@ fn _qualify<'py>(
             *memory = cell.into_inner();
             result
         })
-    })?;
+    };
+    let found = match fast_schema {
+        Some(mut schema) => run_rest(&mut schema)?,
+        None => with_schema(schema, dialect.user.is_some(), run_rest)?,
+    };
     let py = expression.py();
     emit_logs(py)?;
     let found = found.map_err(|error| to_py(py, &error))?;

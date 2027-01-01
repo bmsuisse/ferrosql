@@ -32,10 +32,10 @@ pub fn isolate_table_selects(
     let pseudocolumns = schema.dialect.table_pseudocolumns;
     let (mut scopes, order) = traverse_scope(ast, expression)?;
     for scope in order {
-        let selected = scopes.selected_sources(ast, scope)?;
-        if selected.0.len() == 1 {
+        if scopes.ensure_selected_sources(ast, scope)?.0.len() == 1 {
             continue;
         }
+        let selected = scopes.selected_sources(ast, scope)?;
         // A SELECT * wrapper hides the pseudocolumns of the table below
         if !pseudocolumns.is_empty()
             && scopes
@@ -52,7 +52,7 @@ pub fn isolate_table_selects(
             let Some(parent) = ast[source].parent else {
                 continue;
             };
-            if schema.column_names(ast, source, false)?.is_empty()
+            if !schema.has_columns(ast, source)?
                 || ast.is(parent, Kind::Subquery)
                 || ast[parent]
                     .parent

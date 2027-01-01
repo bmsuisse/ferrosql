@@ -1,4 +1,4 @@
-use super::{Expressions, Generator, GeneratorOptions, Sql, csv, is_space};
+use super::{Expressions, Generator, GeneratorOptions, PushKind, Sql, csv, is_space};
 use super::{prefixed, push_prefixed, push_spaced, spaced};
 use crate::ast::{Ast, Kind, NodeId, ORDINALITY, Value};
 use crate::dialects::Dialect;
@@ -192,20 +192,74 @@ impl Generator {
         id: NodeId,
         out: &mut String,
     ) -> Result<(), SqlglotError> {
+        let (mut catalog, mut db, mut this) = (None, None, None);
+        let mut all_nodes = true;
+        for (key, value) in self.ast[id].args.entries() {
+            match key.as_ref() {
+                "catalog" => match value {
+                    Value::Node(n) => catalog = Some(*n),
+                    Value::None => {}
+                    _ => all_nodes = false,
+                },
+                "db" => match value {
+                    Value::Node(n) => db = Some(*n),
+                    Value::None => {}
+                    _ => all_nodes = false,
+                },
+                "this" => match value {
+                    Value::Node(n) => this = Some(*n),
+                    Value::None => {}
+                    _ => all_nodes = false,
+                },
+                _ => {}
+            }
+        }
+        if !all_nodes {
+            self.reach("table_parts");
+            let base = out.len();
+            for key in ["catalog", "db", "this"] {
+                if let Some(child) = self.ast.child(id, key) {
+                    if out.len() > base {
+                        out.push('.');
+                    }
+                    self.push_sql(child, out)?;
+                } else if !self.ast.get(id, key).is_none() {
+                    let part = self.sql_key(id, key)?;
+                    if out.len() > base {
+                        out.push('.');
+                    }
+                    out.push_str(&part);
+                }
+            }
+            return Ok(());
+        }
+        self.push_table_part_nodes(catalog, db, this, out)
+    }
+
+    fn push_table_part_nodes(
+        &mut self,
+        catalog: Option<NodeId>,
+        db: Option<NodeId>,
+        this: Option<NodeId>,
+        out: &mut String,
+    ) -> Result<(), SqlglotError> {
         self.reach("table_parts");
+        let direct_ident = matches!(
+            self.table.push_kinds[Kind::Identifier as usize],
+            PushKind::Identifier
+        );
         let base = out.len();
-        for key in ["catalog", "db", "this"] {
-            if let Some(child) = self.ast.child(id, key) {
-                if out.len() > base {
-                    out.push('.');
-                }
+        for child in [catalog, db, this].into_iter().flatten() {
+            if out.len() > base {
+                out.push('.');
+            }
+            if direct_ident
+                && self.ast[child].kind == Kind::Identifier
+                && (!self.options.comments || self.ast[child].comments.is_empty())
+            {
+                self.push_identifier_sql(child, out);
+            } else {
                 self.push_sql(child, out)?;
-            } else if !self.ast.get(id, key).is_none() {
-                let part = self.sql_key(id, key)?;
-                if out.len() > base {
-                    out.push('.');
-                }
-                out.push_str(&part);
             }
         }
         Ok(())
@@ -216,17 +270,43 @@ impl Generator {
         id: NodeId,
         out: &mut String,
     ) -> Result<bool, SqlglotError> {
-        for (key, value) in self.ast[id].args.iter() {
-            if !value.is_none() && !matches!(key, "catalog" | "db" | "this" | "alias") {
-                return Ok(false);
+        let (mut catalog, mut db, mut this, mut alias) = (None, None, None, None);
+        let mut all_nodes = true;
+        for (key, value) in self.ast[id].args.entries() {
+            match key.as_ref() {
+                "catalog" => match value {
+                    Value::Node(n) => catalog = Some(*n),
+                    Value::None => {}
+                    _ => all_nodes = false,
+                },
+                "db" => match value {
+                    Value::Node(n) => db = Some(*n),
+                    Value::None => {}
+                    _ => all_nodes = false,
+                },
+                "this" => match value {
+                    Value::Node(n) => this = Some(*n),
+                    Value::None => {}
+                    _ => all_nodes = false,
+                },
+                "alias" => match value {
+                    Value::Node(n) => alias = Some(*n),
+                    Value::None => {}
+                    _ => all_nodes = false,
+                },
+                _ if !value.is_none() => return Ok(false),
+                _ => {}
             }
         }
+        if !all_nodes {
+            return Ok(false);
+        }
         self.reach("table_sql");
-        self.push_table_parts_base(id, out)?;
-        if !self.ast.get(id, "alias").is_none() {
+        self.push_table_part_nodes(catalog, db, this, out)?;
+        if let Some(alias_id) = alias {
             let before = out.len();
             out.push_str(" AS ");
-            self.push_key(id, "alias", out)?;
+            self.push_sql(alias_id, out)?;
             if out.len() == before + 4 {
                 out.truncate(before);
             }

@@ -1,7 +1,7 @@
 //! Expression operations on the node arena.
 
 use std::borrow::Cow;
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::hash::{DefaultHasher, Hasher};
 
 use super::{
     Args, Ast, CachedHash, DType, Key, Kind, Meta, Node, NodeId, Signature, Slot,
@@ -978,20 +978,14 @@ impl Ast {
         let info = self[id].kind.info();
         let key = self[id].subclass.map_or(info.key, |class| &class.key);
         let mut hash = hash_str(key);
-        // In key order, picked one at a time: nodes have few args, and sorting needs a list
-        let args = &self[id].args;
-        let mut last = None;
-        while let Some((name, value)) = args
-            .iter()
-            .filter(|(key, _)| last.is_none_or(|last| *key > last))
-            .min_by_key(|(key, _)| *key)
-        {
-            last = Some(name);
+        let entries = self[id].args.entries();
+        let hash_entry = |hash: u64, name: &str, value: &Value| -> u64 {
             if info.hash_raw_args {
-                if value.truthy() {
-                    hash = hash_arg(hash, name, Some(self.hash_value(value)));
-                }
-                continue;
+                return if value.truthy() {
+                    hash_arg(hash, name, Some(self.hash_value(value)))
+                } else {
+                    hash
+                };
             }
             let lowered = |value: &Value| match value {
                 Value::Str(text) => hash_str_lower(text),
@@ -999,15 +993,45 @@ impl Ast {
             };
             match value {
                 Value::List(values) => {
+                    let mut h = hash;
                     for value in values {
-                        hash = match value {
-                            Value::None | Value::Bool(false) => hash_arg(hash, name, None),
-                            value => hash_arg(hash, name, Some(lowered(value))),
+                        h = match value {
+                            Value::None | Value::Bool(false) => hash_arg(h, name, None),
+                            value => hash_arg(h, name, Some(lowered(value))),
                         };
                     }
+                    h
                 }
-                Value::None | Value::Bool(false) => {}
-                value => hash = hash_arg(hash, name, Some(lowered(value))),
+                Value::None | Value::Bool(false) => hash,
+                value => hash_arg(hash, name, Some(lowered(value))),
+            }
+        };
+        match entries {
+            [] => {}
+            [(k, v)] => {
+                hash = hash_entry(hash, k, v);
+            }
+            [(k0, v0), (k1, v1)] => {
+                if k0 <= k1 {
+                    hash = hash_entry(hash, k0, v0);
+                    hash = hash_entry(hash, k1, v1);
+                } else {
+                    hash = hash_entry(hash, k1, v1);
+                    hash = hash_entry(hash, k0, v0);
+                }
+            }
+            _ => {
+                // In key order, picked one at a time: nodes have few args, and sorting needs a list
+                let mut last = None;
+                while let Some((name, value)) = self[id]
+                    .args
+                    .iter()
+                    .filter(|(key, _)| last.is_none_or(|last| *key > last))
+                    .min_by_key(|(key, _)| *key)
+                {
+                    last = Some(name);
+                    hash = hash_entry(hash, name, value);
+                }
             }
         }
         hash
@@ -1060,43 +1084,82 @@ fn hash_int(value: i64) -> u64 {
     }
 }
 
+#[inline]
+fn mix64(mut x: u64) -> u64 {
+    x ^= x >> 30;
+    x = x.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x ^= x >> 27;
+    x = x.wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^ (x >> 31)
+}
+
+#[inline]
+fn hash_bytes(bytes: &[u8]) -> u64 {
+    let mut acc = bytes.len() as u64 ^ 0x517c_c1b7_2722_0a95;
+    let (chunks, rem) = bytes.as_chunks::<8>();
+    for &chunk in chunks {
+        acc = acc.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ u64::from_le_bytes(chunk);
+    }
+    if !rem.is_empty() {
+        let mut tail = 0u64;
+        for (i, &b) in rem.iter().enumerate() {
+            tail |= u64::from(b) << (i * 8);
+        }
+        acc = acc.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ tail;
+    }
+    mix64(acc)
+}
+
 fn hash_str(text: &str) -> u64 {
     if text.is_empty() {
         return 0;
     }
-    let mut hasher = DefaultHasher::new();
-    text.hash(&mut hasher);
-    hasher.finish()
+    hash_bytes(text.as_bytes())
 }
 
 fn hash_str_lower(text: &str) -> u64 {
     if text.is_empty() {
         return 0;
     }
-    if text.is_ascii() && text.len() <= 64 {
-        let mut buf = [0u8; 64];
-        for (dst, &src) in buf[..text.len()].iter_mut().zip(text.as_bytes()) {
-            *dst = src.to_ascii_lowercase();
+    if text.is_ascii() {
+        let bytes = text.as_bytes();
+        let mut acc = bytes.len() as u64 ^ 0x517c_c1b7_2722_0a95;
+        let (chunks, rem) = bytes.as_chunks::<8>();
+        for &chunk in chunks {
+            let mut lower = chunk;
+            for b in &mut lower {
+                *b = b.to_ascii_lowercase();
+            }
+            acc = acc.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ u64::from_le_bytes(lower);
         }
-        if let Ok(lower) = std::str::from_utf8(&buf[..text.len()]) {
-            let mut hasher = DefaultHasher::new();
-            lower.hash(&mut hasher);
-            return hasher.finish();
+        if !rem.is_empty() {
+            let mut tail = 0u64;
+            for (i, &b) in rem.iter().enumerate() {
+                tail |= u64::from(b.to_ascii_lowercase()) << (i * 8);
+            }
+            acc = acc.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ tail;
         }
+        return mix64(acc);
     }
     hash_str(&text.to_lowercase())
 }
 
 fn hash_arg(hash: u64, key: &str, value: Option<u64>) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    (hash, key, value).hash(&mut hasher);
-    hasher.finish()
+    let mut acc = hash.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ hash_bytes(key.as_bytes());
+    let tag = match value {
+        None => 0x243f_6a88_85a3_08d3,
+        Some(v) => v.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ 0x1319_8a2e_0370_7344,
+    };
+    acc = acc.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ tag;
+    mix64(acc)
 }
 
 fn hash_tuple(hashes: &[u64]) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    hashes.hash(&mut hasher);
-    hasher.finish()
+    let mut acc = hashes.len() as u64 ^ 0xa409_3822_299f_31d0;
+    for &h in hashes {
+        acc = acc.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ h;
+    }
+    mix64(acc)
 }
 
 /// Position for a possibly negative `index`, or `None` when out of range.

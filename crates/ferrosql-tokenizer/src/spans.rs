@@ -6,6 +6,7 @@ use crate::tokens::{Text, Token, TokenType};
 const FLAG_QUOTED: u16 = 1;
 const FLAG_OVERRIDE: u16 = 2;
 const FLAG_COMMENTS: u16 = 4;
+const FLAG_BOTH: u16 = 8;
 
 /// A token stored as byte spans into the original SQL string plus optional side-table indices.
 #[derive(Clone, Copy, Debug)]
@@ -16,8 +17,8 @@ pub struct SpanToken {
     pub end: u32,
     pub line: u32,
     pub col: u32,
-    pub text_idx: u32,
-    pub comment_idx: u32,
+    /// Override index, comment index, or index into `both` depending on `FLAG_OVERRIDE`/`FLAG_COMMENTS`/`FLAG_BOTH`.
+    extra_idx: u32,
 }
 
 impl SpanToken {
@@ -37,8 +38,7 @@ impl SpanToken {
             end: end as u32,
             line: line as u32,
             col: col as u32,
-            text_idx: u32::MAX,
-            comment_idx: u32::MAX,
+            extra_idx: u32::MAX,
         }
     }
 
@@ -58,15 +58,8 @@ impl SpanToken {
             end: end as u32,
             line: line as u32,
             col: col as u32,
-            text_idx,
-            comment_idx: u32::MAX,
+            extra_idx: text_idx,
         }
-    }
-
-    #[inline]
-    pub fn set_comment_idx(&mut self, idx: u32) {
-        self.flags |= FLAG_COMMENTS;
-        self.comment_idx = idx;
     }
 
     #[inline]
@@ -91,6 +84,7 @@ pub struct SpanTokens {
     pub tokens: Vec<SpanToken>,
     pub overrides: Vec<Text>,
     pub comments: Vec<Vec<String>>,
+    both: Vec<(u32, u32)>,
 }
 
 impl SpanTokens {
@@ -100,6 +94,7 @@ impl SpanTokens {
             tokens: Vec::with_capacity(tokens),
             overrides: Vec::new(),
             comments: Vec::new(),
+            both: Vec::new(),
         }
     }
 
@@ -113,10 +108,79 @@ impl SpanTokens {
         self.tokens.is_empty()
     }
 
+    #[inline]
+    pub(crate) fn attach_comments(&mut self, token_pos: usize, comments: Vec<String>) {
+        let cidx = self.comments.len() as u32;
+        self.comments.push(comments);
+        let span = &mut self.tokens[token_pos];
+        if span.has_override() {
+            let tidx = span.extra_idx;
+            let bidx = self.both.len() as u32;
+            self.both.push((tidx, cidx));
+            span.flags |= FLAG_COMMENTS | FLAG_BOTH;
+            span.extra_idx = bidx;
+        } else {
+            span.flags |= FLAG_COMMENTS;
+            span.extra_idx = cidx;
+        }
+    }
+
+    #[inline]
+    pub(crate) fn append_comments_to_last(&mut self, mut comments: Vec<String>) {
+        let Some(last_pos) = self.tokens.len().checked_sub(1) else {
+            return;
+        };
+        if self.tokens[last_pos].has_comments() {
+            let cidx = self.comment_idx(self.tokens[last_pos]);
+            if let Some(existing) = self.comments.get_mut(cidx) {
+                existing.append(&mut comments);
+            }
+        } else {
+            self.attach_comments(last_pos, comments);
+        }
+    }
+
+    #[inline]
+    pub(crate) fn pop_last_comments(&mut self) -> Option<(usize, Vec<String>)> {
+        let prev = self.tokens.pop()?;
+        let comments = if prev.has_comments() {
+            let cidx = self.comment_idx(prev);
+            if cidx + 1 == self.comments.len() {
+                self.comments.pop().unwrap_or_default()
+            } else {
+                self.comments
+                    .get_mut(cidx)
+                    .map(std::mem::take)
+                    .unwrap_or_default()
+            }
+        } else {
+            Vec::new()
+        };
+        Some((prev.start as usize, comments))
+    }
+
+    #[inline]
+    fn text_idx(&self, span: SpanToken) -> usize {
+        if span.flags & FLAG_BOTH != 0 {
+            self.both[span.extra_idx as usize].0 as usize
+        } else {
+            span.extra_idx as usize
+        }
+    }
+
+    #[inline]
+    fn comment_idx(&self, span: SpanToken) -> usize {
+        if span.flags & FLAG_BOTH != 0 {
+            self.both[span.extra_idx as usize].1 as usize
+        } else {
+            span.extra_idx as usize
+        }
+    }
+
     pub fn push_token(&mut self, token: Token) {
         let text_idx = self.overrides.len() as u32;
         self.overrides.push(token.text);
-        let mut span = SpanToken::with_override(
+        let span = SpanToken::with_override(
             token.token_type,
             token.start,
             token.end,
@@ -124,12 +188,11 @@ impl SpanTokens {
             token.col,
             text_idx,
         );
-        if !token.comments.is_empty() {
-            let idx = self.comments.len() as u32;
-            self.comments.push(token.comments);
-            span.set_comment_idx(idx);
-        }
+        let pos = self.tokens.len();
         self.tokens.push(span);
+        if !token.comments.is_empty() {
+            self.attach_comments(pos, token.comments);
+        }
     }
 
     pub fn from_tokens(tokens: Vec<Token>) -> Self {
@@ -143,7 +206,7 @@ impl SpanTokens {
     pub fn to_token(&self, sql: &str, idx: usize) -> Option<Token> {
         let span = *self.tokens.get(idx)?;
         let text = if span.has_override() {
-            self.overrides.get(span.text_idx as usize)?.clone()
+            self.overrides.get(self.text_idx(span))?.clone()
         } else {
             let start = span.start as usize;
             let end = span.end as usize;
@@ -156,7 +219,7 @@ impl SpanTokens {
         };
         let comments = if span.has_comments() {
             self.comments
-                .get(span.comment_idx as usize)
+                .get(self.comment_idx(span))
                 .cloned()
                 .unwrap_or_default()
         } else {

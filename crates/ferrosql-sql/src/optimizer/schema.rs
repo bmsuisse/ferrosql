@@ -215,6 +215,7 @@ pub struct MappingSchema {
     find_cache: HashMap<(Vec<String>, bool), Option<Arc<Mapping>>>,
     // py: schema.py::MappingSchema._normalized_table_cache
     table_cache: HashMap<TableKey, Vec<String>>,
+    table_index: HashMap<String, usize>,
     /// Answers in place of the mapping.
     pub host: Option<Arc<dyn SchemaHost>>,
 }
@@ -270,6 +271,7 @@ impl MappingSchema {
             depth: 0,
             find_cache: HashMap::default(),
             table_cache: HashMap::default(),
+            table_index: HashMap::default(),
             host: None,
         };
         schema.mapping = match normalize {
@@ -282,6 +284,7 @@ impl MappingSchema {
         };
         let depth = schema.depth();
         schema.paths = Paths::new(&schema.mapping, depth);
+        schema.rebuild_table_index();
         let udf_depth = schema.udf_mapping.depth();
         schema.udf_paths = Paths::new(&schema.udf_mapping, udf_depth);
         Ok(schema)
@@ -755,7 +758,56 @@ impl MappingSchema {
             self.paths.0.push(parts);
         }
         self.find_cache.clear();
+        self.table_index.clear();
         Ok(())
+    }
+
+    fn rebuild_table_index(&mut self) {
+        self.table_index.clear();
+        if self.depth == 1
+            && let Mapping::Dict(entries) = &self.mapping
+            && entries.len() > 8
+        {
+            self.table_index.reserve(entries.len());
+            for (i, (name, _)) in entries.iter().enumerate() {
+                self.table_index.insert(name.clone(), i);
+            }
+        }
+    }
+
+    fn single_part_table(&self, ast: &Ast, table: NodeId) -> Option<&Mapping> {
+        if self.depth != 1 || self.host.is_some() || self.dialect.user.is_some() {
+            return None;
+        }
+        if ast.child(table, "catalog").is_some() || ast.child(table, "db").is_some() {
+            return None;
+        }
+        let this = ast.child(table, "this")?;
+        if !ast.is(this, Kind::Identifier) {
+            return None;
+        }
+        let name = ast.this(this).as_str()?;
+        if !is_plain_ascii_ident(name) || name.len() > 64 {
+            return None;
+        }
+        let quoted = ast.get(this, "quoted").truthy();
+        let mut buf = [0u8; 64];
+        let folded = fold_ascii_buf(name, quoted, true, self.normalize, &self.dialect, &mut buf);
+        let Mapping::Dict(entries) = &self.mapping else {
+            return None;
+        };
+        if !self.table_index.is_empty() {
+            let &idx = self.table_index.get(folded)?;
+            return entries.get(idx).map(|(_, v)| v);
+        }
+        entries.iter().find(|(k, _)| k == folded).map(|(_, v)| v)
+    }
+
+    pub(crate) fn has_columns(&mut self, ast: &mut Ast, table: NodeId) -> Res<bool> {
+        if let Some(Mapping::Dict(entries)) = self.single_part_table(ast, table) {
+            return Ok(!entries.is_empty());
+        }
+        Ok(!self.column_names(ast, table, false)?.is_empty())
     }
 
     // py: schema.py::MappingSchema.column_names
@@ -868,18 +920,19 @@ impl MappingSchema {
         }
         let fast_eligible = self.dialect.is_stock() && schema_type.len() <= 32;
         if fast_eligible {
-            use std::sync::{Mutex, OnceLock, PoisonError};
-            type BareTypeCache = HashMap<(&'static str, bool, String), Option<DType>>;
-            static BARE_TYPES: OnceLock<Mutex<BareTypeCache>> = OnceLock::new();
+            use std::cell::RefCell;
+            type BareTypeCache = HashMap<(&'static str, bool), HashMap<String, Option<DType>>>;
+            thread_local! {
+                static BARE_TYPES: RefCell<BareTypeCache> = RefCell::new(HashMap::default());
+            }
             let udt = self.dialect.supports_user_defined_types;
-            let key = (self.dialect.data.name, udt, schema_type.to_owned());
-            let cached = {
-                let map = BARE_TYPES.get_or_init(Mutex::default);
-                map.lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .get(&key)
+            let bucket_key = (self.dialect.data.name, udt);
+            let cached = BARE_TYPES.with(|cell| {
+                cell.borrow()
+                    .get(&bucket_key)
+                    .and_then(|m| m.get(schema_type))
                     .copied()
-            };
+            });
             if let Some(Some(dt)) = cached {
                 let node = self.types.data_type(dt);
                 self.type_cache.insert(schema_type.to_owned(), node);
@@ -892,12 +945,12 @@ impl MappingSchema {
                     normalize_identifier(&mut ast, node, &self.dialect);
                 }
                 let bare = bare_data_type(&ast, root);
-                {
-                    let map = BARE_TYPES.get_or_init(Mutex::default);
-                    map.lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .insert(key, bare);
-                }
+                BARE_TYPES.with(|cell| {
+                    cell.borrow_mut()
+                        .entry(bucket_key)
+                        .or_default()
+                        .insert(schema_type.to_owned(), bare);
+                });
                 let node = self.types.copy_from(&ast, root);
                 self.type_cache.insert(schema_type.to_owned(), node);
                 return Ok(node);
@@ -1000,6 +1053,44 @@ fn merge_mapping(dst: &mut Mapping, src: Mapping, remaining: usize) {
             }
         }
     })
+}
+
+/// Stack-buffer variant of [`fold_identifier_name`] for plain ASCII identifiers up to 64 bytes.
+fn fold_ascii_buf<'a>(
+    text: &'a str,
+    quoted: bool,
+    is_table: bool,
+    normalize: bool,
+    dialect: &Dialect,
+    buf: &'a mut [u8; 64],
+) -> &'a str {
+    use NormalizationStrategy as Strategy;
+    if !normalize {
+        return text;
+    }
+    let strategy = dialect.normalization_strategy;
+    match strategy {
+        Strategy::CaseSensitive => return text,
+        Strategy::CaseInsensitiveExceptTables if is_table => return text,
+        Strategy::CaseInsensitive
+        | Strategy::CaseInsensitiveUppercase
+        | Strategy::CaseInsensitiveExceptTables => {}
+        _ if quoted => return text,
+        _ => {}
+    }
+    let upper = matches!(
+        strategy,
+        Strategy::Uppercase | Strategy::CaseInsensitiveUppercase
+    );
+    let bytes = text.as_bytes();
+    for (dst, &src) in buf[..bytes.len()].iter_mut().zip(bytes) {
+        *dst = if upper {
+            src.to_ascii_uppercase()
+        } else {
+            src.to_ascii_lowercase()
+        };
+    }
+    std::str::from_utf8(&buf[..bytes.len()]).unwrap_or(text)
 }
 
 /// Folds a standalone identifier name identically to `normalize_identifier`.

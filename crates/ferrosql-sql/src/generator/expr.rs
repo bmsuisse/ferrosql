@@ -1,4 +1,4 @@
-use super::{Expressions, Generator, Sql, csv, is_space, prefixed, push_prefixed};
+use super::{Expressions, Generator, PushKind, Sql, csv, is_space, prefixed, push_prefixed};
 use std::borrow::Cow;
 
 use crate::ast::{
@@ -159,32 +159,80 @@ impl Generator {
         if self.class == GeneratorClass::Postgres {
             self.check_value_word(id)?;
         }
-        if self.flag(id, "shadow") && self.dialect.projection_aliases_shadow_source_names {
-            if let Some(child) = self.ast.child(id, "this") {
+        let (mut catalog, mut db, mut table, mut this, mut shadow) =
+            (None, None, None, None, false);
+        let mut all_nodes = true;
+        for (key, val) in self.ast[id].args.entries() {
+            match key.as_ref() {
+                "catalog" => match val {
+                    Value::Node(n) => catalog = Some(*n),
+                    Value::None => {}
+                    _ => all_nodes = false,
+                },
+                "db" => match val {
+                    Value::Node(n) => db = Some(*n),
+                    Value::None => {}
+                    _ => all_nodes = false,
+                },
+                "table" => match val {
+                    Value::Node(n) => table = Some(*n),
+                    Value::None => {}
+                    _ => all_nodes = false,
+                },
+                "this" => match val {
+                    Value::Node(n) => this = Some(*n),
+                    Value::None => {}
+                    _ => all_nodes = false,
+                },
+                "shadow" => shadow = val.truthy(),
+                _ => {}
+            }
+        }
+        if !all_nodes {
+            if shadow && self.dialect.projection_aliases_shadow_source_names {
+                if let Some(child) = self.ast.child(id, "this") {
+                    return self.push_sql(child, out);
+                }
+                return self.push_sql_value(&self.ast.get(id, "this").clone(), out);
+            }
+            let mut first = true;
+            for key in ["catalog", "db", "table", "this"] {
+                let val = self.ast.get(id, key);
+                if !val.truthy() {
+                    continue;
+                }
+                if !first {
+                    out.push('.');
+                }
+                first = false;
+                let cloned = val.clone();
+                self.push_sql_value(&cloned, out)?;
+            }
+            return Ok(());
+        }
+        if shadow && self.dialect.projection_aliases_shadow_source_names {
+            if let Some(child) = this {
                 return self.push_sql(child, out);
             }
-            return self.push_sql_value(&self.ast.get(id, "this").clone(), out);
+            return Ok(());
         }
+        let direct_ident = matches!(
+            self.table.push_kinds[Kind::Identifier as usize],
+            PushKind::Identifier
+        );
         let mut first = true;
-        for key in ["catalog", "db", "table", "this"] {
-            let val = self.ast.get(id, key);
-            if !val.truthy() {
-                continue;
-            }
+        for child in [catalog, db, table, this].into_iter().flatten() {
             if !first {
                 out.push('.');
             }
             first = false;
-            match val {
-                Value::Node(child) => {
-                    let child = *child;
-                    self.push_sql(child, out)?;
-                }
-                Value::Str(text) => out.push_str(text),
-                other => {
-                    let cloned = other.clone();
-                    self.push_sql_value(&cloned, out)?;
-                }
+            if direct_ident
+                && self.ast[child].kind == Kind::Identifier
+                && (!self.options.comments || self.ast[child].comments.is_empty())
+            {
+                self.push_identifier_sql(child, out);
+            } else {
+                self.push_sql(child, out)?;
             }
         }
         Ok(())
@@ -224,19 +272,47 @@ impl Generator {
     pub(crate) fn push_identifier_sql(&self, id: NodeId, out: &mut String) {
         self.reach("identifier_sql");
         let name = self.ast.name(id);
+        let bytes = name.as_bytes();
+        let mut is_ascii = true;
+        let mut is_plain_ascii = !bytes.is_empty();
+        let mut has_upper = false;
         let mut lower_buf = [0u8; 64];
-        let is_plain_ascii = name.is_ascii()
-            && !name.is_empty()
-            && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
-        let has_upper = name.bytes().any(|b| b.is_ascii_uppercase());
-        let owned_lower;
-        let lower: &str = if !has_upper && name.is_ascii() {
-            name
-        } else if name.is_ascii() && name.len() <= lower_buf.len() {
-            for (dst, &src) in lower_buf[..name.len()].iter_mut().zip(name.as_bytes()) {
-                *dst = src.to_ascii_lowercase();
+        if bytes.len() <= lower_buf.len() {
+            for (i, &b) in bytes.iter().enumerate() {
+                if b >= 0x80 {
+                    is_ascii = false;
+                    is_plain_ascii = false;
+                    break;
+                }
+                if b.is_ascii_uppercase() {
+                    has_upper = true;
+                    lower_buf[i] = b + 32;
+                } else {
+                    lower_buf[i] = b;
+                    if !b.is_ascii_lowercase() && !b.is_ascii_digit() && b != b'_' {
+                        is_plain_ascii = false;
+                    }
+                }
             }
-            std::str::from_utf8(&lower_buf[..name.len()]).unwrap_or(name)
+        } else {
+            for &b in bytes {
+                if b >= 0x80 {
+                    is_ascii = false;
+                    is_plain_ascii = false;
+                    break;
+                }
+                if b.is_ascii_uppercase() {
+                    has_upper = true;
+                } else if !b.is_ascii_lowercase() && !b.is_ascii_digit() && b != b'_' {
+                    is_plain_ascii = false;
+                }
+            }
+        }
+        let owned_lower;
+        let lower: &str = if is_ascii && !has_upper {
+            name
+        } else if is_ascii && bytes.len() <= lower_buf.len() {
+            std::str::from_utf8(&lower_buf[..bytes.len()]).unwrap_or(name)
         } else {
             owned_lower = name.to_lowercase();
             &owned_lower
@@ -257,7 +333,8 @@ impl Generator {
                 text = Cow::Owned(text.replace(end, &self.escaped_identifier_end));
             }
         }
-        let mut reserved = self.table.reserved_keywords.contains(lower);
+        let mut reserved = !self.table.reserved_keywords.is_empty()
+            && self.table.reserved_keywords.contains(lower);
         // PostgreSQL folds a plain name to lower case
         if !quoted && self.class == GeneratorClass::Postgres && self.quotes_reserved(id, lower) {
             reserved = true;
@@ -298,16 +375,26 @@ impl Generator {
         let (start, end) = (self.dialect.quote_start, self.dialect.quote_end);
         // Fast path for plain printable strings without quotes or escapes.
         let single_end = (end.len() == 1).then(|| end.as_bytes()[0]);
-        let plain_str = !text
-            .bytes()
-            .any(|b| b < 0x20 || b == b'\\' || single_end == Some(b))
-            && (single_end.is_some() || !text.contains(end))
-            && (!self.dialect.strings_support_escaped_sequences
-                || self
-                    .dialect
-                    .escaped_sequences
-                    .iter()
-                    .all(|(from, _)| !text.contains(from)));
+        let plain_str = if single_end.is_some() && !self.literal_complex_escapes {
+            text.bytes().all(|b| {
+                b >= 0x20
+                    && b != b'\\'
+                    && Some(b) != single_end
+                    && (b >= 128
+                        || (self.literal_escape_mask[(b >> 6) as usize] & (1u64 << (b & 63))) == 0)
+            })
+        } else {
+            !text
+                .bytes()
+                .any(|b| b < 0x20 || b == b'\\' || single_end == Some(b))
+                && (single_end.is_some() || !text.contains(end))
+                && (!self.dialect.strings_support_escaped_sequences
+                    || self
+                        .dialect
+                        .escaped_sequences
+                        .iter()
+                        .all(|(from, _)| !text.contains(from)))
+        };
         if plain_str {
             out.reserve(start.len() + text.len() + end.len());
             out.push_str(start);

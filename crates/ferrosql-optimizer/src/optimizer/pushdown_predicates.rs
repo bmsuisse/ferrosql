@@ -66,13 +66,19 @@ pub fn pushdown_predicates(ast: &mut Ast, expression: NodeId, dialect: &Dialect)
         let where_ = ast.child(select, "where");
         let joins = nodes(ast, select, "joins");
         // Filtering join inputs can change which rows these joins pair or select.
-        let pairing = walk_in_scope(ast, select).into_iter().any(|join| {
-            ast.is(join, Kind::Join)
-                && (["ASOF", "POSITIONAL"].contains(&ast.join_method(join).as_str())
-                    || ["ASOF", "ANY", "PASTE"]
-                        .contains(&ast.text(join, "kind").to_uppercase().as_str())
-                    || ast.get(join, "nearest").truthy())
-        });
+        let has_any_joins = !joins.is_empty()
+            || ast
+                .child(select, "from_")
+                .and_then(|f| ast.child(f, "this"))
+                .is_some_and(|t| ast.get(t, "joins").truthy());
+        let pairing = has_any_joins
+            && walk_in_scope(ast, select).into_iter().any(|join| {
+                ast.is(join, Kind::Join)
+                    && (["ASOF", "POSITIONAL"].contains(&ast.join_method(join).as_str())
+                        || ["ASOF", "ANY", "PASTE"]
+                            .contains(&ast.text(join, "kind").to_uppercase().as_str())
+                        || ast.get(join, "nearest").truthy())
+            });
         if pairing {
             continue;
         }
@@ -124,10 +130,11 @@ pub fn pushdown_predicates(ast: &mut Ast, expression: NodeId, dialect: &Dialect)
         }
         // Joins only push down into themselves
         for join in joins {
-            let name = ast.alias_or_name(join).to_owned();
-            if ["RIGHT", "FULL"].contains(&ast.side(join).as_str()) {
+            let on = ast.child(join, "on");
+            if on.is_none() || ["RIGHT", "FULL"].contains(&ast.side(join).as_str()) {
                 continue;
             }
+            let name = ast.alias_or_name(join).to_owned();
             let selected = scopes.ensure_selected_sources(ast, scope)?;
             let Some(&entry) = selected.get(&name) else {
                 continue;
@@ -140,7 +147,6 @@ pub fn pushdown_predicates(ast: &mut Ast, expression: NodeId, dialect: &Dialect)
                 simplifier: &simplifier,
                 cache: &cache,
             };
-            let on = ast.child(join, "on");
             pushdown(ast, &context, on, &sources, None)?;
         }
     }
@@ -286,12 +292,18 @@ fn pushdown_dnf(
         }
     }
     tables.sort();
+    if tables.is_empty() {
+        return Ok(());
+    }
+    let mut pred_nodes: Vec<Vec<(String, NodeId)>> = Vec::with_capacity(predicates.len());
+    for &predicate in predicates {
+        pred_nodes.push(nodes_for_predicate(ast, context, predicate, sources)?);
+    }
     for table in tables {
         let mut table_node = None;
         let mut condition = None;
         let mut incomplete = false;
-        for &predicate in predicates {
-            let found = nodes_for_predicate(ast, context, predicate, sources)?;
+        for (&predicate, found) in predicates.iter().zip(&pred_nodes) {
             // An arm that can't be pushed would leave an incomplete OR: skip this table
             let Some(&(_, node)) = found.iter().find(|(name, _)| *name == table) else {
                 incomplete = true;

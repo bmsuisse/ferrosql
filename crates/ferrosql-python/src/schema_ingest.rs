@@ -126,12 +126,10 @@ pub(crate) fn schema_from_pydict_for_ast(
             return Ok(None);
         }
         let folded = fold_key(&tname, true, dialect);
-        let is_needed = needed.contains(&folded);
-        let mut cols = if is_needed {
-            Vec::with_capacity(cols_dict.len())
-        } else {
-            Vec::new()
-        };
+        if !needed.contains(&folded) {
+            continue;
+        }
+        let mut cols = Vec::with_capacity(cols_dict.len());
         for (ck, cv) in cols_dict.iter() {
             let Ok(ckey) = ck.cast::<PyString>() else {
                 return Ok(None);
@@ -139,32 +137,28 @@ pub(crate) fn schema_from_pydict_for_ast(
             let Ok(cval) = cv.cast::<PyString>() else {
                 return Ok(None);
             };
-            if is_needed {
-                let cname = ckey.to_cow()?;
-                let ctype = cval.to_cow()?;
-                if !is_plain_ascii_ident(&cname) {
-                    return Ok(None);
-                }
-                cols.push((
-                    fold_key(&cname, false, dialect),
-                    Mapping::Type(ctype.into_owned()),
-                ));
+            let cname = ckey.to_cow()?;
+            let ctype = cval.to_cow()?;
+            if !is_plain_ascii_ident(&cname) {
+                return Ok(None);
             }
+            cols.push((
+                fold_key(&cname, false, dialect),
+                Mapping::Type(ctype.into_owned()),
+            ));
         }
-        if is_needed {
-            if let Some((_, existing)) = matched.iter_mut().find(|(name, _)| *name == folded) {
-                if let Mapping::Dict(entries) = existing {
-                    for (cn, ct) in cols {
-                        if let Some((_, slot)) = entries.iter_mut().find(|(n, _)| *n == cn) {
-                            *slot = ct;
-                        } else {
-                            entries.push((cn, ct));
-                        }
+        if let Some((_, existing)) = matched.iter_mut().find(|(name, _)| *name == folded) {
+            if let Mapping::Dict(entries) = existing {
+                for (cn, ct) in cols {
+                    if let Some((_, slot)) = entries.iter_mut().find(|(n, _)| *n == cn) {
+                        *slot = ct;
+                    } else {
+                        entries.push((cn, ct));
                     }
                 }
-            } else {
-                matched.push((folded, Mapping::Dict(cols)));
             }
+        } else {
+            matched.push((folded, Mapping::Dict(cols)));
         }
     }
     if matched.is_empty() {

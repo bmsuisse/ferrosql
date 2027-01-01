@@ -174,6 +174,7 @@ pub(crate) enum PushKind {
     Star,
     Alias,
     From,
+    SparkFrom,
     Where,
     Having,
     Qualify,
@@ -197,6 +198,7 @@ pub(crate) enum PushKind {
     Case,
     If,
     Not,
+    Tuple,
     Func,
 }
 
@@ -310,6 +312,12 @@ fn class_table(class: GeneratorClass) -> &'static ClassTable {
                 {
                     PushKind::HiveTable
                 }
+                (DispatchTransform::Fn(tf), DispatchMethod::Fn(fun))
+                    if crate::generators::spark2::is_from_transform(tf)
+                        && std::ptr::fn_addr_eq(fun, Generator::from_sql as SqlFn) =>
+                {
+                    PushKind::SparkFrom
+                }
                 (DispatchTransform::None, DispatchMethod::Constant(_)) => PushKind::Constant,
                 (DispatchTransform::None, DispatchMethod::Prefixed(_)) => PushKind::Prefixed,
                 (DispatchTransform::None, DispatchMethod::Binary(_)) => PushKind::Binary,
@@ -398,6 +406,8 @@ fn class_table(class: GeneratorClass) -> &'static ClassTable {
                         PushKind::If
                     } else if std::ptr::fn_addr_eq(fun, Generator::not_sql as SqlFn) {
                         PushKind::Not
+                    } else if std::ptr::fn_addr_eq(fun, Generator::tuple_sql as SqlFn) {
+                        PushKind::Tuple
                     } else if std::ptr::fn_addr_eq(fun, Generator::function_fallback_sql as SqlFn) {
                         PushKind::Func
                     } else {
@@ -431,6 +441,9 @@ pub struct Generator {
     pub flags: Flags,
     table: &'static ClassTable,
     fixed_kinds: &'static [bool; KIND_INFO.len()],
+    fix_dialect: fixes::FixDialect,
+    literal_escape_mask: [u64; 2],
+    literal_complex_escapes: bool,
     pub options: GeneratorOptions,
     pub ast: Ast,
     pub unsupported_messages: Vec<String>,
@@ -491,7 +504,20 @@ impl Generator {
             }
         };
         let table = class_table(class);
-        let fixed_kinds = fixes::fixed_kinds(fixes::FixDialect::of(dialect.data.name));
+        let fix_dialect = fixes::FixDialect::of(dialect.data.name);
+        let fixed_kinds = fixes::fixed_kinds(fix_dialect);
+        let mut literal_escape_mask = [0u64; 2];
+        let mut literal_complex_escapes = false;
+        if dialect.strings_support_escaped_sequences {
+            for (from, _) in dialect.escaped_sequences {
+                if from.len() == 1 && from.is_ascii() {
+                    let b = from.as_bytes()[0];
+                    literal_escape_mask[(b >> 6) as usize] |= 1u64 << (b & 63);
+                } else {
+                    literal_complex_escapes = true;
+                }
+            }
+        }
         // py: generators/bigquery.py::BigQueryGenerator.__init__
         let escaped_identifier_end: Cow<'static, str> = match table.is_bigquery {
             true => Cow::Borrowed(r"\`"),
@@ -512,6 +538,9 @@ impl Generator {
             flags,
             table,
             fixed_kinds,
+            fix_dialect,
+            literal_escape_mask,
+            literal_complex_escapes,
             user: dialect.user.clone(),
             dialect,
             class,

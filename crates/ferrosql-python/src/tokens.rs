@@ -898,15 +898,23 @@ fn tokenize_cached(
         if borrow_spans {
             let hit = FAST_TOKENIZER.with(|cell| {
                 let mut slots = cell.borrow_mut();
-                let idx = slots
-                    .iter()
-                    .position(|slot| slot.as_ref().is_some_and(|c| c.spec == spec))?;
+                if let Some(first) = slots[0].as_mut()
+                    && first.spec == spec
+                {
+                    return Some(
+                        first
+                            .core
+                            .tokenize_spans(sql_str)
+                            .map_err(SqlglotError::from),
+                    );
+                }
+                let idx = slots.iter().enumerate().skip(1).find_map(|(i, slot)| {
+                    slot.as_ref().is_some_and(|c| c.spec == spec).then_some(i)
+                })?;
                 let res = slots[idx]
                     .as_mut()
                     .map(|c| c.core.tokenize_spans(sql_str).map_err(SqlglotError::from))?;
-                if idx > 0 {
-                    slots[..=idx].rotate_right(1);
-                }
+                slots[..=idx].rotate_right(1);
                 Some(res)
             });
             if let Some(found) = hit {

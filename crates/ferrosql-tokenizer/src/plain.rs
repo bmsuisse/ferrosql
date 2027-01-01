@@ -467,6 +467,15 @@ trait PlainSink {
     fn extend_last_comments(&mut self, comments: Vec<String>);
     fn pop_last_comments(&mut self) -> Option<(usize, Vec<String>)>;
     fn push(&mut self, sql: &str, emit: Emit);
+    fn push_plain(
+        &mut self,
+        sql: &str,
+        token_type: TokenType,
+        start: usize,
+        end_excl: usize,
+        pos: (usize, usize),
+        quoted: bool,
+    );
 }
 
 impl PlainSink for Vec<Token> {
@@ -524,6 +533,32 @@ impl PlainSink for Vec<Token> {
             comments: emit.comments,
         });
     }
+
+    #[inline]
+    fn push_plain(
+        &mut self,
+        sql: &str,
+        token_type: TokenType,
+        start: usize,
+        end_excl: usize,
+        (line, col): (usize, usize),
+        quoted: bool,
+    ) {
+        let text = if quoted {
+            Text::from(&sql[start + 1..end_excl - 1])
+        } else {
+            Text::from(&sql[start..end_excl])
+        };
+        self.push(Token {
+            token_type,
+            text,
+            line,
+            col,
+            start,
+            end: end_excl - 1,
+            comments: Vec::new(),
+        });
+    }
 }
 
 impl PlainSink for SpanTokens {
@@ -552,54 +587,22 @@ impl PlainSink for SpanTokens {
 
     #[inline]
     fn push_comment_to_last(&mut self, comment: String) {
-        if let Some(last) = self.tokens.last_mut() {
-            if last.has_comments() {
-                if let Some(existing) = self.comments.get_mut(last.comment_idx as usize) {
-                    existing.push(comment);
-                }
-            } else {
-                let idx = self.comments.len() as u32;
-                self.comments.push(vec![comment]);
-                last.set_comment_idx(idx);
-            }
-        }
+        self.append_comments_to_last(vec![comment]);
     }
 
     #[inline]
     fn extend_last_comments(&mut self, comments: Vec<String>) {
-        if let Some(last) = self.tokens.last_mut() {
-            if last.has_comments() {
-                if let Some(existing) = self.comments.get_mut(last.comment_idx as usize) {
-                    existing.extend(comments);
-                }
-            } else {
-                let idx = self.comments.len() as u32;
-                self.comments.push(comments);
-                last.set_comment_idx(idx);
-            }
-        }
+        self.append_comments_to_last(comments);
     }
 
     #[inline]
     fn pop_last_comments(&mut self) -> Option<(usize, Vec<String>)> {
-        let prev = self.tokens.pop()?;
-        let comments =
-            if prev.has_comments() && prev.comment_idx as usize + 1 == self.comments.len() {
-                self.comments.pop().unwrap_or_default()
-            } else if prev.has_comments() {
-                self.comments
-                    .get_mut(prev.comment_idx as usize)
-                    .map(std::mem::take)
-                    .unwrap_or_default()
-            } else {
-                Vec::new()
-            };
-        Some((prev.start as usize, comments))
+        SpanTokens::pop_last_comments(self)
     }
 
     #[inline]
     fn push(&mut self, _sql: &str, emit: Emit) {
-        let mut span = match emit.override_text {
+        let span = match emit.override_text {
             Some(text) => {
                 let idx = self.overrides.len() as u32;
                 self.overrides.push(text);
@@ -621,12 +624,31 @@ impl PlainSink for SpanTokens {
                 emit.quoted,
             ),
         };
-        if !emit.comments.is_empty() {
-            let idx = self.comments.len() as u32;
-            self.comments.push(emit.comments);
-            span.set_comment_idx(idx);
-        }
+        let pos = self.tokens.len();
         self.tokens.push(span);
+        if !emit.comments.is_empty() {
+            self.attach_comments(pos, emit.comments);
+        }
+    }
+
+    #[inline]
+    fn push_plain(
+        &mut self,
+        _sql: &str,
+        token_type: TokenType,
+        start: usize,
+        end_excl: usize,
+        (line, col): (usize, usize),
+        quoted: bool,
+    ) {
+        self.tokens.push(SpanToken::plain(
+            token_type,
+            start,
+            end_excl - 1,
+            line,
+            col,
+            quoted,
+        ));
     }
 }
 
@@ -694,7 +716,10 @@ impl TokenizerCore {
             let (token_type, override_text) = match found {
                 Class::Space => {
                     if bytes[at] == b' ' {
-                        at += find_non_space_swar(&bytes[at..]);
+                        at += 1;
+                        if bytes.get(at) == Some(&b' ') {
+                            at += find_non_space_swar(&bytes[at..]);
+                        }
                     } else {
                         at += 1;
                     }
@@ -740,40 +765,42 @@ impl TokenizerCore {
                         }
                         _ => break,
                     };
-                    let next_bit = bit(bytes, at);
-                    if let Some(word) = word
-                        && (word.special || word.follow & next_bit != 0)
-                    {
-                        if !word.special
-                            && next_bit == (1 << b' ')
-                            && len <= 16
-                            && !has_comment
-                            && !prev_has_comment
-                        {
-                            let mut ws = at;
-                            while let Some(&b) = bytes.get(ws) {
-                                match b {
-                                    b' ' | b'\t' | b'\n' | b'\r' => ws += 1,
-                                    _ => break,
+                    if let Some(word) = word {
+                        let next_bit = bit(bytes, at);
+                        if word.special || word.follow & next_bit != 0 {
+                            if !word.special
+                                && next_bit == (1 << b' ')
+                                && len <= 16
+                                && !has_comment
+                                && !prev_has_comment
+                            {
+                                let mut ws = at;
+                                while let Some(&b) = bytes.get(ws) {
+                                    match b {
+                                        b' ' | b'\t' | b'\n' | b'\r' => ws += 1,
+                                        _ => break,
+                                    }
                                 }
-                            }
-                            let w2_start = ws;
-                            let w2_end = plain.word_end(bytes, w2_start);
-                            let w2_len = w2_end - w2_start;
-                            if w2_len > 0 && w2_len <= 16 && ends(w2_end) {
-                                let pair_key = (p1, pack(&bytes[w2_start..w2_end]));
-                                if let Some(wp) = plain.word_pairs.get(&pair_key) {
-                                    if wp.follow & bit(bytes, w2_end) != 0
-                                        || plain.word_pair_prefixes.contains(&pair_key)
+                                let w2_start = ws;
+                                let w2_end = plain.word_end(bytes, w2_start);
+                                let w2_len = w2_end - w2_start;
+                                if w2_len > 0 && w2_len <= 16 && ends(w2_end) {
+                                    let pair_key = (p1, pack(&bytes[w2_start..w2_end]));
+                                    if let Some(wp) = plain.word_pairs.get(&pair_key) {
+                                        if wp.follow & bit(bytes, w2_end) != 0
+                                            || plain.word_pair_prefixes.contains(&pair_key)
+                                        {
+                                            break;
+                                        }
+                                        at = w2_end;
+                                        (wp.token_type, Some(wp.upper.clone()))
+                                    } else if !plain.word_pair_prefixes.contains(&pair_key)
+                                        && (word.follow & !(1 << b' ')) == 0
                                     {
+                                        (word.token_type, None)
+                                    } else {
                                         break;
                                     }
-                                    at = w2_end;
-                                    (wp.token_type, Some(wp.upper.clone()))
-                                } else if !plain.word_pair_prefixes.contains(&pair_key)
-                                    && (word.follow & !(1 << b' ')) == 0
-                                {
-                                    (word.token_type, None)
                                 } else {
                                     break;
                                 }
@@ -781,10 +808,8 @@ impl TokenizerCore {
                                 break;
                             }
                         } else {
-                            break;
+                            (word.token_type, None)
                         }
-                    } else if let Some(word) = word {
-                        (word.token_type, None)
                     } else {
                         (TokenType::VAR, None)
                     }
@@ -896,6 +921,9 @@ impl TokenizerCore {
                 }
                 Class::Single(token_type) => {
                     let b0 = bytes[start];
+                    if b0 == b'|' {
+                        flags |= TOKEN_FLAG_HAS_PIPE;
+                    }
                     at += 1;
                     if plain.follow[usize::from(b0)] & bit(bytes, at) != 0 {
                         if b0 == b'-' && bytes.get(at) == Some(&b'-') && plain.dash_comment {
@@ -1005,6 +1033,9 @@ impl TokenizerCore {
                 }
                 Class::Special => {
                     let b0 = bytes[start];
+                    if b0 == b'|' {
+                        flags |= TOKEN_FLAG_HAS_PIPE;
+                    }
                     if let (Some(&b1), Some(&b2)) = (bytes.get(start + 1), bytes.get(start + 2))
                         && let Some(triple) =
                             plain.triples.get(&u32::from_le_bytes([b0, b1, b2, 0]))
@@ -1070,27 +1101,29 @@ impl TokenizerCore {
             if matches!(token_type, TokenType::SEMICOLON | TokenType::UESCAPE) {
                 flags |= TOKEN_FLAG_HAS_SEMI_OR_UESCAPE;
             }
-            if matches!(token_type, TokenType::PIPE | TokenType::PIPE_GT)
-                || bytes.get(start) == Some(&b'|')
-            {
+            if matches!(token_type, TokenType::PIPE | TokenType::PIPE_GT) {
                 flags |= TOKEN_FLAG_HAS_PIPE;
             }
             prev_has_comment = !comments.is_empty();
             parameter = token_type == TokenType::PARAMETER && extra_tokens.is_none();
             let col = at.wrapping_sub(line_start);
-            sink.push(
-                sql,
-                Emit {
-                    token_type,
-                    start: token_start,
-                    end_excl: at,
-                    line,
-                    col,
-                    override_text: token_override,
-                    quoted: token_quoted,
-                    comments,
-                },
-            );
+            if token_override.is_none() && comments.is_empty() {
+                sink.push_plain(sql, token_type, token_start, at, (line, col), token_quoted);
+            } else {
+                sink.push(
+                    sql,
+                    Emit {
+                        token_type,
+                        start: token_start,
+                        end_excl: at,
+                        line,
+                        col,
+                        override_text: token_override,
+                        quoted: token_quoted,
+                        comments,
+                    },
+                );
+            }
             if let Some((suffix_tt, suf_start, suf_end)) = extra_tokens {
                 sink.push(
                     sql,

@@ -694,6 +694,10 @@ const fn rare(kind: Kind) -> u8 {
         Kind::With => 1,
         Kind::Any => 2,
         Kind::JSONExtract => 4,
+        Kind::IntDiv => 8,
+        Kind::Pivot => 16,
+        Kind::Star => 32,
+        Kind::BitwiseNot => 64,
         _ => 0,
     }
 }
@@ -785,7 +789,7 @@ pub fn nodes(ast: &Ast, id: NodeId, key: &str) -> Vec<NodeId> {
 
 #[cfg(test)]
 mod ancestry_tests {
-    use super::KIND_INFO;
+    use super::{KIND_INFO, Kind};
 
     #[test]
     fn masks_match_the_ancestor_lists() {
@@ -793,6 +797,23 @@ mod ancestry_tests {
             for parent in &KIND_INFO {
                 let expected = child.kind == parent.kind || child.ancestors.contains(&parent.kind);
                 assert_eq!(child.kind.is_subclass(parent.kind), expected);
+            }
+        }
+        for rare_kind in [
+            Kind::With,
+            Kind::Any,
+            Kind::JSONExtract,
+            Kind::IntDiv,
+            Kind::Pivot,
+            Kind::Star,
+            Kind::BitwiseNot,
+        ] {
+            for info in &KIND_INFO {
+                assert!(
+                    !info.ancestors.contains(&rare_kind),
+                    "{rare_kind:?} is an ancestor of {:?}",
+                    info.kind
+                );
             }
         }
     }

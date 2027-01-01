@@ -5,6 +5,7 @@
 use crate::ast::{Kind, NodeId, Value};
 use crate::errors::SqlglotError;
 
+use super::fixes::FixDialect;
 use super::{DispatchMethod, Generator, MAX_DEPTH, PushKind};
 
 impl Generator {
@@ -50,9 +51,15 @@ impl Generator {
             return Ok(());
         }
         let kind = self.ast[id].kind;
-        if self.fixed_kinds[kind as usize]
-            && !(kind == Kind::Column && self.ast[id].meta.is_empty())
-        {
+        if self.fixed_kinds[kind as usize] && !self.fixed_sql_noop(kind, id) {
+            if kind == Kind::Avg && matches!(self.fix_dialect, FixDialect::Databricks) {
+                self.depth += 1;
+                let handled = self.try_push_databricks_avg(id, out);
+                self.depth -= 1;
+                if handled? {
+                    return Ok(());
+                }
+            }
             out.push_str(&self.sql(id)?);
             return Ok(());
         }
@@ -67,6 +74,93 @@ impl Generator {
         }
         out.push_str(&self.sql(id)?);
         Ok(())
+    }
+
+    fn fixed_sql_noop(&self, kind: Kind, id: NodeId) -> bool {
+        match kind {
+            Kind::Column | Kind::Like | Kind::ILike => self.ast[id].meta.is_empty(),
+            Kind::Paren => {
+                matches!(self.fix_dialect, FixDialect::Spark | FixDialect::Databricks)
+                    && self.ast[id].meta.is_empty()
+            }
+            Kind::Table => match self.fix_dialect {
+                FixDialect::Spark | FixDialect::Databricks => self.ast.child(id, "when").is_none(),
+                FixDialect::DuckDb | FixDialect::Postgres => {
+                    self.ast.child(id, "version").is_none()
+                        && self
+                            .ast
+                            .child(id, "this")
+                            .is_some_and(|t| self.ast.is(t, Kind::Identifier))
+                }
+                _ => false,
+            },
+            Kind::Select => {
+                matches!(self.fix_dialect, FixDialect::DuckDb)
+                    && (!self.ast.may_hold(Kind::Star)
+                        || !self.ast.expressions(id).iter().any(|item| {
+                            item.as_node().is_some_and(|p| {
+                                self.ast.is(p, Kind::Column)
+                                    && self
+                                        .ast
+                                        .child(p, "this")
+                                        .is_some_and(|t| self.ast.is(t, Kind::Star))
+                                    && self.ast.child(p, "db").is_some()
+                            })
+                        }))
+            }
+            Kind::Avg => {
+                matches!(self.fix_dialect, FixDialect::Databricks) && self.ast[id].meta.is_empty()
+            }
+            _ => false,
+        }
+    }
+
+    fn try_push_databricks_avg(
+        &mut self,
+        id: NodeId,
+        out: &mut String,
+    ) -> Result<bool, SqlglotError> {
+        if self.ast.may_hold(Kind::IntDiv)
+            || !self.marked(id, crate::ast::FROM_DUCKDB)
+            || !self.table.base_function_name
+            || self.ast[id].subclass.is_some()
+            || self.dialect.original_name_meta_key.is_some_and(|k| {
+                self.ast[id]
+                    .meta
+                    .get(k)
+                    .as_str()
+                    .is_some_and(|s| !s.is_empty())
+            })
+            || self.ast[id].args.entries().len() != 1
+        {
+            return Ok(false);
+        }
+        let Some(this) = self.ast.child(id, "this") else {
+            return Ok(false);
+        };
+        if self.ast.is(this, Kind::Distinct)
+            || (self.options.comments && !self.ast[this].comments.is_empty())
+        {
+            return Ok(false);
+        }
+        let loose = !self.ast.is(this, Kind::Paren)
+            && self.ast.is_any(
+                this,
+                &[Kind::Binary, Kind::Connector, Kind::Unary, Kind::Predicate],
+            );
+        let name = self.normalize_func_cow("AVG");
+        out.push_str(&name);
+        drop(name);
+        out.push('(');
+        if loose {
+            out.push('(');
+        }
+        self.push_sql(this, out)?;
+        if loose {
+            out.push(')');
+        }
+        out.push_str(" * 1.0D)");
+        Ok(true)
     }
 
     fn push_kind(
@@ -177,6 +271,15 @@ impl Generator {
             PushKind::Alias => return self.push_alias_fast(id, out),
             PushKind::From => {
                 if let Some(this) = self.ast.child(id, "this") {
+                    out.push_str(" FROM ");
+                    self.push_sql(this, out)?;
+                    return Ok(true);
+                }
+            }
+            PushKind::SparkFrom => {
+                if !self.ast.may_hold(Kind::Pivot)
+                    && let Some(this) = self.ast.child(id, "this")
+                {
                     out.push_str(" FROM ");
                     self.push_sql(this, out)?;
                     return Ok(true);
@@ -316,6 +419,32 @@ impl Generator {
                 out.push_str("NOT ");
                 self.push_key(id, "this", out)?;
                 return Ok(true);
+            }
+            PushKind::Tuple => {
+                let items = self.ast.get(id, "expressions").items();
+                if items.len() <= 16 {
+                    let mut nodes = [id; 16];
+                    let mut count = 0;
+                    for item in items {
+                        let Some(node) = item.as_node() else {
+                            return Ok(false);
+                        };
+                        if self.options.comments && !self.ast[node].comments.is_empty() {
+                            return Ok(false);
+                        }
+                        nodes[count] = node;
+                        count += 1;
+                    }
+                    out.push('(');
+                    for (i, &node) in nodes[..count].iter().enumerate() {
+                        if i > 0 {
+                            out.push_str(", ");
+                        }
+                        self.push_sql(node, out)?;
+                    }
+                    out.push(')');
+                    return Ok(true);
+                }
             }
             PushKind::Func => {
                 self.push_function_fallback_sql(id, out)?;

@@ -1,7 +1,8 @@
 use crate::ast::nodes;
+use crate::trie::{FastMap, FastSet};
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
+use std::collections::VecDeque;
 use std::fmt::Write as _;
 
 use super::annotate_types::TypeAnnotator;
@@ -394,6 +395,9 @@ fn regroups_inexactly(ast: &Ast, parent: NodeId, this: NodeId) -> bool {
 
 /// DuckDB and Postgres read `~a * b` as `~(a * b)`, so under arithmetic `~` stays wrapped.
 fn holds_bitwise_not(ast: &Ast, parent: Option<NodeId>, node: NodeId) -> bool {
+    if !ast.may_hold(Kind::BitwiseNot) {
+        return false;
+    }
     let arithmetic = [
         Kind::Add,
         Kind::Sub,
@@ -1113,9 +1117,10 @@ impl<'a> Simplifier<'a> {
 
                 if is_condition {
                     let mut simplified = node;
+                    let mut prev_hash: Option<u64> = None;
                     loop {
-                        let start = ast.hash(simplified);
-                        simplified = self.simplify_one(
+                        let rev_before = ast.revision();
+                        let next = self.simplify_one(
                             ast,
                             simplified,
                             constant_propagation,
@@ -1123,11 +1128,16 @@ impl<'a> Simplifier<'a> {
                             &mut pre,
                             &mut post,
                         )?;
-                        if ast.cached_hash(simplified) == Some(start)
-                            || start == ast.hash(simplified)
-                        {
+                        let mutated = next != simplified || ast.revision() != rev_before;
+                        simplified = next;
+                        if !mutated {
                             break;
                         }
+                        let now = ast.hash(simplified);
+                        if prev_hash == Some(now) {
+                            break;
+                        }
+                        prev_hash = Some(now);
                     }
                     if node == expression {
                         expression = simplified;
@@ -1222,6 +1232,7 @@ impl<'a> Simplifier<'a> {
         pre.clear();
         post.clear();
         pre.push(expression);
+        let pre_rev = ast.revision();
 
         while let Some(original) = pre.pop() {
             let mut node = original;
@@ -1254,24 +1265,27 @@ impl<'a> Simplifier<'a> {
             post.push((node, parent));
         }
 
+        let pre_mutated = ast.revision() != pre_rev;
         let mut node = expression;
         while let Some((original, parent)) = post.pop() {
             let root = original == expression;
 
-            // Resets the parent pointers, which the rules above can leave inconsistent
-            let mut args = std::mem::take(&mut ast[original].args);
-            let mut has_none = false;
-            for (key, value) in args.entries() {
-                if value.is_none() {
-                    has_none = true;
-                } else {
-                    ast.set_parent(original, key, value, None);
+            if pre_mutated {
+                // Resets the parent pointers, which the rules above can leave inconsistent
+                let mut args = std::mem::take(&mut ast[original].args);
+                let mut has_none = false;
+                for (key, value) in args.entries() {
+                    if value.is_none() {
+                        has_none = true;
+                    } else {
+                        ast.set_parent(original, key, value, None);
+                    }
                 }
+                if has_none {
+                    args.retain(|_, value| !value.is_none());
+                }
+                ast[original].args = args;
             }
-            if has_none {
-                args.retain(|_, value| !value.is_none());
-            }
-            ast[original].args = args;
 
             node = self.simplify_not(ast, original)?;
             node = flatten(ast, node);
@@ -1284,13 +1298,17 @@ impl<'a> Simplifier<'a> {
                     node = ast.paren(node, false);
                 }
             }
-            ast[node].parent = parent;
+            if ast[node].parent != parent {
+                ast[node].parent = parent;
+            }
 
             node = self.simplify_literals(ast, node, root)?;
             node = self.simplify_equality(ast, node)?;
             node = simplify_parens(ast, node, self.dialect)?;
             // the following rules see the real parent, not a Paren about to be replaced
-            ast[node].parent = parent;
+            if ast[node].parent != parent {
+                ast[node].parent = parent;
+            }
             node = self.simplify_datetrunc(ast, node)?;
             node = self.sort_comparison(ast, node)?;
             node = self.simplify_startswith(ast, node)?;
@@ -1643,7 +1661,7 @@ impl<'a> Simplifier<'a> {
         if !ops.iter().any(|&op| ast.is(op, Kind::Not)) {
             return Ok(expression);
         }
-        let keys: BTreeSet<_> = ops.iter().map(|op| key(ast, *op)).collect();
+        let keys: FastSet<_> = ops.iter().map(|op| key(ast, *op)).collect();
         let complemented = ops.iter().any(|op| {
             ast.is(*op, Kind::Not)
                 && ast
@@ -1754,9 +1772,13 @@ impl<'a> Simplifier<'a> {
         if !ops.iter().any(|&op| ast.is(op, kind)) {
             return Ok(expression);
         }
-        let set = |ast: &Ast, op| -> BTreeSet<Key> {
-            ast.flatten(op, true).map(|i| key(ast, i)).collect()
+        let sorted_keys = |ast: &Ast, op| -> Vec<Key> {
+            let mut keys: Vec<Key> = ast.flatten(op, true).map(|i| key(ast, i)).collect();
+            keys.sort_unstable();
+            keys.dedup();
+            keys
         };
+        let norm_pair = |k1: Key, k2: Key| if k1 <= k2 { (k1, k2) } else { (k2, k1) };
         let not_of_nonnull = |ast: &Ast, id| {
             ast.child(id, "this")
                 .filter(|this| ast.is(id, Kind::Not) && is_nonnull(ast, *this))
@@ -1764,41 +1786,50 @@ impl<'a> Simplifier<'a> {
 
         // All operands, to find complements; sub-operands, to find subsets; and pairs of
         // complements, to eliminate
-        let mut op_set = BTreeSet::new();
-        let mut subops: BTreeMap<Key, Vec<BTreeSet<Key>>> = BTreeMap::new();
-        let mut pairs: BTreeMap<BTreeSet<Key>, Vec<(NodeId, NodeId)>> = BTreeMap::new();
+        let mut op_set: FastSet<Key> = FastSet::default();
+        let mut subsets: Vec<Vec<Key>> = Vec::with_capacity(ops.len());
+        let mut op_subset: Vec<Option<usize>> = Vec::with_capacity(ops.len());
+        let mut subops: FastMap<Key, Vec<usize>> = FastMap::default();
+        let mut pairs: FastMap<(Key, Key), Vec<(NodeId, NodeId)>> = FastMap::default();
 
         for &op in &ops {
             let op_key = key(ast, op);
             op_set.insert(op_key);
             if !ast.is(op, kind) {
-                subops
-                    .entry(op_key)
-                    .or_default()
-                    .push(BTreeSet::from([op_key]));
+                let idx = subsets.len();
+                subsets.push(vec![op_key]);
+                subops.entry(op_key).or_default().push(idx);
+                op_subset.push(None);
                 continue;
             }
-            let subset = set(ast, op);
+            let subset = sorted_keys(ast, op);
+            let idx = subsets.len();
             for &i in &subset {
-                subops.entry(i).or_default().push(subset.clone());
+                subops.entry(i).or_default().push(idx);
             }
+            subsets.push(subset);
+            op_subset.push(Some(idx));
             let [a, b] = ast.unnest_operands(op)[..] else {
                 continue;
             };
             if let Some(this) = not_of_nonnull(ast, a) {
-                let pair = BTreeSet::from([key(ast, this), key(ast, b)]);
-                pairs.entry(pair).or_default().push((op, b));
+                pairs
+                    .entry(norm_pair(key(ast, this), key(ast, b)))
+                    .or_default()
+                    .push((op, b));
             }
             if let Some(this) = not_of_nonnull(ast, b) {
-                let pair = BTreeSet::from([key(ast, a), key(ast, this)]);
-                pairs.entry(pair).or_default().push((op, a));
+                pairs
+                    .entry(norm_pair(key(ast, a), key(ast, this)))
+                    .or_default()
+                    .push((op, a));
             }
         }
 
-        'ops: for &op in &ops {
-            if !ast.is(op, kind) {
+        'ops: for (&op, subset_idx) in ops.iter().zip(op_subset) {
+            let Some(subset_idx) = subset_idx else {
                 continue;
-            }
+            };
             let [a, b] = ast.unnest_operands(op)[..] else {
                 continue;
             };
@@ -1811,12 +1842,12 @@ impl<'a> Simplifier<'a> {
                     continue 'ops;
                 }
             }
-            let superset = set(ast, op);
+            let superset = &subsets[subset_idx];
             let is_absorbed = superset.iter().any(|i| {
-                subops.get(i).is_some_and(|subsets| {
-                    subsets
+                subops.get(i).is_some_and(|indices| {
+                    indices
                         .iter()
-                        .any(|subset| subset.len() < superset.len() && subset.is_subset(&superset))
+                        .any(|&idx| is_sorted_subset(&subsets[idx], superset))
                 })
             });
             if is_absorbed {
@@ -1824,7 +1855,7 @@ impl<'a> Simplifier<'a> {
                 ast.replace(op, value);
                 continue;
             }
-            let pair = BTreeSet::from([key(ast, a), key(ast, b)]);
+            let pair = norm_pair(key(ast, a), key(ast, b));
             for &(other, complement) in pairs.get(&pair).into_iter().flatten() {
                 ast.replace(op, complement);
                 ast.replace(other, complement);
@@ -2635,7 +2666,7 @@ impl<'a> Simplifier<'a> {
 /// Whether two of a connector's `operands` can combine: one is a constant, or two comparisons
 /// share a side.
 fn may_combine(ast: &Ast, operands: &VecDeque<NodeId>) -> bool {
-    let mut sides = HashSet::new();
+    let mut sides = FastSet::default();
     operands.iter().any(|&operand| {
         ast.is_any(operand, &[Kind::Boolean, Kind::Literal, Kind::Null])
             || ast.is_any(operand, &COMPARISONS)
@@ -2712,6 +2743,23 @@ type Key = (u16, u64);
 
 fn key(ast: &Ast, id: NodeId) -> Key {
     (ast[id].kind as u16, ast.hash(id))
+}
+
+fn is_sorted_subset(sub: &[Key], sup: &[Key]) -> bool {
+    if sub.len() >= sup.len() {
+        return false;
+    }
+    let mut j = 0;
+    for &k in sub {
+        while j < sup.len() && sup[j] < k {
+            j += 1;
+        }
+        if j == sup.len() || sup[j] != k {
+            return false;
+        }
+        j += 1;
+    }
+    true
 }
 
 fn set_final(ast: &mut Ast, id: NodeId) {

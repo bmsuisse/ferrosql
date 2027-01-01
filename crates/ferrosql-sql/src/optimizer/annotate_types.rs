@@ -139,16 +139,19 @@ const BIGINT_EXTRACT_DATE_PARTS: [&str; 5] = [
     "NANOSECOND",
 ];
 
-const LAMBDA_FUNCS: [Kind; 8] = [
-    Kind::ArrayAll,
-    Kind::ArrayAny,
-    Kind::ArrayFilter,
-    Kind::ArraySort,
-    Kind::Exists,
-    Kind::Reduce,
-    Kind::Transform,
-    Kind::ZipWith,
-];
+const fn is_lambda_func(kind: Kind) -> bool {
+    matches!(
+        kind,
+        Kind::ArrayAll
+            | Kind::ArrayAny
+            | Kind::ArrayFilter
+            | Kind::ArraySort
+            | Kind::Exists
+            | Kind::Reduce
+            | Kind::Transform
+            | Kind::ZipWith
+    )
+}
 
 // py: helper.py::DATE_UNITS
 fn is_date_unit(ast: &Ast, unit: Option<NodeId>) -> bool {
@@ -176,12 +179,21 @@ fn missing(what: &str) -> SqlglotError {
 }
 
 // py: optimizer/annotate_types.py::TypeAnnotator
-type TableColumnCache = HashMap<NodeId, HashMap<(String, Option<bool>), Option<NodeId>>>;
+type TableColumnCache = HashMap<NodeId, HashMap<String, [Option<Option<NodeId>>; 3]>>;
+
+fn quoted_slot(quoted: Option<bool>) -> usize {
+    match quoted {
+        None => 0,
+        Some(false) => 1,
+        Some(true) => 2,
+    }
+}
 
 pub struct TypeAnnotator<'a> {
     pub ast: &'a mut Ast,
     pub schema: &'a mut MappingSchema,
     pub dialect: Dialect,
+    is_numeric_sum_dialect: bool,
     pub(crate) typing: Typing,
     scopes: Scopes,
     visited: NodeSet,
@@ -377,11 +389,14 @@ impl<'a> TypeAnnotator<'a> {
     // py: optimizer/annotate_types.py::TypeAnnotator.__init__
     pub fn new(ast: &'a mut Ast, schema: &'a mut MappingSchema, overwrite_types: bool) -> Self {
         let dialect = schema.dialect.clone();
+        let is_numeric_sum_dialect =
+            matches!(dialect.data.name, "postgres" | "materialize" | "risingwave");
         let typing = typing(dialect.data.class_name);
         Self {
             ast,
             schema,
             dialect,
+            is_numeric_sum_dialect,
             typing,
             scopes: Scopes::default(),
             visited: NodeSet::default(),
@@ -765,18 +780,20 @@ impl<'a> TypeAnnotator<'a> {
             }
             if !children_annotated {
                 stack.push((expr, true));
-                if self.ast.is(expr, Kind::Lambda) && !self.ast.is_any(expr, &LAMBDA_FUNCS) {
+                let expr_kind = self.ast[expr].kind;
+                let is_lambda = is_lambda_func(expr_kind);
+                if expr_kind == Kind::Lambda && !is_lambda {
                     self.bind_lambda_parameters(expr)?;
                 }
                 let start = stack.len();
                 stack.extend(self.ast.iter_expressions(expr).map(|child| (child, false)));
-                if self.ast.is_any(expr, &LAMBDA_FUNCS) {
+                if is_lambda {
                     stack[start..].sort_by_key(|&(child, _)| !self.ast.is(child, Kind::Lambda));
                 }
                 continue;
             }
             if let Some(scope) = scope {
-                if self.ast[expr].meta.get("nonnull").truthy() {
+                if !self.ast[expr].meta.is_empty() && self.ast[expr].meta.get("nonnull").truthy() {
                     self.pop_meta(expr, "nonnull");
                 }
                 if self.ast.is(expr, Kind::TableColumn) {
@@ -803,9 +820,8 @@ impl<'a> TypeAnnotator<'a> {
     /// The `annotator` of the dialect's `EXPRESSION_METADATA` for this one node.
     pub fn apply(&mut self, expr: NodeId) -> Res<()> {
         // PostgreSQL sums BIGINT as NUMERIC, so dividing the sum keeps the fraction.
-        let numeric_sum = ["postgres", "materialize", "risingwave"];
-        if self.ast.is(expr, Kind::Sum)
-            && numeric_sum.contains(&self.dialect.data.name)
+        if self.is_numeric_sum_dialect
+            && self.ast.is(expr, Kind::Sum)
             && let Some(this) = self.ast.child(expr, "this")
             && self.is_type(this, &[DType::BIGINT])
         {
@@ -840,16 +856,19 @@ impl<'a> TypeAnnotator<'a> {
     }
 
     fn annotate_column(&mut self, expr: NodeId, scope: ScopeId) -> Res<()> {
-        let table = self.ast.text(expr, "table").to_owned();
-        let name = self.ast.name(expr).to_owned();
-        let mut source = None;
-        let mut source_scope = Some(scope);
-        while let (Some(at), None) = (source_scope, source) {
-            source = self.scopes[at].sources.get(&table).copied();
-            if source.is_none() {
-                source_scope = self.scopes[at].parent;
+        let (source, source_scope) = {
+            let table = self.ast.text(expr, "table");
+            let mut source = None;
+            let mut source_scope = Some(scope);
+            while let (Some(at), None) = (source_scope, source) {
+                source = self.scopes[at].sources.get(table).copied();
+                if source.is_none() {
+                    source_scope = self.scopes[at].parent;
+                }
             }
-        }
+            (source, source_scope)
+        };
+        let name = self.ast.name(expr).to_owned();
         match (source, source_scope) {
             (Some(Source::Table(source)), _) => {
                 let column_type =
@@ -857,6 +876,7 @@ impl<'a> TypeAnnotator<'a> {
                 self.set_type(expr, column_type)?;
             }
             (Some(Source::Scope(source)), Some(at)) => {
+                let table = self.ast.text(expr, "table").to_owned();
                 let ty = self.get_scope_source_select(at, &table, &name)?;
                 let expression = self.scopes[source].expression;
                 if let Some(ty) = ty {
@@ -871,6 +891,7 @@ impl<'a> TypeAnnotator<'a> {
             _ => {
                 let mut ty = None;
                 if !self.scopes.ensure_pivots(self.ast, scope).is_empty() {
+                    let table = self.ast.text(expr, "table").to_owned();
                     ty = self.get_scope_source_select(scope, &table, &name)?;
                 }
                 self.set_type(expr, ty.unwrap_or(Ty::D(DType::UNKNOWN)))?;
@@ -880,7 +901,8 @@ impl<'a> TypeAnnotator<'a> {
         if let Some(dtype) = self.ty(expr)
             && *self.ast.get(dtype, "nullable") == Value::Bool(false)
         {
-            if self.scopes.is_null_extended(self.ast, scope, &table) {
+            let table = self.ast.text(expr, "table");
+            if self.scopes.is_null_extended(self.ast, scope, table) {
                 let copy = self.ast.copy(dtype);
                 self.ast.set(copy, "nullable", Value::None);
                 self.ast[expr].dtype = Some(copy);
@@ -899,23 +921,27 @@ impl<'a> TypeAnnotator<'a> {
         name: &str,
         scope: ScopeId,
     ) -> Res<Ty> {
-        if !self.table_column_aliases.contains_key(&source) {
-            let mut aliases = HashMap::default();
-            let alias_columns: Vec<String> = self
-                .ast
-                .alias_column_names(source)
-                .into_iter()
-                .map(str::to_owned)
-                .collect();
-            if !alias_columns.is_empty() {
-                let columns = self.schema.column_names(self.ast, source, false)?;
-                for (alias, column) in alias_columns.into_iter().zip(columns) {
-                    aliases.entry(alias).or_insert(column);
+        let physical = match self.table_column_aliases.get(&source) {
+            Some(aliases) => aliases.get(name).cloned(),
+            None => {
+                let mut aliases = HashMap::default();
+                let alias_columns: Vec<String> = self
+                    .ast
+                    .alias_column_names(source)
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect();
+                if !alias_columns.is_empty() {
+                    let columns = self.schema.column_names(self.ast, source, false)?;
+                    for (alias, column) in alias_columns.into_iter().zip(columns) {
+                        aliases.entry(alias).or_insert(column);
+                    }
                 }
+                let found = aliases.get(name).cloned();
+                self.table_column_aliases.insert(source, aliases);
+                found
             }
-            self.table_column_aliases.insert(source, aliases);
-        }
-        let physical = self.table_column_aliases[&source].get(name).cloned();
+        };
         let column = match physical {
             Some(physical) => {
                 let identifier = self.ast.identifier(&physical, Some(true));
@@ -928,27 +954,30 @@ impl<'a> TypeAnnotator<'a> {
                 true => self.ast.child(column, "this"),
                 false => Some(column),
             };
-            let key = ident.map(|id| {
+            let lookup = ident.map(|id| {
                 let quoted = self
                     .ast
                     .is(id, Kind::Identifier)
                     .then(|| self.ast.get(id, "quoted").truthy());
-                (self.ast.name(id).to_owned(), quoted)
+                (self.ast.name(id), quoted_slot(quoted))
             });
-            if let Some(ref key) = key
-                && let Some(&cached) = self
+            if let Some((col_name, slot)) = lookup
+                && let Some(cached) = self
                     .table_column_cache
                     .get(&source)
-                    .and_then(|m| m.get(key))
+                    .and_then(|m| m.get(col_name))
+                    .and_then(|slots| slots[slot])
             {
                 cached
             } else {
+                let owned = lookup.map(|(col_name, slot)| (col_name.to_owned(), slot));
                 let looked = self.schema.get_column_type(self.ast, source, column)?;
-                if let Some(key) = key {
+                if let Some((col_name, slot)) = owned {
                     self.table_column_cache
                         .entry(source)
                         .or_default()
-                        .insert(key, looked);
+                        .entry(col_name)
+                        .or_default()[slot] = Some(looked);
                 }
                 looked
             }
@@ -983,7 +1012,19 @@ impl<'a> TypeAnnotator<'a> {
         let Some(func) = self.ast[expression].parent else {
             return Ok(());
         };
-        if !self.ast.is_any(func, &LAMBDA_FUNCS) {
+        if !self.ast.is_any(
+            func,
+            &[
+                Kind::ArrayAll,
+                Kind::ArrayAny,
+                Kind::ArrayFilter,
+                Kind::ArraySort,
+                Kind::Exists,
+                Kind::Reduce,
+                Kind::Transform,
+                Kind::ZipWith,
+            ],
+        ) {
             return Ok(());
         }
         let element = |this: &mut Self, key: &str| {
@@ -1094,6 +1135,9 @@ impl<'a> TypeAnnotator<'a> {
 
     // py: optimizer/annotate_types.py::TypeAnnotator._restore_dot_parts
     fn restore_dot_parts(&mut self, expr: NodeId) {
+        if self.ast[expr].meta.is_empty() {
+            return;
+        }
         let dot_parts: Vec<String> = self.ast[expr]
             .meta
             .get("dot_parts")

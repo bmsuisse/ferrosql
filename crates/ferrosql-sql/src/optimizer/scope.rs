@@ -155,7 +155,7 @@ pub struct Collected {
     pub subqueries: Vec<NodeId>,
     pub join_hints: Vec<NodeId>,
     pub comprehensions: Vec<NodeId>,
-    pub semi_anti_join_tables: HashSet<String>,
+    pub semi_anti_join_tables: FastSet<String>,
     pub column_index: NodeSet,
     pub scans_all_subscope_columns: bool,
 }
@@ -179,7 +179,7 @@ pub struct Scope {
     pub can_be_correlated: bool,
     collected: Option<Collected>,
     selected_sources: Option<Dict<(NodeId, Source)>>,
-    join_nullability: Option<HashMap<String, bool>>,
+    join_nullability: Option<FastMap<String, bool>>,
     columns: Option<Vec<NodeId>>,
     external_columns: Option<Vec<NodeId>>,
     local_columns: Option<Vec<NodeId>>,
@@ -1332,8 +1332,8 @@ pub fn is_derived_table(ast: &Ast, id: NodeId) -> bool {
 }
 
 // py: optimizer/scope.py::_get_join_nullability
-fn get_join_nullability(ast: &Ast, expression: NodeId) -> HashMap<String, bool> {
-    let mut sources = HashMap::new();
+fn get_join_nullability(ast: &Ast, expression: NodeId) -> FastMap<String, bool> {
+    let mut sources = FastMap::default();
     let mut stack = vec![(expression, false)];
     while let Some((node, mut nullable)) = stack.pop() {
         for item in ast.get(node, "laterals").items() {

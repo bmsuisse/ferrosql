@@ -482,19 +482,9 @@ impl TokenizerCore {
         let mut out = SpanTokens::with_capacity(sql.len() / 3 + 4);
         self._scan_plain_spans(sql, &mut out);
         if self._current >= sql.len() && self._index_error.is_none() {
-            if !self._comments.is_empty()
-                && let Some(last) = out.tokens.last_mut()
-            {
+            if !self._comments.is_empty() && !out.tokens.is_empty() {
                 let taken = std::mem::take(&mut self._comments);
-                if last.has_comments() {
-                    if let Some(existing) = out.comments.get_mut(last.comment_idx as usize) {
-                        existing.extend(taken);
-                    }
-                } else {
-                    let idx = out.comments.len() as u32;
-                    out.comments.push(taken);
-                    last.set_comment_idx(idx);
-                }
+                out.append_comments_to_last(taken);
             }
             return Ok(out);
         }
