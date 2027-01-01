@@ -635,23 +635,24 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_select
-    #[recursive::recursive]
     pub fn parse_select(&mut self, args: SelectArgs) -> Res {
-        let query = self.nested(|parser| parser.parse_select_query(args))?;
-        match query {
-            Some(query)
-                if args.consume_pipe
-                    && self.peek(TokenType::PIPE_GT)
-                    && self.ast.is(query, Kind::Query) =>
-            {
-                let query = self.parse_pipe_syntax_query(query)?;
-                Ok(Some(match args.table {
-                    true => self.ast.subquery(query, None, false)?,
-                    false => query,
-                }))
+        ferrosql_base::helper::maybe_grow(|| {
+            let query = self.nested(|parser| parser.parse_select_query(args))?;
+            match query {
+                Some(query)
+                    if args.consume_pipe
+                        && self.peek(TokenType::PIPE_GT)
+                        && self.ast.is(query, Kind::Query) =>
+                {
+                    let query = self.parse_pipe_syntax_query(query)?;
+                    Ok(Some(match args.table {
+                        true => self.ast.subquery(query, None, false)?,
+                        false => query,
+                    }))
+                }
+                query => Ok(query),
             }
-            query => Ok(query),
-        }
+        })
     }
 
     // py: parser.py::Parser._parse_select_query

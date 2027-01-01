@@ -49,25 +49,26 @@ impl Ast {
     /// # Ok::<(), ferrosql_core::expressions::ExprError>(())
     /// ```
     // py: expressions/core.py::Expression.is_type
-    #[recursive::recursive]
     pub fn expr_is_type(
         &mut self,
         id: NodeId,
         dtypes: &[Value],
         check_nullable: bool,
     ) -> Result<bool, ExprError> {
-        let info = self[id].kind.info();
-        if info.is_data_type {
-            return self.data_type_is_type(id, dtypes, check_nullable);
-        }
-        let operand = match info.is_cast {
-            true => Some(self.require(id, "to")?),
-            false => self[id].dtype,
-        };
-        match operand {
-            Some(operand) => self.expr_is_type(operand, dtypes, false),
-            None => Ok(false),
-        }
+        ferrosql_base::helper::maybe_grow(|| {
+            let info = self[id].kind.info();
+            if info.is_data_type {
+                return self.data_type_is_type(id, dtypes, check_nullable);
+            }
+            let operand = match info.is_cast {
+                true => Some(self.require(id, "to")?),
+                false => self[id].dtype,
+            };
+            match operand {
+                Some(operand) => self.expr_is_type(operand, dtypes, false),
+                None => Ok(false),
+            }
+        })
     }
 
     /// Compares data types structurally when they have parameters, are user defined, or are nullable with `check_nullable`.

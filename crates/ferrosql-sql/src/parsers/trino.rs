@@ -303,48 +303,49 @@ fn parse_routine_repeat(p: &mut Parser, label: Option<NodeId>) -> Res<NodeId> {
 }
 
 // py: parsers/trino.py::TrinoParser._parse_routine_statement
-#[recursive::recursive]
 fn parse_routine_statement(p: &mut Parser) -> Res {
-    // `label :` may precede WHILE, LOOP and REPEAT; any non reserved keyword is a valid label
-    let mut label = None;
-    if p.has_next() && p.next_type() == TokenType::COLON {
-        label = p.parse_id_var(true, None)?;
-        p.match_(TokenType::COLON);
-    }
-    if p.peek(TokenType::BEGIN) {
-        return parse_routine_block(p).map(Some);
-    }
-    if p.match_text_seq(&["RETURN"]) {
-        let this = p.parse_disjunction()?;
-        return node!(p, Kind::Return, this).map(Some);
-    }
-    if p.match_text_seq(&["IF"]) {
-        return parse_routine_if(p).map(Some);
-    }
-    if p.match_text_seq(&["CASE"]) {
-        return parse_routine_case(p).map(Some);
-    }
-    if p.match_(TokenType::DECLARE) {
-        return p.parse_declare().map(Some);
-    }
-    if p.match_(TokenType::SET) {
-        return p.parse_set(false, false);
-    }
-    for (keyword, kind) in [("ITERATE", Kind::Iterate), ("LEAVE", Kind::Leave)] {
-        if p.match_text_seq(&[keyword]) {
-            let this = p.parse_id_var(true, None)?;
-            return node!(p, kind, this).map(Some);
+    ferrosql_base::helper::maybe_grow(|| {
+        // `label :` may precede WHILE, LOOP and REPEAT; any non reserved keyword is a valid label
+        let mut label = None;
+        if p.has_next() && p.next_type() == TokenType::COLON {
+            label = p.parse_id_var(true, None)?;
+            p.match_(TokenType::COLON);
         }
-    }
-    if p.match_text_seq(&["WHILE"]) {
-        return parse_routine_while(p, label).map(Some);
-    }
-    if p.match_text_seq(&["LOOP"]) {
-        return parse_routine_loop(p, label).map(Some);
-    }
-    if p.match_text_seq(&["REPEAT"]) {
-        return parse_routine_repeat(p, label).map(Some);
-    }
-    p.raise_error("Expected routine statement")?;
-    Ok(None)
+        if p.peek(TokenType::BEGIN) {
+            return parse_routine_block(p).map(Some);
+        }
+        if p.match_text_seq(&["RETURN"]) {
+            let this = p.parse_disjunction()?;
+            return node!(p, Kind::Return, this).map(Some);
+        }
+        if p.match_text_seq(&["IF"]) {
+            return parse_routine_if(p).map(Some);
+        }
+        if p.match_text_seq(&["CASE"]) {
+            return parse_routine_case(p).map(Some);
+        }
+        if p.match_(TokenType::DECLARE) {
+            return p.parse_declare().map(Some);
+        }
+        if p.match_(TokenType::SET) {
+            return p.parse_set(false, false);
+        }
+        for (keyword, kind) in [("ITERATE", Kind::Iterate), ("LEAVE", Kind::Leave)] {
+            if p.match_text_seq(&[keyword]) {
+                let this = p.parse_id_var(true, None)?;
+                return node!(p, kind, this).map(Some);
+            }
+        }
+        if p.match_text_seq(&["WHILE"]) {
+            return parse_routine_while(p, label).map(Some);
+        }
+        if p.match_text_seq(&["LOOP"]) {
+            return parse_routine_loop(p, label).map(Some);
+        }
+        if p.match_text_seq(&["REPEAT"]) {
+            return parse_routine_repeat(p, label).map(Some);
+        }
+        p.raise_error("Expected routine statement")?;
+        Ok(None)
+    })
 }

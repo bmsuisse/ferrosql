@@ -124,54 +124,56 @@ fn handed_back<'py>(expression: &Object<'py>, found: &Handle) -> PyResult<Bound<
 }
 
 /// One value of a schema dict; data type nodes are copied into `types`.
-#[recursive::recursive]
 fn mapping(value: &Object<'_>, types: &mut Ast) -> PyResult<Mapping> {
-    let _nesting = Nesting::enter()?;
-    if let Ok(entries) = value.cast::<PyDict>() {
-        let mut out = Vec::with_capacity(entries.len());
-        for (key, value) in entries {
-            let key = match key.cast::<PyString>() {
-                Ok(s) => s.to_cow()?.into_owned(),
-                Err(_) => key.str()?.to_cow()?.into_owned(),
-            };
-            out.push((key, mapping(&value, types)?));
+    ferrosql_core::helper::maybe_grow(|| {
+        let _nesting = Nesting::enter()?;
+        if let Ok(entries) = value.cast::<PyDict>() {
+            let mut out = Vec::with_capacity(entries.len());
+            for (key, value) in entries {
+                let key = match key.cast::<PyString>() {
+                    Ok(s) => s.to_cow()?.into_owned(),
+                    Err(_) => key.str()?.to_cow()?.into_owned(),
+                };
+                out.push((key, mapping(&value, types)?));
+            }
+            return Ok(Mapping::Dict(out));
         }
-        return Ok(Mapping::Dict(out));
-    }
-    if let Ok(sql) = value.cast::<PyString>() {
-        return Ok(Mapping::Type(sql.to_cow()?.into_owned()));
-    }
-    if let Ok(node) = value.cast::<Node>() {
-        let copy = handle(node)?.with(&[], |tree, id, _| types.copy_from(tree.ast, id));
-        return Ok(Mapping::DataType(copy));
-    }
-    // A collection of column names; only the names are kept
-    if value.is_instance_of::<PySet>()
-        || value.is_instance_of::<PyFrozenSet>()
-        || value.is_instance_of::<PyList>()
-        || value.is_instance_of::<PyTuple>()
-    {
-        let names = value
-            .try_iter()?
-            .map(|name| Ok((name?.str()?.to_string(), Mapping::Other)));
-        return Ok(Mapping::Dict(names.collect::<PyResult<_>>()?));
-    }
-    Ok(Mapping::Other)
+        if let Ok(sql) = value.cast::<PyString>() {
+            return Ok(Mapping::Type(sql.to_cow()?.into_owned()));
+        }
+        if let Ok(node) = value.cast::<Node>() {
+            let copy = handle(node)?.with(&[], |tree, id, _| types.copy_from(tree.ast, id));
+            return Ok(Mapping::DataType(copy));
+        }
+        // A collection of column names; only the names are kept
+        if value.is_instance_of::<PySet>()
+            || value.is_instance_of::<PyFrozenSet>()
+            || value.is_instance_of::<PyList>()
+            || value.is_instance_of::<PyTuple>()
+        {
+            let names = value
+                .try_iter()?
+                .map(|name| Ok((name?.str()?.to_string(), Mapping::Other)));
+            return Ok(Mapping::Dict(names.collect::<PyResult<_>>()?));
+        }
+        Ok(Mapping::Other)
+    })
 }
 
-#[recursive::recursive]
 fn mapping_object<'py>(py: Python<'py>, value: &Mapping, types: &Ast) -> PyResult<Object<'py>> {
-    Ok(match value {
-        Mapping::Dict(entries) => {
-            let dict = PyDict::new(py);
-            for (key, value) in entries {
-                dict.set_item(key, mapping_object(py, value, types)?)?;
+    ferrosql_core::helper::maybe_grow(|| {
+        Ok(match value {
+            Mapping::Dict(entries) => {
+                let dict = PyDict::new(py);
+                for (key, value) in entries {
+                    dict.set_item(key, mapping_object(py, value, types)?)?;
+                }
+                dict.into_any()
             }
-            dict.into_any()
-        }
-        Mapping::Type(sql) => PyString::new(py, sql).into_any(),
-        Mapping::DataType(id) => data_type(py, types, Some(*id))?.into_any(),
-        Mapping::Other => py.None().into_bound(py),
+            Mapping::Type(sql) => PyString::new(py, sql).into_any(),
+            Mapping::DataType(id) => data_type(py, types, Some(*id))?.into_any(),
+            Mapping::Other => py.None().into_bound(py),
+        })
     })
 }
 
@@ -521,15 +523,14 @@ impl PySchema {
 }
 
 /// Moves the data types of a mapping from their tree into the schema's.
-#[recursive::recursive]
 fn adopt(mapping: &mut Mapping, from: &Ast, into: &mut Ast) {
-    match mapping {
+    ferrosql_core::helper::maybe_grow(|| match mapping {
         Mapping::Dict(entries) => entries
             .iter_mut()
             .for_each(|(_, value)| adopt(value, from, into)),
         Mapping::DataType(id) => *id = into.copy_from(from, *id),
         _ => {}
-    }
+    })
 }
 
 fn copy_mapping(mapping: &Mapping, from: &Ast) -> (Mapping, Ast) {

@@ -28,68 +28,71 @@ fn serde_error(error: SerdeError) -> PyErr {
 type Stored = BTreeMap<NodeId, Handle>;
 
 /// A value of `meta` or `v`. A node stored as a value is the expression itself.
-#[recursive::recursive]
 fn plain<'py>(py: Python<'py>, value: &Value, stored: &Stored) -> PyResult<Object<'py>> {
-    Ok(match value {
-        Value::Node(id) if stored.contains_key(id) => wrap(py, &stored[id])?.into_any(),
-        Value::List(values) => {
-            let values: PyResult<Vec<_>> = values.iter().map(|v| plain(py, v, stored)).collect();
-            PyList::new(py, values?)?.into_any()
-        }
-        value => object(py, Output::Value(value.clone()))?,
+    ferrosql_core::helper::maybe_grow(|| {
+        Ok(match value {
+            Value::Node(id) if stored.contains_key(id) => wrap(py, &stored[id])?.into_any(),
+            Value::List(values) => {
+                let values: PyResult<Vec<_>> =
+                    values.iter().map(|v| plain(py, v, stored)).collect();
+                PyList::new(py, values?)?.into_any()
+            }
+            value => object(py, Output::Value(value.clone()))?,
+        })
     })
 }
 
-#[recursive::recursive]
 fn payload_dicts<'py>(
     py: Python<'py>,
     payloads: &[Payload],
     stored: &Stored,
 ) -> PyResult<Bound<'py, PyList>> {
-    let list = PyList::empty(py);
-    for payload in payloads {
-        let dict = PyDict::new(py);
-        if let Some(index) = payload.index {
-            dict.set_item("i", index)?;
-        }
-        if let Some(arg_key) = &payload.arg_key {
-            dict.set_item("k", arg_key)?;
-        }
-        if payload.is_array {
-            dict.set_item("a", true)?;
-        }
-        match &payload.content {
-            Content::Expr {
-                kind,
-                subclass,
-                dtype,
-                comments,
-                meta,
-            } => {
-                dict.set_item("c", serde::class_name(*kind, *subclass))?;
-                if !dtype.is_empty() {
-                    dict.set_item("t", payload_dicts(py, dtype, stored)?)?;
-                }
-                if !comments.is_empty() {
-                    dict.set_item("o", comments)?;
-                }
-                if let Some(meta) = meta {
-                    let entries = PyDict::new(py);
-                    for (key, value) in meta.iter() {
-                        entries.set_item(key, plain(py, value, stored)?)?;
+    ferrosql_core::helper::maybe_grow(|| {
+        let list = PyList::empty(py);
+        for payload in payloads {
+            let dict = PyDict::new(py);
+            if let Some(index) = payload.index {
+                dict.set_item("i", index)?;
+            }
+            if let Some(arg_key) = &payload.arg_key {
+                dict.set_item("k", arg_key)?;
+            }
+            if payload.is_array {
+                dict.set_item("a", true)?;
+            }
+            match &payload.content {
+                Content::Expr {
+                    kind,
+                    subclass,
+                    dtype,
+                    comments,
+                    meta,
+                } => {
+                    dict.set_item("c", serde::class_name(*kind, *subclass))?;
+                    if !dtype.is_empty() {
+                        dict.set_item("t", payload_dicts(py, dtype, stored)?)?;
                     }
-                    dict.set_item("m", entries)?;
+                    if !comments.is_empty() {
+                        dict.set_item("o", comments)?;
+                    }
+                    if let Some(meta) = meta {
+                        let entries = PyDict::new(py);
+                        for (key, value) in meta.iter() {
+                            entries.set_item(key, plain(py, value, stored)?)?;
+                        }
+                        dict.set_item("m", entries)?;
+                    }
                 }
+                Content::Value(Value::DType(dtype)) => {
+                    dict.set_item("c", DATA_TYPE)?;
+                    dict.set_item("v", dtype.value())?;
+                }
+                Content::Value(value) => dict.set_item("v", plain(py, value, stored)?)?,
             }
-            Content::Value(Value::DType(dtype)) => {
-                dict.set_item("c", DATA_TYPE)?;
-                dict.set_item("v", dtype.value())?;
-            }
-            Content::Value(value) => dict.set_item("v", plain(py, value, stored)?)?,
+            list.append(dict)?;
         }
-        list.append(dict)?;
-    }
-    Ok(list)
+        Ok(list)
+    })
 }
 
 #[pyfunction]
@@ -138,71 +141,73 @@ fn import_class(py: Python<'_>, name: &str) -> PyResult<()> {
     Ok(())
 }
 
-#[recursive::recursive]
 fn read_payload(dict: &Bound<'_, PyDict>) -> PyResult<Payload> {
-    let _nesting = Nesting::enter()?;
-    let py = dict.py();
-    let index = dict.get_item("i")?.map(|i| i.extract()).transpose()?;
-    let arg_key = dict.get_item("k")?.map(|k| k.extract()).transpose()?;
-    let is_array = match dict.get_item("a")? {
-        Some(value) => value.is_truthy()?,
-        None => false,
-    };
-    let class: Option<String> = dict.get_item("c")?.map(|c| c.extract()).transpose()?;
-    let content = match class {
-        None => {
-            let value = dict.get_item("v")?;
-            let value = value.ok_or_else(|| PyKeyError::new_err("v"))?;
-            Content::Value(scalar(&value)?)
-        }
-        Some(class) if class == DATA_TYPE => {
-            let value = dict.get_item("v")?;
-            let value: String = value.ok_or_else(|| PyKeyError::new_err("v"))?.extract()?;
-            Content::Value(serde::dtype_value(&value).map_err(serde_error)?)
-        }
-        Some(class) => {
-            import_class(py, &class)?;
-            let (kind, subclass) = serde::class_kind(&class).map_err(serde_error)?;
-            let comments = match dict.get_item("o")?.filter(|o| !o.is_none()) {
-                Some(comments) => comments.extract()?,
-                None => Vec::new(),
-            };
-            let meta = match dict.get_item("m")?.filter(|m| !m.is_none()) {
-                None => None,
-                Some(entries) => {
-                    let mut meta = Meta::default();
-                    for (key, value) in entries.cast::<PyDict>()? {
-                        meta.insert(key.extract::<String>()?.into(), scalar(&value)?);
-                    }
-                    Some(meta)
-                }
-            };
-            Content::Expr {
-                kind,
-                subclass,
-                dtype: match dict.get_item("t")?.filter(|t| !t.is_none()) {
-                    Some(payloads) => read_payloads(&payloads)?,
-                    None => Vec::new(),
-                },
-                comments,
-                meta,
+    ferrosql_core::helper::maybe_grow(|| {
+        let _nesting = Nesting::enter()?;
+        let py = dict.py();
+        let index = dict.get_item("i")?.map(|i| i.extract()).transpose()?;
+        let arg_key = dict.get_item("k")?.map(|k| k.extract()).transpose()?;
+        let is_array = match dict.get_item("a")? {
+            Some(value) => value.is_truthy()?,
+            None => false,
+        };
+        let class: Option<String> = dict.get_item("c")?.map(|c| c.extract()).transpose()?;
+        let content = match class {
+            None => {
+                let value = dict.get_item("v")?;
+                let value = value.ok_or_else(|| PyKeyError::new_err("v"))?;
+                Content::Value(scalar(&value)?)
             }
-        }
-    };
-    Ok(Payload {
-        index,
-        arg_key,
-        is_array,
-        content,
+            Some(class) if class == DATA_TYPE => {
+                let value = dict.get_item("v")?;
+                let value: String = value.ok_or_else(|| PyKeyError::new_err("v"))?.extract()?;
+                Content::Value(serde::dtype_value(&value).map_err(serde_error)?)
+            }
+            Some(class) => {
+                import_class(py, &class)?;
+                let (kind, subclass) = serde::class_kind(&class).map_err(serde_error)?;
+                let comments = match dict.get_item("o")?.filter(|o| !o.is_none()) {
+                    Some(comments) => comments.extract()?,
+                    None => Vec::new(),
+                };
+                let meta = match dict.get_item("m")?.filter(|m| !m.is_none()) {
+                    None => None,
+                    Some(entries) => {
+                        let mut meta = Meta::default();
+                        for (key, value) in entries.cast::<PyDict>()? {
+                            meta.insert(key.extract::<String>()?.into(), scalar(&value)?);
+                        }
+                        Some(meta)
+                    }
+                };
+                Content::Expr {
+                    kind,
+                    subclass,
+                    dtype: match dict.get_item("t")?.filter(|t| !t.is_none()) {
+                        Some(payloads) => read_payloads(&payloads)?,
+                        None => Vec::new(),
+                    },
+                    comments,
+                    meta,
+                }
+            }
+        };
+        Ok(Payload {
+            index,
+            arg_key,
+            is_array,
+            content,
+        })
     })
 }
 
-#[recursive::recursive]
 fn read_payloads(payloads: &Object<'_>) -> PyResult<Vec<Payload>> {
-    let payloads = payloads.try_iter()?;
-    payloads
-        .map(|payload| read_payload(payload?.cast::<PyDict>()?))
-        .collect()
+    ferrosql_core::helper::maybe_grow(|| {
+        let payloads = payloads.try_iter()?;
+        payloads
+            .map(|payload| read_payload(payload?.cast::<PyDict>()?))
+            .collect()
+    })
 }
 
 #[pyfunction]
@@ -408,16 +413,17 @@ fn is_iso_datetime(text: &str) -> bool {
 ///     >>> dict_depth({"a": {"b": {}}})
 ///     3
 #[pyfunction]
-#[recursive::recursive]
 fn dict_depth(d: &Object<'_>) -> PyResult<usize> {
-    let _nesting = Nesting::enter()?;
-    let Ok(values) = d.getattr("values") else {
-        return Ok(0);
-    };
-    match values.call0()?.try_iter()?.next() {
-        Some(first) => Ok(1 + dict_depth(&first?)?),
-        None => Ok(1),
-    }
+    ferrosql_core::helper::maybe_grow(|| {
+        let _nesting = Nesting::enter()?;
+        let Ok(values) = d.getattr("values") else {
+            return Ok(0);
+        };
+        match values.call0()?.try_iter()?.next() {
+            Some(first) => Ok(1 + dict_depth(&first?)?),
+            None => Ok(1),
+        }
+    })
 }
 
 // py: helper.py::is_iterable
@@ -458,17 +464,18 @@ fn is_iterable(value: &Object<'_>) -> PyResult<bool> {
 ///     Non-iterable elements in `values`.
 #[pyfunction]
 fn flatten<'py>(values: &Object<'py>) -> PyResult<Bound<'py, PyIterator>> {
-    #[recursive::recursive]
     fn push<'py>(values: &Object<'py>, out: &Bound<'py, PyList>) -> PyResult<()> {
-        let _nesting = Nesting::enter()?;
-        for value in values.try_iter()? {
-            let value = value?;
-            match is_iterable(&value)? {
-                true => push(&value, out)?,
-                false => out.append(value)?,
+        ferrosql_core::helper::maybe_grow(|| {
+            let _nesting = Nesting::enter()?;
+            for value in values.try_iter()? {
+                let value = value?;
+                match is_iterable(&value)? {
+                    true => push(&value, out)?,
+                    false => out.append(value)?,
+                }
             }
-        }
-        Ok(())
+            Ok(())
+        })
     }
     let out = PyList::empty(values.py());
     push(values, &out)?;

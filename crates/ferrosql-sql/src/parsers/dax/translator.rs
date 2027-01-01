@@ -49,25 +49,26 @@ fn expressions_of(ast: &Ast, id: NodeId) -> Vec<NodeId> {
 }
 
 /// Rewrites the tree under `node` in place, with a `fun` that can fail.
-#[recursive::recursive]
 fn transform(ast: &mut Ast, id: NodeId, mut fun: impl FnMut(&mut Ast, NodeId) -> Res) -> Res {
-    let mut failure = None;
-    let root = ast.transform(id, |ast, node| {
-        if failure.is_some() {
-            return node.into();
-        }
-        match fun(ast, node) {
-            Ok(new) => new.into(),
-            Err(error) => {
-                failure = Some(error);
-                node.into()
+    ferrosql_base::helper::maybe_grow(|| {
+        let mut failure = None;
+        let root = ast.transform(id, |ast, node| {
+            if failure.is_some() {
+                return node.into();
             }
+            match fun(ast, node) {
+                Ok(new) => new.into(),
+                Err(error) => {
+                    failure = Some(error);
+                    node.into()
+                }
+            }
+        });
+        match failure {
+            Some(error) => Err(error),
+            None => require(root.as_node(), "expression"),
         }
-    });
-    match failure {
-        Some(error) => Err(error),
-        None => require(root.as_node(), "expression"),
-    }
+    })
 }
 
 // py: parsers/dax.py::_reference
@@ -278,14 +279,15 @@ impl Table {
 
     // py: parsers/dax.py::_Table.scope
     /// Resolves column references; with `measures`, a reference to no column is a measure.
-    #[recursive::recursive]
     fn scope(&self, ast: &mut Ast, expression: NodeId, measures: bool, copy: bool) -> Res {
-        let expression = match copy {
-            true => ast.copy(expression),
-            false => expression,
-        };
-        transform(ast, expression, |ast, node| {
-            self.resolve(ast, node, measures)
+        ferrosql_base::helper::maybe_grow(|| {
+            let expression = match copy {
+                true => ast.copy(expression),
+                false => expression,
+            };
+            transform(ast, expression, |ast, node| {
+                self.resolve(ast, node, measures)
+            })
         })
     }
 
@@ -968,20 +970,21 @@ impl State<'_> {
     }
 
     // py: parsers/dax.py::_Translator._count_uses
-    #[recursive::recursive]
     fn count_uses(&mut self, ast: &mut Ast, expression: NodeId) -> Res<()> {
-        // A variable's expression is translated once, inline or as a CTE, so its uses count once.
-        let columns: Vec<NodeId> = ast.find_all(expression, &[Kind::Column], true).collect();
-        for column in columns {
-            if let Some(name) = self.variable(ast, column) {
-                let count = self.uses(&name) + 1;
-                put(&mut self.uses, name.clone(), count);
-                if count == 1 {
-                    self.translate(ast, &name, Self::count_uses)?;
+        ferrosql_base::helper::maybe_grow(|| {
+            // A variable's expression is translated once, inline or as a CTE, so its uses count once.
+            let columns: Vec<NodeId> = ast.find_all(expression, &[Kind::Column], true).collect();
+            for column in columns {
+                if let Some(name) = self.variable(ast, column) {
+                    let count = self.uses(&name) + 1;
+                    put(&mut self.uses, name.clone(), count);
+                    if count == 1 {
+                        self.translate(ast, &name, Self::count_uses)?;
+                    }
                 }
             }
-        }
-        Ok(())
+            Ok(())
+        })
     }
 
     // py: parsers/dax.py::_Translator._variable
@@ -1086,29 +1089,30 @@ impl State<'_> {
     }
 
     // py: parsers/dax.py::_Translator.table
-    #[recursive::recursive]
     fn table(&mut self, ast: &mut Ast, node: NodeId) -> Res<Table> {
-        if let Some(name) = self.variable(ast, node) {
-            return self.table_variable(ast, &name);
-        }
-        if ast.is(node, Kind::Column) && ast.text(node, "table").is_empty() {
-            let name = require(ast.child(node, "this"), "this")?;
-            return self.model_table(ast, name);
-        }
-        let mut table = None;
-        if ast.is(node, Kind::Anonymous) {
-            let name = ast.name(node).to_uppercase();
-            let args = expressions_of(ast, node);
-            table = self.table_function(ast, &name, &args)?;
-        }
-        match table {
-            Some(table) => Ok(table),
-            // Anything else, e.g. a function this doesn't translate, is read as a table.
-            None => {
-                let copy = ast.copy(node);
-                Ok(Table::new(select_all(ast, copy)?, None, false))
+        ferrosql_base::helper::maybe_grow(|| {
+            if let Some(name) = self.variable(ast, node) {
+                return self.table_variable(ast, &name);
             }
-        }
+            if ast.is(node, Kind::Column) && ast.text(node, "table").is_empty() {
+                let name = require(ast.child(node, "this"), "this")?;
+                return self.model_table(ast, name);
+            }
+            let mut table = None;
+            if ast.is(node, Kind::Anonymous) {
+                let name = ast.name(node).to_uppercase();
+                let args = expressions_of(ast, node);
+                table = self.table_function(ast, &name, &args)?;
+            }
+            match table {
+                Some(table) => Ok(table),
+                // Anything else, e.g. a function this doesn't translate, is read as a table.
+                None => {
+                    let copy = ast.copy(node);
+                    Ok(Table::new(select_all(ast, copy)?, None, false))
+                }
+            }
+        })
     }
 
     // py: parsers/dax.py::_Translator.TABLE_FUNCTIONS
@@ -1166,11 +1170,12 @@ impl State<'_> {
 
     // py: parsers/dax.py::_Translator.scalar
     /// Only query-context expressions, e.g. a variable's, can count a table's rows.
-    #[recursive::recursive]
     fn scalar(&mut self, ast: &mut Ast, node: NodeId, query_level: bool) -> Res {
-        let copy = ast.copy(node);
-        transform(ast, copy, |ast, node| {
-            self.resolve_scalar(ast, node, query_level)
+        ferrosql_base::helper::maybe_grow(|| {
+            let copy = ast.copy(node);
+            transform(ast, copy, |ast, node| {
+                self.resolve_scalar(ast, node, query_level)
+            })
         })
     }
 

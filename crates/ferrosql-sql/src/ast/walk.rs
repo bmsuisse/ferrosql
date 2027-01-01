@@ -263,14 +263,13 @@ impl Ast {
         self.mark_held(value, false);
     }
 
-    #[recursive::recursive]
     fn mark_held(&mut self, value: &Value, held: bool) {
-        match value {
+        ferrosql_base::helper::maybe_grow(|| match value {
             Value::Node(id) if held => self[*id].in_tuple = true,
             Value::List(values) => values.iter().for_each(|v| self.mark_held(v, held)),
             Value::Tuple(values) => values.iter().for_each(|v| self.mark_held(v, true)),
             _ => {}
-        }
+        })
     }
 
     /// The node's ancestors, nearest first.

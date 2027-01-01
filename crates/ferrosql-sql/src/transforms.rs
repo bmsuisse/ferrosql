@@ -23,55 +23,56 @@ pub type Transform = fn(&mut Ast, NodeId) -> Res;
 
 // py: transforms.py::preprocess
 /// Runs `transforms` in order and generates the result with `generator`.
-#[recursive::recursive]
 pub fn preprocess(
     g: &mut Generator,
     id: NodeId,
     transforms: &[Transform],
     generator: Option<SqlFn>,
 ) -> Sql {
-    let original = g.ast[id].kind;
-    let mut expression = id;
-    for transform in transforms {
-        match transform(&mut g.ast, expression) {
-            Ok(next) => expression = next,
-            Err(SqlglotError::Unsupported(message)) => {
-                g.unsupported(&message)?;
-                break;
+    ferrosql_base::helper::maybe_grow(|| {
+        let original = g.ast[id].kind;
+        let mut expression = id;
+        for transform in transforms {
+            match transform(&mut g.ast, expression) {
+                Ok(next) => expression = next,
+                Err(SqlglotError::Unsupported(message)) => {
+                    g.unsupported(&message)?;
+                    break;
+                }
+                Err(error) => return Err(error),
             }
-            Err(error) => return Err(error),
         }
-    }
-    if g.ast[expression].meta.contains_key(UNMOVED_ORDER) {
-        g.unsupported(
-            "ORDER BY and LIMIT stay before the filter of the emulated QUALIFY or DISTINCT ON",
-        )?;
-    }
-    if let Some(generator) = generator {
-        return generator(g, expression);
-    }
-    if let Some(sql) = g.method_sql(expression) {
-        return sql;
-    }
-    let kind = g.ast[expression].kind;
-    let entry = g.class.entry(|flags| flags.transforms, &kind);
-    let info = kind.info();
-    if matches!(entry, None | Some(Entry::Null)) {
-        return Err(SqlglotError::Value(format!(
-            "Unsupported expression type {}.",
+        if g.ast[expression].meta.contains_key(UNMOVED_ORDER) {
+            g.unsupported(
+                "ORDER BY and LIMIT stay before the filter of the emulated QUALIFY or DISTINCT ON",
+            )?;
+        }
+        if let Some(generator) = generator {
+            return generator(g, expression);
+        }
+        if let Some(sql) = g.method_sql(expression) {
+            return sql;
+        }
+        let kind = g.ast[expression].kind;
+        let entry = g.class.entry(|flags| flags.transforms, &kind);
+        let info = kind.info();
+        if matches!(entry, None | Some(Entry::Null)) {
+            return Err(SqlglotError::Value(format!(
+                "Unsupported expression type {}.",
+                info.name
+            )));
+        }
+        if kind != original {
+            return g.dispatch(expression);
+        }
+        if g.ast.is(expression, Kind::Func) {
+            return g.function_fallback_sql(expression);
+        }
+        Err(SqlglotError::Value(format!(
+            "Expr type {} requires a _sql method in order to be transformed.",
             info.name
-        )));
-    }
-    if kind != original {
-        return g.dispatch(expression);
-    }
-    if g.ast.is(expression, Kind::Func) {
-        return g.function_fallback_sql(expression);
-    }
-    Err(SqlglotError::Value(format!(
-        "Expr type {} requires a _sql method in order to be transformed.",
-        info.name
-    )))
+        )))
+    })
 }
 
 /// The `TRANSFORMS` entries built from this module's transforms alone; a dialect's own entry wins.

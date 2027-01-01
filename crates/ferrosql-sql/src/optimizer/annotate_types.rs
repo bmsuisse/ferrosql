@@ -499,53 +499,54 @@ impl<'a> TypeAnnotator<'a> {
     }
 
     // py: optimizer/annotate_types.py::TypeAnnotator._get_scope_source_selects
-    #[recursive::recursive]
     fn get_scope_source_selects(&mut self, scope: ScopeId, source_name: &str) -> Res<Dict<Ty>> {
-        let key = (scope, source_name.to_owned());
-        if let Some(selects) = self.scope_source_selects.get(&key) {
-            return Ok(selects.clone());
-        }
-        let mut selects = Dict::default();
-        let source = self.scopes[scope].sources.get(source_name).copied();
-        let mut pivots = Vec::new();
-        for pivot in self.scopes.pivots(self.ast, scope) {
-            let Some(parent) = self.ast[pivot].parent else {
-                continue;
-            };
-            let all = self.nodes(parent, "pivots");
-            if all.last() == Some(&pivot) && self.ast.alias_or_name(pivot) == source_name {
-                pivots = all;
-                break;
+        ferrosql_base::helper::maybe_grow(|| {
+            let key = (scope, source_name.to_owned());
+            if let Some(selects) = self.scope_source_selects.get(&key) {
+                return Ok(selects.clone());
             }
-        }
-        if let Some(parent) = pivots.last().and_then(|&pivot| self.ast[pivot].parent) {
-            let name = self.ast.alias_or_name(parent);
-            let mut parent_source = self.scopes[scope].sources.get(name).copied();
-            let is_table = self.ast.is(parent, Kind::Table);
-            if !matches!(parent_source, Some(Source::Scope(_)))
-                && is_table
-                && self.ast.text(parent, "db").is_empty()
-            {
-                let name = self.ast.name(parent);
-                parent_source = self.scopes[scope].cte_sources.get(name).copied();
-            }
-            let mut types = match parent_source {
-                Some(Source::Scope(source)) => self.get_source_scope_selects(source)?,
-                _ if is_table => self.table_types(parent)?,
-                _ => Dict::default(),
-            };
-            for pivot in pivots {
-                types = match self.ast.unpivot(pivot) {
-                    true => self.get_unpivot_column_types(pivot, &types),
-                    false => self.get_pivot_column_types(pivot, &types)?,
+            let mut selects = Dict::default();
+            let source = self.scopes[scope].sources.get(source_name).copied();
+            let mut pivots = Vec::new();
+            for pivot in self.scopes.pivots(self.ast, scope) {
+                let Some(parent) = self.ast[pivot].parent else {
+                    continue;
                 };
+                let all = self.nodes(parent, "pivots");
+                if all.last() == Some(&pivot) && self.ast.alias_or_name(pivot) == source_name {
+                    pivots = all;
+                    break;
+                }
             }
-            selects = types;
-        } else if let Some(Source::Scope(source)) = source {
-            selects = self.get_source_scope_selects(source)?;
-        }
-        self.scope_source_selects.insert(key, selects.clone());
-        Ok(selects)
+            if let Some(parent) = pivots.last().and_then(|&pivot| self.ast[pivot].parent) {
+                let name = self.ast.alias_or_name(parent);
+                let mut parent_source = self.scopes[scope].sources.get(name).copied();
+                let is_table = self.ast.is(parent, Kind::Table);
+                if !matches!(parent_source, Some(Source::Scope(_)))
+                    && is_table
+                    && self.ast.text(parent, "db").is_empty()
+                {
+                    let name = self.ast.name(parent);
+                    parent_source = self.scopes[scope].cte_sources.get(name).copied();
+                }
+                let mut types = match parent_source {
+                    Some(Source::Scope(source)) => self.get_source_scope_selects(source)?,
+                    _ if is_table => self.table_types(parent)?,
+                    _ => Dict::default(),
+                };
+                for pivot in pivots {
+                    types = match self.ast.unpivot(pivot) {
+                        true => self.get_unpivot_column_types(pivot, &types),
+                        false => self.get_pivot_column_types(pivot, &types)?,
+                    };
+                }
+                selects = types;
+            } else if let Some(Source::Scope(source)) = source {
+                selects = self.get_source_scope_selects(source)?;
+            }
+            self.scope_source_selects.insert(key, selects.clone());
+            Ok(selects)
+        })
     }
 
     fn table_types(&mut self, table: NodeId) -> Res<Dict<Ty>> {

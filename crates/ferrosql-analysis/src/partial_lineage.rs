@@ -1065,119 +1065,121 @@ impl<'a, 'l> Graph<'a, 'l> {
     }
 
     /// The node of output `index` of a scope, followed through the struct path `fields`.
-    #[recursive::recursive]
     fn output(&mut self, scope: ScopeId, index: usize, fields: &[String]) -> usize {
-        let key = (scope, index, fields.to_vec());
-        if let Some(&node) = self.cache.get(&key) {
-            return node;
-        }
-        let outputs = self.analysis.outputs(scope);
-        let query = self.analysis.scopes[scope].expression;
-        let output = outputs[index].clone();
-        let expression = match output.origin {
-            Origin::Projection(projection) => projection,
-            _ => query,
-        };
-        let node = self.push(output.name.clone(), expression, query);
-        self.analysis.work += fields.iter().map(|field| size(field)).sum::<usize>();
-        self.cache.insert(key, node);
-        if self.analysis.exhausted() {
-            return node;
-        }
-        match output.origin {
-            Origin::Projection(projection) => self.projection(node, scope, projection, fields),
-            Origin::Star {
-                source,
-                column,
-                merged,
-            } => {
-                let relations = self.analysis.relations(scope).unwrap_or_default();
-                if let Some(relation) = relations.iter().find(|r| r.node == source) {
-                    let column = column.unwrap_or_else(|| "*".to_owned());
-                    if self.analysis.is_another(scope, index, relation) {
-                        let candidates = vec![format!("{}.{column}", relation.name)];
-                        let gap = Unresolved::Ambiguous { column, candidates };
-                        self.gap(node, output.name, gap);
-                        self.finished.push(node);
-                        return node;
-                    }
-                    self.relation(node, scope, relation, &column, fields);
-                    let (others, unsure) = match merged {
-                        true => self.analysis.merged(scope, source, &column),
-                        false => Default::default(),
-                    };
-                    for other in others {
-                        self.relation(node, scope, &other, &column, fields);
-                    }
-                    if !unsure.is_empty() {
-                        let candidates = unsure;
-                        let gap = Unresolved::Ambiguous {
-                            column: column.clone(),
-                            candidates,
-                        };
-                        self.gap(node, format!("{}.{column}", relation.name), gap);
-                    }
-                }
+        ferrosql_sql::helper::maybe_grow(|| {
+            let key = (scope, index, fields.to_vec());
+            if let Some(&node) = self.cache.get(&key) {
+                return node;
             }
-            Origin::Position { index: at, .. } => {
-                let operands = self.analysis.scopes[scope].set_operation_scopes.clone();
-                let shape = operands.first().map(|&left| self.analysis.shape(left).0);
-                for operand in operands {
-                    let outputs = self.analysis.outputs(operand);
-                    let aligned = shape == Some(self.analysis.shape(operand).0);
-                    // Positions after an unexpanded `*` are only known if the operands line up
-                    let open = outputs.open.first().is_some_and(|&first| first <= at);
-                    // An operand's own `*` stands for all of its columns, wherever it is
-                    let star = output.name == "*" && outputs.get(at).is_some_and(Output::is_open);
-                    if at < outputs.len() && (aligned || !open || star) {
-                        let child = self.output(operand, at, fields);
-                        self.nodes[node].downstream.push(child);
-                    } else {
-                        let what = match open {
-                            true => "a column position after an unexpanded `*`",
-                            false => "set operands of different width",
-                        };
-                        let what = what.to_owned();
-                        let name = output.name.clone();
-                        self.gap(node, name, Unresolved::Unsupported { what });
-                    }
-                }
+            let outputs = self.analysis.outputs(scope);
+            let query = self.analysis.scopes[scope].expression;
+            let output = outputs[index].clone();
+            let expression = match output.origin {
+                Origin::Projection(projection) => projection,
+                _ => query,
+            };
+            let node = self.push(output.name.clone(), expression, query);
+            self.analysis.work += fields.iter().map(|field| size(field)).sum::<usize>();
+            self.cache.insert(key, node);
+            if self.analysis.exhausted() {
+                return node;
             }
-            Origin::Named => {
-                for operand in self.analysis.scopes[scope].set_operation_scopes.clone() {
-                    let outputs = self.analysis.outputs(operand);
-                    if !self.analysis.spend(1 + outputs.len() / SCAN) {
-                        break;
-                    }
-                    if let Some(at) = outputs.iter().position(|o| o.name == output.name) {
-                        let child = self.output(operand, at, fields);
-                        self.nodes[node].downstream.push(child);
-                    }
-                }
-            }
-            Origin::Struct(column) => self.struct_star(node, scope, Some(column), column),
-            Origin::Ambiguous {
-                sources,
-                candidates,
-            } => {
-                let relations = self.analysis.relations(scope).unwrap_or_default();
-                for source in sources {
+            match output.origin {
+                Origin::Projection(projection) => self.projection(node, scope, projection, fields),
+                Origin::Star {
+                    source,
+                    column,
+                    merged,
+                } => {
+                    let relations = self.analysis.relations(scope).unwrap_or_default();
                     if let Some(relation) = relations.iter().find(|r| r.node == source) {
-                        self.relation(node, scope, relation, "*", fields);
+                        let column = column.unwrap_or_else(|| "*".to_owned());
+                        if self.analysis.is_another(scope, index, relation) {
+                            let candidates = vec![format!("{}.{column}", relation.name)];
+                            let gap = Unresolved::Ambiguous { column, candidates };
+                            self.gap(node, output.name, gap);
+                            self.finished.push(node);
+                            return node;
+                        }
+                        self.relation(node, scope, relation, &column, fields);
+                        let (others, unsure) = match merged {
+                            true => self.analysis.merged(scope, source, &column),
+                            false => Default::default(),
+                        };
+                        for other in others {
+                            self.relation(node, scope, &other, &column, fields);
+                        }
+                        if !unsure.is_empty() {
+                            let candidates = unsure;
+                            let gap = Unresolved::Ambiguous {
+                                column: column.clone(),
+                                candidates,
+                            };
+                            self.gap(node, format!("{}.{column}", relation.name), gap);
+                        }
                     }
                 }
-                let gap = Unresolved::Ambiguous {
-                    column: "*".to_owned(),
+                Origin::Position { index: at, .. } => {
+                    let operands = self.analysis.scopes[scope].set_operation_scopes.clone();
+                    let shape = operands.first().map(|&left| self.analysis.shape(left).0);
+                    for operand in operands {
+                        let outputs = self.analysis.outputs(operand);
+                        let aligned = shape == Some(self.analysis.shape(operand).0);
+                        // Positions after an unexpanded `*` are only known if the operands line up
+                        let open = outputs.open.first().is_some_and(|&first| first <= at);
+                        // An operand's own `*` stands for all of its columns, wherever it is
+                        let star =
+                            output.name == "*" && outputs.get(at).is_some_and(Output::is_open);
+                        if at < outputs.len() && (aligned || !open || star) {
+                            let child = self.output(operand, at, fields);
+                            self.nodes[node].downstream.push(child);
+                        } else {
+                            let what = match open {
+                                true => "a column position after an unexpanded `*`",
+                                false => "set operands of different width",
+                            };
+                            let what = what.to_owned();
+                            let name = output.name.clone();
+                            self.gap(node, name, Unresolved::Unsupported { what });
+                        }
+                    }
+                }
+                Origin::Named => {
+                    for operand in self.analysis.scopes[scope].set_operation_scopes.clone() {
+                        let outputs = self.analysis.outputs(operand);
+                        if !self.analysis.spend(1 + outputs.len() / SCAN) {
+                            break;
+                        }
+                        if let Some(at) = outputs.iter().position(|o| o.name == output.name) {
+                            let child = self.output(operand, at, fields);
+                            self.nodes[node].downstream.push(child);
+                        }
+                    }
+                }
+                Origin::Struct(column) => self.struct_star(node, scope, Some(column), column),
+                Origin::Ambiguous {
+                    sources,
                     candidates,
-                };
-                self.gap(node, output.name, gap);
+                } => {
+                    let relations = self.analysis.relations(scope).unwrap_or_default();
+                    for source in sources {
+                        if let Some(relation) = relations.iter().find(|r| r.node == source) {
+                            self.relation(node, scope, relation, "*", fields);
+                        }
+                    }
+                    let gap = Unresolved::Ambiguous {
+                        column: "*".to_owned(),
+                        candidates,
+                    };
+                    self.gap(node, output.name, gap);
+                }
+                Origin::Unsupported(what) => {
+                    self.gap(node, output.name, Unresolved::Unsupported { what });
+                }
             }
-            Origin::Unsupported(what) => {
-                self.gap(node, output.name, Unresolved::Unsupported { what });
-            }
-        }
-        self.finished.push(node);
-        node
+            self.finished.push(node);
+            node
+        })
     }
 
     /// Links `node` to everything the projection reads.
@@ -1767,148 +1769,150 @@ impl<'a, 'l> Graph<'a, 'l> {
     }
 
     /// Links `node` to the column of `scope` which is `found` among its closed outputs.
-    #[recursive::recursive]
     fn named(&mut self, node: usize, scope: ScopeId, wanted: Wanted<'_>) {
-        let Wanted {
-            found,
-            label,
-            column,
-            fields,
-            renamed,
-            key,
-        } = wanted;
-        let outputs = self.analysis.outputs(scope);
-        let explicit: Vec<usize> = match outputs.is_open() {
-            // A column list may be longer than the query is wide
-            false => {
-                let listed = found.iter().copied().take(MAX_SAME + 1);
-                listed.filter(|&i| i < outputs.len()).collect()
-            }
-            true if found.is_empty() => Vec::new(),
-            true => {
-                self.analysis.work += outputs.len() / SCAN;
-                let closed = (0..outputs.len()).filter(|&i| outputs[i].is_named());
-                let closed: Vec<usize> = closed.collect();
-                let listed = found.iter().filter_map(|&i| closed.get(i).copied());
-                listed.take(MAX_SAME + 1).collect()
-            }
-        };
-        let one = explicit.len() == 1 || !renamed && self.analysis.one_column(scope, &explicit);
-        if let Some(&index) = explicit.first().filter(|_| one) {
-            let found = self.output(scope, index, fields);
-            self.analysis.work += size(label);
-            label.clone_into(&mut self.nodes[found].name);
-            self.nodes[node].downstream.push(found);
-            return;
-        }
-        let owned = column.to_owned();
-        if explicit.len() > 1 {
-            let candidates = vec![label.to_owned()];
-            let column = owned;
-            let gap = Unresolved::Ambiguous { column, candidates };
-            self.gap(node, label.to_owned(), gap);
-            return;
-        }
-        // Not listed, so it comes through one of the stars
-        self.analysis.work += outputs.open.len() / SCAN;
-        let open: Vec<&Output> = outputs.open.iter().map(|&i| &outputs[i]).collect();
-        let Some(first) = open.first() else {
-            let gap = Unresolved::UnknownColumn { column: owned };
-            self.gap(node, label.to_owned(), gap);
-            return;
-        };
-        if let Origin::Unsupported(what) = &first.origin {
-            let what = what.clone();
-            self.gap(node, label.to_owned(), Unresolved::Unsupported { what });
-            return;
-        }
-        let query = self.analysis.scopes[scope].expression;
-        let through = self.push(label.to_owned(), query, query);
-        if let Some(key) = key {
-            self.relations.insert(key, through);
-        }
-        self.nodes[node].downstream.push(through);
-        self.finished.push(through);
-
-        // A set operation: by name in the first operand, and in those which line up with it
-        let operands = self.analysis.scopes[scope].set_operation_scopes.clone();
-        if let Some(&left) = operands.first() {
-            let (shape, _) = self.analysis.shape(left);
-            for operand in operands {
-                if self.analysis.shape(operand).0 == shape {
-                    let outputs = self.analysis.outputs(operand);
+        ferrosql_sql::helper::maybe_grow(|| {
+            let Wanted {
+                found,
+                label,
+                column,
+                fields,
+                renamed,
+                key,
+            } = wanted;
+            let outputs = self.analysis.outputs(scope);
+            let explicit: Vec<usize> = match outputs.is_open() {
+                // A column list may be longer than the query is wide
+                false => {
+                    let listed = found.iter().copied().take(MAX_SAME + 1);
+                    listed.filter(|&i| i < outputs.len()).collect()
+                }
+                true if found.is_empty() => Vec::new(),
+                true => {
                     self.analysis.work += outputs.len() / SCAN;
-                    let closed = outputs.iter().filter(|output| output.is_named());
-                    let named = closed
-                        .enumerate()
-                        .filter(|(_, output)| output.name == column);
-                    let found: Vec<usize> = named.map(|(i, _)| i).collect();
-                    let wanted = Wanted {
-                        found: &found,
-                        label,
-                        column,
-                        fields,
-                        renamed: false,
-                        key: None,
-                    };
-                    self.named(through, operand, wanted);
-                } else {
-                    let what = "a column position after an unexpanded `*`".to_owned();
-                    self.gap(through, label.to_owned(), Unresolved::Unsupported { what });
+                    let closed = (0..outputs.len()).filter(|&i| outputs[i].is_named());
+                    let closed: Vec<usize> = closed.collect();
+                    let listed = found.iter().filter_map(|&i| closed.get(i).copied());
+                    listed.take(MAX_SAME + 1).collect()
                 }
+            };
+            let one = explicit.len() == 1 || !renamed && self.analysis.one_column(scope, &explicit);
+            if let Some(&index) = explicit.first().filter(|_| one) {
+                let found = self.output(scope, index, fields);
+                self.analysis.work += size(label);
+                label.clone_into(&mut self.nodes[found].name);
+                self.nodes[node].downstream.push(found);
+                return;
             }
-            return;
-        }
-        let relations = self.analysis.relations(scope).unwrap_or_default();
-        self.analysis.work += open.len() * relations.len() / SCAN;
-        let stars: Vec<&Relation> = open
-            .iter()
-            .filter_map(|output| match &output.origin {
-                Origin::Star { source, .. } => relations.iter().find(|r| r.node == *source),
-                _ => None,
-            })
-            .collect();
-        // A field of the only struct which was expanded
-        if let [Output { origin, .. }] = open[..]
-            && let Origin::Struct(star) = origin
-        {
-            let mut parts = self.struct_path(*star);
-            parts.push(owned);
-            parts.extend_from_slice(fields);
-            self.named_parts(through, scope, *star, Some(*star), &parts);
-            return;
-        }
-        match stars[..] {
-            [only] if open.len() == 1 => self.relation(through, scope, only, column, fields),
-            _ => {
-                let mut candidates = Vec::new();
-                for output in &open {
-                    match &output.origin {
-                        Origin::Star { source, .. } => {
-                            if let Some(relation) = relations.iter().find(|r| r.node == *source) {
-                                let name = self.analysis.describe(relation);
-                                if !candidates.contains(&name) {
-                                    candidates.push(name);
-                                }
-                            }
-                        }
-                        Origin::Ambiguous {
-                            candidates: amb, ..
-                        } => {
-                            for name in amb {
-                                if !candidates.contains(name) {
-                                    candidates.push(name.clone());
-                                }
-                            }
-                        }
-                        _ => {}
-                    }
-                }
+            let owned = column.to_owned();
+            if explicit.len() > 1 {
+                let candidates = vec![label.to_owned()];
                 let column = owned;
                 let gap = Unresolved::Ambiguous { column, candidates };
-                self.gap(through, label.to_owned(), gap);
+                self.gap(node, label.to_owned(), gap);
+                return;
             }
-        }
+            // Not listed, so it comes through one of the stars
+            self.analysis.work += outputs.open.len() / SCAN;
+            let open: Vec<&Output> = outputs.open.iter().map(|&i| &outputs[i]).collect();
+            let Some(first) = open.first() else {
+                let gap = Unresolved::UnknownColumn { column: owned };
+                self.gap(node, label.to_owned(), gap);
+                return;
+            };
+            if let Origin::Unsupported(what) = &first.origin {
+                let what = what.clone();
+                self.gap(node, label.to_owned(), Unresolved::Unsupported { what });
+                return;
+            }
+            let query = self.analysis.scopes[scope].expression;
+            let through = self.push(label.to_owned(), query, query);
+            if let Some(key) = key {
+                self.relations.insert(key, through);
+            }
+            self.nodes[node].downstream.push(through);
+            self.finished.push(through);
+
+            // A set operation: by name in the first operand, and in those which line up with it
+            let operands = self.analysis.scopes[scope].set_operation_scopes.clone();
+            if let Some(&left) = operands.first() {
+                let (shape, _) = self.analysis.shape(left);
+                for operand in operands {
+                    if self.analysis.shape(operand).0 == shape {
+                        let outputs = self.analysis.outputs(operand);
+                        self.analysis.work += outputs.len() / SCAN;
+                        let closed = outputs.iter().filter(|output| output.is_named());
+                        let named = closed
+                            .enumerate()
+                            .filter(|(_, output)| output.name == column);
+                        let found: Vec<usize> = named.map(|(i, _)| i).collect();
+                        let wanted = Wanted {
+                            found: &found,
+                            label,
+                            column,
+                            fields,
+                            renamed: false,
+                            key: None,
+                        };
+                        self.named(through, operand, wanted);
+                    } else {
+                        let what = "a column position after an unexpanded `*`".to_owned();
+                        self.gap(through, label.to_owned(), Unresolved::Unsupported { what });
+                    }
+                }
+                return;
+            }
+            let relations = self.analysis.relations(scope).unwrap_or_default();
+            self.analysis.work += open.len() * relations.len() / SCAN;
+            let stars: Vec<&Relation> = open
+                .iter()
+                .filter_map(|output| match &output.origin {
+                    Origin::Star { source, .. } => relations.iter().find(|r| r.node == *source),
+                    _ => None,
+                })
+                .collect();
+            // A field of the only struct which was expanded
+            if let [Output { origin, .. }] = open[..]
+                && let Origin::Struct(star) = origin
+            {
+                let mut parts = self.struct_path(*star);
+                parts.push(owned);
+                parts.extend_from_slice(fields);
+                self.named_parts(through, scope, *star, Some(*star), &parts);
+                return;
+            }
+            match stars[..] {
+                [only] if open.len() == 1 => self.relation(through, scope, only, column, fields),
+                _ => {
+                    let mut candidates = Vec::new();
+                    for output in &open {
+                        match &output.origin {
+                            Origin::Star { source, .. } => {
+                                if let Some(relation) = relations.iter().find(|r| r.node == *source)
+                                {
+                                    let name = self.analysis.describe(relation);
+                                    if !candidates.contains(&name) {
+                                        candidates.push(name);
+                                    }
+                                }
+                            }
+                            Origin::Ambiguous {
+                                candidates: amb, ..
+                            } => {
+                                for name in amb {
+                                    if !candidates.contains(name) {
+                                        candidates.push(name.clone());
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    let column = owned;
+                    let gap = Unresolved::Ambiguous { column, candidates };
+                    self.gap(through, label.to_owned(), gap);
+                }
+            }
+        })
     }
 }
 

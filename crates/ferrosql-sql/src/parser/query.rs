@@ -1204,231 +1204,232 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_table
-    #[recursive::recursive]
     pub fn parse_table_base(&mut self, args: TableArgs) -> Res {
-        self.reach("_parse_table");
-        let TableArgs {
-            schema,
-            joins,
-            alias_tokens,
-            parse_bracket,
-            is_db_reference,
-            parse_partition,
-            consume_pipe,
-        } = args;
-        let flags = self.flags;
-        if !schema && !is_db_reference && !consume_pipe && !joins && !self.at_spark_stream() {
-            let index = self.index;
-            if let Some(table) = self.parse_table_parts_fast(false)? {
-                let terminators = &flags.table_terminators;
-                if terminators.contains(self.curr_type())
-                    && self.next_type() != TokenType::MATCH_CONDITION
-                {
-                    return Ok(Some(table));
-                }
-                let postfix = &flags.table_postfix_tokens;
-                // `@` may start Delta Lake's `t@v3`
-                if !postfix.contains(self.curr_type())
-                    && !postfix.contains(self.next_type())
-                    && !self.peek(TokenType::PARAMETER)
-                {
-                    let tokens = alias_tokens.unwrap_or(flags.table_alias_tokens);
-                    if let Some(alias) = self.parse_table_alias(Some(tokens))? {
-                        self.ast.set(table, "alias", alias);
-                    }
-                    if terminators.contains(self.curr_type()) {
+        ferrosql_base::helper::maybe_grow(|| {
+            self.reach("_parse_table");
+            let TableArgs {
+                schema,
+                joins,
+                alias_tokens,
+                parse_bracket,
+                is_db_reference,
+                parse_partition,
+                consume_pipe,
+            } = args;
+            let flags = self.flags;
+            if !schema && !is_db_reference && !consume_pipe && !joins && !self.at_spark_stream() {
+                let index = self.index;
+                if let Some(table) = self.parse_table_parts_fast(false)? {
+                    let terminators = &flags.table_terminators;
+                    if terminators.contains(self.curr_type())
+                        && self.next_type() != TokenType::MATCH_CONDITION
+                    {
                         return Ok(Some(table));
                     }
+                    let postfix = &flags.table_postfix_tokens;
+                    // `@` may start Delta Lake's `t@v3`
+                    if !postfix.contains(self.curr_type())
+                        && !postfix.contains(self.next_type())
+                        && !self.peek(TokenType::PARAMETER)
+                    {
+                        let tokens = alias_tokens.unwrap_or(flags.table_alias_tokens);
+                        if let Some(alias) = self.parse_table_alias(Some(tokens))? {
+                            self.ast.set(table, "alias", alias);
+                        }
+                        if terminators.contains(self.curr_type()) {
+                            return Ok(Some(table));
+                        }
+                    }
+                    self.retreat(index);
                 }
-                self.retreat(index);
             }
-        }
 
-        let mut relation = self.parse_stream()?;
-        if relation.is_none() {
-            relation = self.parse_lateral()?;
-        }
-        if relation.is_none() {
-            relation = self.parse_unnest(true)?;
-        }
-        if let Some(relation) = relation {
-            let source = self.parse_match_recognize(relation)?;
-            return self.joined(source, joins, alias_tokens);
-        }
+            let mut relation = self.parse_stream()?;
+            if relation.is_none() {
+                relation = self.parse_lateral()?;
+            }
+            if relation.is_none() {
+                relation = self.parse_unnest(true)?;
+            }
+            if let Some(relation) = relation {
+                let source = self.parse_match_recognize(relation)?;
+                return self.joined(source, joins, alias_tokens);
+            }
 
-        if let Some(values) = self.parse_derived_table_values(false)? {
-            let pivots = self.parse_pivots()?;
-            self.ast.set(values, "pivots", pivots);
-            let source = self.parse_match_recognize(values)?;
-            return self.joined(source, joins, alias_tokens);
-        }
-
-        if let Some(subquery) = self.parse_select(SelectArgs {
-            table: true,
-            consume_pipe,
-            ..Default::default()
-        })? {
-            if !self.ast.get(subquery, "pivots").truthy() {
+            if let Some(values) = self.parse_derived_table_values(false)? {
                 let pivots = self.parse_pivots()?;
-                self.ast.set(subquery, "pivots", pivots);
+                self.ast.set(values, "pivots", pivots);
+                let source = self.parse_match_recognize(values)?;
+                return self.joined(source, joins, alias_tokens);
             }
-            let source = self.parse_match_recognize(subquery)?;
-            return self.joined(source, joins, None);
-        }
 
-        let source_token = self.prev_type();
-        let mut bracket = None;
-        if parse_bracket && let Some(this) = self.parse_bracket(None)? {
-            bracket = Some(node!(self, Kind::Table, this)?);
-        }
+            if let Some(subquery) = self.parse_select(SelectArgs {
+                table: true,
+                consume_pipe,
+                ..Default::default()
+            })? {
+                if !self.ast.get(subquery, "pivots").truthy() {
+                    let pivots = self.parse_pivots()?;
+                    self.ast.set(subquery, "pivots", pivots);
+                }
+                let source = self.parse_match_recognize(subquery)?;
+                return self.joined(source, joins, None);
+            }
 
-        let rows_from_tables = if self.match_text_seq(&["ROWS", "FROM"]) {
-            self.parse_wrapped_csv(false, |parser| parser.parse_table(TableArgs::default()))?
-        } else {
-            Vec::new()
-        };
-        let rows_from = if rows_from_tables.is_empty() {
-            None
-        } else {
-            Some(node!(self, Kind::Table, rows_from = rows_from_tables)?)
-        };
+            let source_token = self.prev_type();
+            let mut bracket = None;
+            if parse_bracket && let Some(this) = self.parse_bracket(None)? {
+                bracket = Some(node!(self, Kind::Table, this)?);
+            }
 
-        let only = self.match_(TokenType::ONLY);
+            let rows_from_tables = if self.match_text_seq(&["ROWS", "FROM"]) {
+                self.parse_wrapped_csv(false, |parser| parser.parse_table(TableArgs::default()))?
+            } else {
+                Vec::new()
+            };
+            let rows_from = if rows_from_tables.is_empty() {
+                None
+            } else {
+                Some(node!(self, Kind::Table, rows_from = rows_from_tables)?)
+            };
 
-        let mut this = bracket.or(rows_from);
-        if this.is_none() {
-            let parts = self.parse_table_parts(schema, is_db_reference, false)?;
-            this = self.parse_bracket(parts)?;
-        }
-        let Some(mut this) = this else {
-            return Ok(None);
-        };
+            let only = self.match_(TokenType::ONLY);
 
-        if only {
-            self.ast.set(this, "only", only);
-        }
+            let mut this = bracket.or(rows_from);
+            if this.is_none() {
+                let parts = self.parse_table_parts(schema, is_db_reference, false)?;
+                this = self.parse_bracket(parts)?;
+            }
+            let Some(mut this) = this else {
+                return Ok(None);
+            };
 
-        // Postgres allows a `.*` table suffix, which is a no-op here.
-        self.match_(TokenType::STAR);
+            if only {
+                self.ast.set(this, "only", only);
+            }
 
-        let parse_partition = parse_partition || flags.supports_partition_selection;
-        if parse_partition && self.peek(TokenType::PARTITION) {
-            let partition = self.parse_partition()?;
-            self.ast.set(this, "partition", partition);
-        }
+            // Postgres allows a `.*` table suffix, which is a no-op here.
+            self.match_(TokenType::STAR);
 
-        if schema {
-            return self.parse_schema(Some(this));
-        }
+            let parse_partition = parse_partition || flags.supports_partition_selection;
+            if parse_partition && self.peek(TokenType::PARTITION) {
+                let partition = self.parse_partition()?;
+                self.ast.set(this, "partition", partition);
+            }
 
-        if let Some(version) = self.parse_at_version()? {
-            self.ast.set(this, "version", version);
-        }
+            if schema {
+                return self.parse_schema(Some(this));
+            }
 
-        if self.dialect.alias_post_version && !self.ast.get(this, "version").truthy() {
-            let version = self.parse_version()?;
-            self.ast.set(this, "version", version);
-        }
+            if let Some(version) = self.parse_at_version()? {
+                self.ast.set(this, "version", version);
+            }
 
-        if self.peek(TokenType::PARAMETER)
-            && self.ast.is(this, Kind::Table)
-            && let Some(version) = self.parse_delta_version()?
-        {
-            self.ast.set(this, "version", version);
-        }
-
-        if self.dialect.alias_post_tablesample {
-            let sample = self.parse_table_sample(false)?;
-            self.ast.set(this, "sample", sample);
-            if self.ast.get(this, "sample").truthy()
-                && self.dialect.alias_post_version
-                && !self.ast.get(this, "version").truthy()
-            {
+            if self.dialect.alias_post_version && !self.ast.get(this, "version").truthy() {
                 let version = self.parse_version()?;
                 self.ast.set(this, "version", version);
             }
-        }
 
-        let tokens = alias_tokens.unwrap_or(flags.table_alias_tokens);
-        if let Some(alias) = self.parse_table_alias(Some(tokens))? {
-            self.ast.set(this, "alias", alias);
-            if self.ast.is(this, Kind::Table) && !self.ast.get(this, "when").truthy() {
-                let when = self.parse_historical_data()?;
-                self.ast.set(this, "when", when);
+            if self.peek(TokenType::PARAMETER)
+                && self.ast.is(this, Kind::Table)
+                && let Some(version) = self.parse_delta_version()?
+            {
+                self.ast.set(this, "version", version);
             }
-        }
 
-        // SQLite table index modifiers come after the alias: t [AS a] INDEXED BY idx
-        if self.match_(TokenType::INDEXED_BY) {
-            let indexed = self.parse_table_parts_default()?;
-            self.ast.set(this, "indexed", indexed);
-        } else if self.match_text_seq(&["NOT", "INDEXED"]) {
-            self.ast.set(this, "indexed", false);
-        }
-
-        if self.ast.is(this, Kind::Table) && self.match_text_seq(&["AT"]) {
-            let column = self.ast.table_to_column(this, false)?;
-            let index = self.parse_id_var_default()?;
-            return node!(self, Kind::AtIndex, this = column, expression = index).map(Some);
-        }
-
-        let hints = self.parse_table_hints()?;
-        self.ast.set(this, "hints", hints);
-
-        if !self.ast.get(this, "pivots").truthy() {
-            let pivots = self.parse_pivots()?;
-            self.ast.set(this, "pivots", pivots);
-        }
-
-        if !self.dialect.alias_post_tablesample {
-            let sample = self.parse_table_sample(false)?;
-            self.ast.set(this, "sample", sample);
-        }
-
-        if !self.dialect.alias_post_version && !self.ast.get(this, "version").truthy() {
-            let version = self.parse_version()?;
-            self.ast.set(this, "version", version);
-        }
-
-        if self.match_pair(TokenType::WITH, TokenType::ORDINALITY) {
-            self.ast.set(this, "ordinality", true);
-            let alias = self.parse_table_alias(None)?;
-            self.ast.set(this, "alias", alias);
-        }
-
-        if self.ast.is(this, Kind::Table)
-            && let Some(inner) = self.ast.child(this, "this")
-            && self.ast.is(inner, Kind::TableFromRows)
-        {
-            for (arg, _) in Kind::TableFromRows.info().arg_types {
-                if *arg != "this" {
-                    let value = self.ast.get(this, arg).clone();
-                    self.ast.set(inner, *arg, value);
+            if self.dialect.alias_post_tablesample {
+                let sample = self.parse_table_sample(false)?;
+                self.ast.set(this, "sample", sample);
+                if self.ast.get(this, "sample").truthy()
+                    && self.dialect.alias_post_version
+                    && !self.ast.get(this, "version").truthy()
+                {
+                    let version = self.parse_version()?;
+                    self.ast.set(this, "version", version);
                 }
             }
-            this = inner;
-        } else if self.ast.is(this, Kind::Table)
-            && let Some(inner) = self.ast.child(this, "this")
-            && self.ast.is(inner, Kind::VectorSearch)
-            && !joins
-            && matches!(
-                source_token,
-                TokenType::FROM | TokenType::JOIN | TokenType::COMMA
-            )
-            && !self.ast[this]
-                .args
-                .iter()
-                .any(|(key, value)| key != "this" && key != "alias" && value.truthy())
-        {
-            let alias = self.ast.get(this, "alias").clone();
-            self.ast.set(inner, "alias", alias);
-            let comments = self.ast.pop_comments(this);
-            self.ast.add_comments(inner, &comments, false);
-            this = inner;
-        }
 
-        let this = self.parse_match_recognize(this)?;
-        self.joined(this, joins, alias_tokens)
+            let tokens = alias_tokens.unwrap_or(flags.table_alias_tokens);
+            if let Some(alias) = self.parse_table_alias(Some(tokens))? {
+                self.ast.set(this, "alias", alias);
+                if self.ast.is(this, Kind::Table) && !self.ast.get(this, "when").truthy() {
+                    let when = self.parse_historical_data()?;
+                    self.ast.set(this, "when", when);
+                }
+            }
+
+            // SQLite table index modifiers come after the alias: t [AS a] INDEXED BY idx
+            if self.match_(TokenType::INDEXED_BY) {
+                let indexed = self.parse_table_parts_default()?;
+                self.ast.set(this, "indexed", indexed);
+            } else if self.match_text_seq(&["NOT", "INDEXED"]) {
+                self.ast.set(this, "indexed", false);
+            }
+
+            if self.ast.is(this, Kind::Table) && self.match_text_seq(&["AT"]) {
+                let column = self.ast.table_to_column(this, false)?;
+                let index = self.parse_id_var_default()?;
+                return node!(self, Kind::AtIndex, this = column, expression = index).map(Some);
+            }
+
+            let hints = self.parse_table_hints()?;
+            self.ast.set(this, "hints", hints);
+
+            if !self.ast.get(this, "pivots").truthy() {
+                let pivots = self.parse_pivots()?;
+                self.ast.set(this, "pivots", pivots);
+            }
+
+            if !self.dialect.alias_post_tablesample {
+                let sample = self.parse_table_sample(false)?;
+                self.ast.set(this, "sample", sample);
+            }
+
+            if !self.dialect.alias_post_version && !self.ast.get(this, "version").truthy() {
+                let version = self.parse_version()?;
+                self.ast.set(this, "version", version);
+            }
+
+            if self.match_pair(TokenType::WITH, TokenType::ORDINALITY) {
+                self.ast.set(this, "ordinality", true);
+                let alias = self.parse_table_alias(None)?;
+                self.ast.set(this, "alias", alias);
+            }
+
+            if self.ast.is(this, Kind::Table)
+                && let Some(inner) = self.ast.child(this, "this")
+                && self.ast.is(inner, Kind::TableFromRows)
+            {
+                for (arg, _) in Kind::TableFromRows.info().arg_types {
+                    if *arg != "this" {
+                        let value = self.ast.get(this, arg).clone();
+                        self.ast.set(inner, *arg, value);
+                    }
+                }
+                this = inner;
+            } else if self.ast.is(this, Kind::Table)
+                && let Some(inner) = self.ast.child(this, "this")
+                && self.ast.is(inner, Kind::VectorSearch)
+                && !joins
+                && matches!(
+                    source_token,
+                    TokenType::FROM | TokenType::JOIN | TokenType::COMMA
+                )
+                && !self.ast[this]
+                    .args
+                    .iter()
+                    .any(|(key, value)| key != "this" && key != "alias" && value.truthy())
+            {
+                let alias = self.ast.get(this, "alias").clone();
+                self.ast.set(inner, "alias", alias);
+                let comments = self.ast.pop_comments(this);
+                self.ast.add_comments(inner, &comments, false);
+                this = inner;
+            }
+
+            let this = self.parse_match_recognize(this)?;
+            self.joined(this, joins, alias_tokens)
+        })
     }
 
     fn joined(&mut self, source: NodeId, joins: bool, alias_tokens: Option<TokenSet>) -> Res {
@@ -2098,22 +2099,24 @@ impl Parser {
     }
 
     // py: parser.py::_unpivot_target
-    #[recursive::recursive]
     fn unpivot_target(&mut self, node: NodeId) -> NodeId {
-        if self.ast.is(node, Kind::Column) && self.ast.text(node, "table").is_empty() {
-            return self.ast.child(node, "this").unwrap_or(node);
-        }
-        if self.ast.is(node, Kind::Tuple) {
-            let items: Vec<NodeId> = self
-                .ast
-                .expressions(node)
-                .iter()
-                .filter_map(Value::as_node)
-                .collect();
-            let targets: Vec<NodeId> = items.into_iter().map(|e| self.unpivot_target(e)).collect();
-            self.ast.set(node, "expressions", targets);
-        }
-        node
+        ferrosql_base::helper::maybe_grow(|| {
+            if self.ast.is(node, Kind::Column) && self.ast.text(node, "table").is_empty() {
+                return self.ast.child(node, "this").unwrap_or(node);
+            }
+            if self.ast.is(node, Kind::Tuple) {
+                let items: Vec<NodeId> = self
+                    .ast
+                    .expressions(node)
+                    .iter()
+                    .filter_map(Value::as_node)
+                    .collect();
+                let targets: Vec<NodeId> =
+                    items.into_iter().map(|e| self.unpivot_target(e)).collect();
+                self.ast.set(node, "expressions", targets);
+            }
+            node
+        })
     }
 
     // py: parser.py::Parser._parse_where
@@ -2287,13 +2290,15 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_grouping_sets
-    #[recursive::recursive]
     pub fn parse_grouping_sets(&mut self) -> Res {
-        if !self.match_(TokenType::GROUPING_SETS) {
-            return Ok(None);
-        }
-        let expressions = self.parse_wrapped_csv(false, |parser| parser.parse_grouping_set())?;
-        node!(self, Kind::GroupingSets, expressions).map(Some)
+        ferrosql_base::helper::maybe_grow(|| {
+            if !self.match_(TokenType::GROUPING_SETS) {
+                return Ok(None);
+            }
+            let expressions =
+                self.parse_wrapped_csv(false, |parser| parser.parse_grouping_set())?;
+            node!(self, Kind::GroupingSets, expressions).map(Some)
+        })
     }
 
     // py: parser.py::Parser._parse_grouping_set

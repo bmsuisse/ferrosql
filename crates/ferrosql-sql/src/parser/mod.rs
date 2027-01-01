@@ -1130,9 +1130,18 @@ impl Parser {
     pub fn expression<const N: usize>(
         &mut self,
         kind: Kind,
-        args: [(&'static str, Value); N],
+        mut args: [(&'static str, Value); N],
     ) -> Res<NodeId> {
-        let id = self.ast.create(kind, args);
+        self.expression_from_slice(kind, &mut args)
+    }
+
+    #[inline(never)]
+    pub(crate) fn expression_from_slice(
+        &mut self,
+        kind: Kind,
+        args: &mut [(&'static str, Value)],
+    ) -> Res<NodeId> {
+        let id = self.ast.create_from_slice(kind, args);
         self.finish(id, Vec::new())
     }
 
@@ -1191,12 +1200,13 @@ impl Parser {
     }
 
     #[cold]
-    #[recursive::recursive]
     fn nested_grow<T>(&mut self, parse: impl FnOnce(&mut Self) -> Res<T>) -> Res<T> {
-        self.depth += 1;
-        let result = parse(self);
-        self.depth -= 1;
-        result
+        ferrosql_base::helper::maybe_grow(|| {
+            self.depth += 1;
+            let result = parse(self);
+            self.depth -= 1;
+            result
+        })
     }
 
     // py: parser.py::Parser._parse

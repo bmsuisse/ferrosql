@@ -63,9 +63,8 @@ pub enum PyErrorKind {
 pub type Result<T = Value, E = PyError> = std::result::Result<T, E>;
 
 impl fmt::Display for PyError {
-    #[recursive::recursive]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.message)
+        ferrosql_sql::helper::maybe_grow(|| f.write_str(&self.message))
     }
 }
 
@@ -139,30 +138,31 @@ impl<T: Into<Value>> From<Option<T>> for Value {
 }
 
 impl PartialEq for Value {
-    #[recursive::recursive]
     fn eq(&self, other: &Self) -> bool {
-        use Value::*;
-        match (self, other) {
-            (None, None) => true,
-            (Bool(_) | Int(_), Bool(_) | Int(_)) => self.int() == other.int(),
-            (Bool(_) | Int(_) | Float(_), Bool(_) | Int(_) | Float(_)) => {
-                self.float() == other.float()
+        ferrosql_sql::helper::maybe_grow(|| {
+            use Value::*;
+            match (self, other) {
+                (None, None) => true,
+                (Bool(_) | Int(_), Bool(_) | Int(_)) => self.int() == other.int(),
+                (Bool(_) | Int(_) | Float(_), Bool(_) | Int(_) | Float(_)) => {
+                    self.float() == other.float()
+                }
+                (Complex(a, b), Complex(c, d)) => (a, b) == (c, d),
+                (Complex(re, im), x) | (x, Complex(re, im)) => *im == 0.0 && x.float() == Some(*re),
+                (Str(a), Str(b)) => a == b,
+                (Temporal(a), Temporal(b)) => {
+                    a.is_datetime() == b.is_datetime() && a.is_aware() == b.is_aware() && a == b
+                }
+                (Time(a), Time(b)) => (a.micros, a.offset) == (b.micros, b.offset),
+                (Delta(a), Delta(b)) => a == b,
+                (List(a), List(b)) | (Tuple(a), Tuple(b)) => a == b,
+                (Set(a), Set(b)) => a.len() == b.len() && a.iter().all(|item| b.contains(item)),
+                (Dict(a), Dict(b)) => a.len() == b.len() && a.iter().all(|entry| b.contains(entry)),
+                (Reverse(a), Reverse(b)) => a == b,
+                (DType(a), DType(b)) => a == b,
+                _ => false,
             }
-            (Complex(a, b), Complex(c, d)) => (a, b) == (c, d),
-            (Complex(re, im), x) | (x, Complex(re, im)) => *im == 0.0 && x.float() == Some(*re),
-            (Str(a), Str(b)) => a == b,
-            (Temporal(a), Temporal(b)) => {
-                a.is_datetime() == b.is_datetime() && a.is_aware() == b.is_aware() && a == b
-            }
-            (Time(a), Time(b)) => (a.micros, a.offset) == (b.micros, b.offset),
-            (Delta(a), Delta(b)) => a == b,
-            (List(a), List(b)) | (Tuple(a), Tuple(b)) => a == b,
-            (Set(a), Set(b)) => a.len() == b.len() && a.iter().all(|item| b.contains(item)),
-            (Dict(a), Dict(b)) => a.len() == b.len() && a.iter().all(|entry| b.contains(entry)),
-            (Reverse(a), Reverse(b)) => a == b,
-            (DType(a), DType(b)) => a == b,
-            _ => false,
-        }
+        })
     }
 }
 
@@ -241,46 +241,47 @@ impl Value {
     }
 
     /// How two values are ordered; `None` for NaN.
-    #[recursive::recursive]
     pub(crate) fn compare(&self, op: &str, other: &Self) -> Result<Option<Ordering>> {
-        use Value::*;
-        Ok(match (self, other) {
-            (Bool(_) | Int(_), Bool(_) | Int(_)) => Some(self.int().cmp(&other.int())),
-            (Bool(_) | Int(_) | Float(_), Bool(_) | Int(_) | Float(_)) => {
-                self.float().partial_cmp(&other.float())
-            }
-            (Str(a), Str(b)) => Some(a.cmp(b)),
-            (Temporal(a), Temporal(b)) if a.is_datetime() == b.is_datetime() => {
-                if a.is_aware() != b.is_aware() {
-                    return Err(type_error(
-                        "can't compare offset-naive and offset-aware datetimes",
-                    ));
+        ferrosql_sql::helper::maybe_grow(|| {
+            use Value::*;
+            Ok(match (self, other) {
+                (Bool(_) | Int(_), Bool(_) | Int(_)) => Some(self.int().cmp(&other.int())),
+                (Bool(_) | Int(_) | Float(_), Bool(_) | Int(_) | Float(_)) => {
+                    self.float().partial_cmp(&other.float())
                 }
-                Some(a.cmp(b))
-            }
-            (Time(a), Time(b)) => {
-                Some((a.micros - a.offset.unwrap_or(0)).cmp(&(b.micros - b.offset.unwrap_or(0))))
-            }
-            (Delta(a), Delta(b)) => Some(a.cmp(b)),
-            (Set(a), Set(b)) => {
-                let (low, high) = if a.len() <= b.len() { (a, b) } else { (b, a) };
-                let inside = low.iter().all(|item| high.contains(item));
-                inside.then(|| a.len().cmp(&b.len()))
-            }
-            (List(a), List(b)) | (Tuple(a), Tuple(b)) => {
-                match a.iter().zip(b.iter()).find(|(x, y)| x != y) {
-                    Some((x, y)) => x.compare(op, y)?,
-                    Option::None => Some(a.len().cmp(&b.len())),
+                (Str(a), Str(b)) => Some(a.cmp(b)),
+                (Temporal(a), Temporal(b)) if a.is_datetime() == b.is_datetime() => {
+                    if a.is_aware() != b.is_aware() {
+                        return Err(type_error(
+                            "can't compare offset-naive and offset-aware datetimes",
+                        ));
+                    }
+                    Some(a.cmp(b))
                 }
-            }
-            (Reverse(a), Reverse(b)) => b.compare(op, a)?,
-            _ => {
-                return Err(type_error(format!(
-                    "'{op}' not supported between instances of '{}' and '{}'",
-                    self.type_name(),
-                    other.type_name()
-                )));
-            }
+                (Time(a), Time(b)) => Some(
+                    (a.micros - a.offset.unwrap_or(0)).cmp(&(b.micros - b.offset.unwrap_or(0))),
+                ),
+                (Delta(a), Delta(b)) => Some(a.cmp(b)),
+                (Set(a), Set(b)) => {
+                    let (low, high) = if a.len() <= b.len() { (a, b) } else { (b, a) };
+                    let inside = low.iter().all(|item| high.contains(item));
+                    inside.then(|| a.len().cmp(&b.len()))
+                }
+                (List(a), List(b)) | (Tuple(a), Tuple(b)) => {
+                    match a.iter().zip(b.iter()).find(|(x, y)| x != y) {
+                        Some((x, y)) => x.compare(op, y)?,
+                        Option::None => Some(a.len().cmp(&b.len())),
+                    }
+                }
+                (Reverse(a), Reverse(b)) => b.compare(op, a)?,
+                _ => {
+                    return Err(type_error(format!(
+                        "'{op}' not supported between instances of '{}' and '{}'",
+                        self.type_name(),
+                        other.type_name()
+                    )));
+                }
+            })
         })
     }
 
@@ -421,9 +422,8 @@ fn joined(f: &mut fmt::Formatter<'_>, items: &[Value]) -> fmt::Result {
 }
 
 impl fmt::Display for Value {
-    #[recursive::recursive]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
+        ferrosql_sql::helper::maybe_grow(|| match self {
             Value::None => f.write_str("None"),
             Value::Bool(true) => f.write_str("True"),
             Value::Bool(false) => f.write_str("False"),
@@ -468,7 +468,7 @@ impl fmt::Display for Value {
             }
             Value::Reverse(value) => write!(f, "{value}"),
             Value::DType(dtype) => write!(f, "DType.{}", dtype.name()),
-        }
+        })
     }
 }
 
@@ -922,31 +922,32 @@ pub(crate) fn slice(
 }
 
 /// A hash that is the same in every process.
-#[recursive::recursive]
 fn py_hash(value: &Value) -> Option<u64> {
-    const MODULUS: i128 = (1 << 61) - 1;
-    let int = |v: i128| {
-        let hash = (v.unsigned_abs() % MODULUS as u128) as i64;
-        let hash = if v < 0 { -hash } else { hash };
-        (if hash == -1 { -2 } else { hash }) as u64
-    };
-    Some(match value {
-        Value::None => 0xfca8_6420,
-        Value::Bool(_) | Value::Int(_) => int(value.int()?),
-        Value::Float(f) if !f.is_nan() => float_hash(*f),
-        Value::Tuple(items) => {
-            const P1: u64 = 11_400_714_785_074_694_791;
-            const P2: u64 = 14_029_467_366_897_019_727;
-            const P5: u64 = 2_870_177_450_012_600_261;
-            let mut acc = P5;
-            for item in items.iter() {
-                acc = acc.wrapping_add(py_hash(item)?.wrapping_mul(P2));
-                acc = acc.rotate_left(31).wrapping_mul(P1);
+    ferrosql_sql::helper::maybe_grow(|| {
+        const MODULUS: i128 = (1 << 61) - 1;
+        let int = |v: i128| {
+            let hash = (v.unsigned_abs() % MODULUS as u128) as i64;
+            let hash = if v < 0 { -hash } else { hash };
+            (if hash == -1 { -2 } else { hash }) as u64
+        };
+        Some(match value {
+            Value::None => 0xfca8_6420,
+            Value::Bool(_) | Value::Int(_) => int(value.int()?),
+            Value::Float(f) if !f.is_nan() => float_hash(*f),
+            Value::Tuple(items) => {
+                const P1: u64 = 11_400_714_785_074_694_791;
+                const P2: u64 = 14_029_467_366_897_019_727;
+                const P5: u64 = 2_870_177_450_012_600_261;
+                let mut acc = P5;
+                for item in items.iter() {
+                    acc = acc.wrapping_add(py_hash(item)?.wrapping_mul(P2));
+                    acc = acc.rotate_left(31).wrapping_mul(P1);
+                }
+                acc = acc.wrapping_add(items.len() as u64 ^ (P5 ^ 3_527_539));
+                if acc == u64::MAX { 1_546_275_796 } else { acc }
             }
-            acc = acc.wrapping_add(items.len() as u64 ^ (P5 ^ 3_527_539));
-            if acc == u64::MAX { 1_546_275_796 } else { acc }
-        }
-        _ => return None,
+            _ => return None,
+        })
     })
 }
 
@@ -986,16 +987,15 @@ fn float_hash(value: f64) -> u64 {
 }
 
 /// Fails for values that cannot be set members or dict keys.
-#[recursive::recursive]
 pub(crate) fn hashable(value: &Value) -> Result<()> {
-    match value {
+    ferrosql_sql::helper::maybe_grow(|| match value {
         Value::List(_) | Value::Set(_) | Value::Dict(_) => Err(type_error(format!(
             "unhashable type: '{}'",
             value.type_name()
         ))),
         Value::Tuple(items) => items.iter().try_for_each(hashable),
         _ => Ok(()),
-    }
+    })
 }
 
 /// A hash which equal values share, to narrow a search by `==` without changing what it finds.
@@ -1007,30 +1007,31 @@ pub(crate) fn eq_hash<'a>(values: impl IntoIterator<Item = &'a Value>) -> u64 {
     state.finish()
 }
 
-#[recursive::recursive]
 fn hash_eq(value: &Value, state: &mut DefaultHasher) {
-    match value {
-        // Int, Float and Bool that compare equal hash alike; -0.0 hashes as 0.0.
-        Value::Bool(_) | Value::Int(_) | Value::Float(_) => {
-            (1u8, value.float().map(|number| (number + 0.0).to_bits())).hash(state)
+    ferrosql_sql::helper::maybe_grow(|| {
+        match value {
+            // Int, Float and Bool that compare equal hash alike; -0.0 hashes as 0.0.
+            Value::Bool(_) | Value::Int(_) | Value::Float(_) => {
+                (1u8, value.float().map(|number| (number + 0.0).to_bits())).hash(state)
+            }
+            // A complex with no imaginary part hashes like its real part.
+            Value::Complex(re, im) if *im == 0.0 => (1u8, Some((re + 0.0).to_bits())).hash(state),
+            Value::Complex(re, im) => (9u8, (re + 0.0).to_bits(), im.to_bits()).hash(state),
+            Value::Str(text) => (2u8, text).hash(state),
+            Value::Temporal(t) => (3u8, t.is_datetime(), t.is_aware(), t.instant()).hash(state),
+            Value::Time(clock) => (4u8, clock.micros, clock.offset).hash(state),
+            Value::Delta(micros) => (5u8, micros).hash(state),
+            Value::List(items) | Value::Tuple(items) => {
+                (6u8, items.len()).hash(state);
+                items.iter().for_each(|item| hash_eq(item, state));
+            }
+            // Sets and dicts are unordered, so only their size can narrow a search.
+            Value::Set(items) => (7u8, items.len()).hash(state),
+            Value::Dict(entries) => (8u8, entries.len()).hash(state),
+            Value::Reverse(value) => hash_eq(value, state),
+            Value::None | Value::DType(_) => std::mem::discriminant(value).hash(state),
         }
-        // A complex with no imaginary part hashes like its real part.
-        Value::Complex(re, im) if *im == 0.0 => (1u8, Some((re + 0.0).to_bits())).hash(state),
-        Value::Complex(re, im) => (9u8, (re + 0.0).to_bits(), im.to_bits()).hash(state),
-        Value::Str(text) => (2u8, text).hash(state),
-        Value::Temporal(t) => (3u8, t.is_datetime(), t.is_aware(), t.instant()).hash(state),
-        Value::Time(clock) => (4u8, clock.micros, clock.offset).hash(state),
-        Value::Delta(micros) => (5u8, micros).hash(state),
-        Value::List(items) | Value::Tuple(items) => {
-            (6u8, items.len()).hash(state);
-            items.iter().for_each(|item| hash_eq(item, state));
-        }
-        // Sets and dicts are unordered, so only their size can narrow a search.
-        Value::Set(items) => (7u8, items.len()).hash(state),
-        Value::Dict(entries) => (8u8, entries.len()).hash(state),
-        Value::Reverse(value) => hash_eq(value, state),
-        Value::None | Value::DType(_) => std::mem::discriminant(value).hash(state),
-    }
+    })
 }
 
 /// Open-addressing table whose slot order is the set's iteration order.

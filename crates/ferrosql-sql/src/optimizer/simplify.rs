@@ -732,46 +732,47 @@ fn cast_value(ast: &Ast, value: DateValue, to: Option<NodeId>) -> Option<Tempora
 }
 
 // py: optimizer/simplify.py::extract_date
-#[recursive::recursive]
 fn extract_date_for(ast: &Ast, cast: NodeId, for_comparison: bool) -> Option<Temporal> {
-    let to = if ast.is(cast, Kind::Cast) {
-        Some(ast.child(cast, "to")?)
-    } else if ast.is(cast, Kind::TsOrDsToDate) && !ast.get(cast, "format").truthy() {
-        None
-    } else {
-        return None;
-    };
+    ferrosql_base::helper::maybe_grow(|| {
+        let to = if ast.is(cast, Kind::Cast) {
+            Some(ast.child(cast, "to")?)
+        } else if ast.is(cast, Kind::TsOrDsToDate) && !ast.get(cast, "format").truthy() {
+            None
+        } else {
+            return None;
+        };
 
-    // Let the database round the timestamp before taking the date
-    if to.is_some_and(|to| !ast.expressions(to).is_empty()) {
-        return None;
-    }
-    if for_comparison {
-        if !ast.is_type(cast, &COMPARABLE_TEMPORAL_TYPES) {
+        // Let the database round the timestamp before taking the date
+        if to.is_some_and(|to| !ast.expressions(to).is_empty()) {
             return None;
         }
-    } else if to.is_some_and(|to| {
-        ast.is_type(
-            to,
-            &[DType::TIMESTAMPS, DType::TIMESTAMPMS, DType::TIMESTAMPNS],
-        )
-    }) {
-        return None;
-    }
-
-    let this = ast.child(cast, "this")?;
-    let value = if ast.is(this, Kind::Literal) {
-        DateValue::Text(ast.name(this))
-    } else if ast.is_any(this, &[Kind::Cast, Kind::TsOrDsToDate]) {
-        // The local date and time of a zoned timestamp depend on the session time zone
-        if ast.is_type(this, &[DType::TIMESTAMPTZ, DType::TIMESTAMPLTZ]) {
+        if for_comparison {
+            if !ast.is_type(cast, &COMPARABLE_TEMPORAL_TYPES) {
+                return None;
+            }
+        } else if to.is_some_and(|to| {
+            ast.is_type(
+                to,
+                &[DType::TIMESTAMPS, DType::TIMESTAMPMS, DType::TIMESTAMPNS],
+            )
+        }) {
             return None;
         }
-        DateValue::Temporal(extract_date_for(ast, this, for_comparison)?)
-    } else {
-        return None;
-    };
-    cast_value(ast, value, to)
+
+        let this = ast.child(cast, "this")?;
+        let value = if ast.is(this, Kind::Literal) {
+            DateValue::Text(ast.name(this))
+        } else if ast.is_any(this, &[Kind::Cast, Kind::TsOrDsToDate]) {
+            // The local date and time of a zoned timestamp depend on the session time zone
+            if ast.is_type(this, &[DType::TIMESTAMPTZ, DType::TIMESTAMPLTZ]) {
+                return None;
+            }
+            DateValue::Temporal(extract_date_for(ast, this, for_comparison)?)
+        } else {
+            return None;
+        };
+        cast_value(ast, value, to)
+    })
 }
 
 fn extract_date(ast: &Ast, cast: NodeId) -> Option<Temporal> {
@@ -1073,7 +1074,6 @@ impl<'a> Simplifier<'a> {
     }
 
     // py: optimizer/simplify.py::Simplifier.simplify
-    #[recursive::recursive]
     pub fn simplify(
         &self,
         ast: &mut Ast,
@@ -1081,103 +1081,105 @@ impl<'a> Simplifier<'a> {
         constant_propagation: bool,
         coalesce_simplification: bool,
     ) -> Result<NodeId, SqlglotError> {
-        let mut wheres = Vec::new();
-        let mut joins = Vec::new();
-        let mut keys = Vec::new();
-        let mut walk = Walk::new(expression, true);
+        ferrosql_base::helper::maybe_grow(|| {
+            let mut wheres = Vec::new();
+            let mut joins = Vec::new();
+            let mut keys = Vec::new();
+            let mut walk = Walk::new(expression, true);
 
-        let mut pre = Vec::new();
-        let mut post = Vec::new();
-        while let Some(node) = walk.next(ast) {
-            let is_condition = ast.is(node, Kind::Condition);
-            if is_condition || ast[node].meta.get(FINAL).truthy() {
-                walk.prune();
-            }
-            if ast[node].meta.get(FINAL).truthy() {
-                continue;
-            }
-            if ast.is(node, Kind::Ordered)
-                && let Some(key) = ast.child(node, "this")
-                && !ast.is(key, Kind::Column)
-            {
-                keys.push((node, ast.copy(key)));
-            }
+            let mut pre = Vec::new();
+            let mut post = Vec::new();
+            while let Some(node) = walk.next(ast) {
+                let is_condition = ast.is(node, Kind::Condition);
+                if is_condition || ast[node].meta.get(FINAL).truthy() {
+                    walk.prune();
+                }
+                if ast[node].meta.get(FINAL).truthy() {
+                    continue;
+                }
+                if ast.is(node, Kind::Ordered)
+                    && let Some(key) = ast.child(node, "this")
+                    && !ast.is(key, Kind::Column)
+                {
+                    keys.push((node, ast.copy(key)));
+                }
 
-            // group by expressions cannot be simplified, the projection must match the key
-            if let Some(group) = ast.child(node, "group")
-                && ast.is(node, Kind::Selectable)
-            {
-                self.mark_group_keys(ast, node, group)?;
-            }
+                // group by expressions cannot be simplified, the projection must match the key
+                if let Some(group) = ast.child(node, "group")
+                    && ast.is(node, Kind::Selectable)
+                {
+                    self.mark_group_keys(ast, node, group)?;
+                }
 
-            if is_condition {
-                let mut simplified = node;
-                loop {
-                    let start = ast.hash(simplified);
-                    simplified = self.simplify_one(
-                        ast,
-                        simplified,
-                        constant_propagation,
-                        coalesce_simplification,
-                        &mut pre,
-                        &mut post,
-                    )?;
-                    if start == ast.hash(simplified) {
-                        break;
+                if is_condition {
+                    let mut simplified = node;
+                    loop {
+                        let start = ast.hash(simplified);
+                        simplified = self.simplify_one(
+                            ast,
+                            simplified,
+                            constant_propagation,
+                            coalesce_simplification,
+                            &mut pre,
+                            &mut post,
+                        )?;
+                        if start == ast.hash(simplified) {
+                            break;
+                        }
                     }
+                    if node == expression {
+                        expression = simplified;
+                    }
+                } else if ast.is(node, Kind::Where) {
+                    wheres.push(node);
+                } else if ast.is(node, Kind::Join) {
+                    // snowflake match_conditions have very strict ordering rules
+                    if let Some(condition) = ast.child(node, "match_condition") {
+                        set_final(ast, condition);
+                    }
+                    joins.push(node);
                 }
-                if node == expression {
-                    expression = simplified;
-                }
-            } else if ast.is(node, Kind::Where) {
-                wheres.push(node);
-            } else if ast.is(node, Kind::Join) {
-                // snowflake match_conditions have very strict ordering rules
-                if let Some(condition) = ast.child(node, "match_condition") {
-                    set_final(ast, condition);
-                }
-                joins.push(node);
             }
-        }
 
-        // A key folded to a constant reads as a column position, or DuckDB refuses it
-        for (ordered, key) in keys {
-            let constant = [Kind::Literal, Kind::Boolean, Kind::Null, Kind::Neg];
-            if ast
-                .child(ordered, "this")
-                .is_some_and(|new| ast.is_any(ast.unnest(new), &constant))
-            {
-                ast.set(ordered, "this", key);
+            // A key folded to a constant reads as a column position, or DuckDB refuses it
+            for (ordered, key) in keys {
+                let constant = [Kind::Literal, Kind::Boolean, Kind::Null, Kind::Neg];
+                if ast
+                    .child(ordered, "this")
+                    .is_some_and(|new| ast.is_any(ast.unnest(new), &constant))
+                {
+                    ast.set(ordered, "this", key);
+                }
             }
-        }
-        for filter in wheres {
-            let Some(this) = ast.child(filter, "this") else {
-                continue;
-            };
-            let in_filter = ast[filter]
-                .parent
-                .is_some_and(|parent| ast.is(parent, Kind::Filter));
-            if always_true(ast, this)? && !in_filter {
-                ast.pop(filter);
+            for filter in wheres {
+                let Some(this) = ast.child(filter, "this") else {
+                    continue;
+                };
+                let in_filter = ast[filter]
+                    .parent
+                    .is_some_and(|parent| ast.is(parent, Kind::Filter));
+                if always_true(ast, this)? && !in_filter {
+                    ast.pop(filter);
+                }
             }
-        }
-        for join in joins {
-            // Only an inner join can become a CROSS JOIN
-            let Some(on) = ast.child(join, "on") else {
-                continue;
-            };
-            if always_true(ast, on)?
-                && !ast.get(join, "using").truthy()
-                && !ast.get(join, "method").truthy()
-                && ast.text(join, "side").is_empty()
-                && matches!(ast.text(join, "kind").to_uppercase().as_str(), "" | "INNER")
-            {
-                ast.pop(on);
-                ast.set(join, "side", Value::None);
-                ast.set(join, "kind", "CROSS");
+            for join in joins {
+                // Only an inner join can become a CROSS JOIN
+                let Some(on) = ast.child(join, "on") else {
+                    continue;
+                };
+                if always_true(ast, on)?
+                    && !ast.get(join, "using").truthy()
+                    && !ast.get(join, "method").truthy()
+                    && ast.text(join, "side").is_empty()
+                    && matches!(ast.text(join, "kind").to_uppercase().as_str(), "" | "INNER")
+                {
+                    ast.pop(on);
+                    ast.set(join, "side", Value::None);
+                    ast.set(join, "kind", "CROSS");
+                }
             }
-        }
-        Ok(expression)
+            Ok(expression)
+        })
     }
 
     fn mark_group_keys(
@@ -1935,28 +1937,29 @@ impl<'a> Simplifier<'a> {
     }
 
     // py: optimizer/simplify.py::Simplifier._simplify_integer_cast
-    #[recursive::recursive]
     fn simplify_integer_cast(&self, ast: &Ast, expr: NodeId) -> Result<NodeId, Raise> {
-        if !ast.is(expr, Kind::Cast) {
-            return Ok(expr);
-        }
-        let mut this = node_arg(ast, expr, "this")?;
-        if ast.is(this, Kind::Cast) {
-            this = self.simplify_integer_cast(ast, this)?;
-        }
-        if ast.is_int(this) {
-            let num = number(ast, this)?;
-            let to = ast.child(expr, "to").and_then(|to| ast.this(to).as_dtype());
-            let within = |low, high| (Number::Int(low)..=Number::Int(high)).contains(&num);
-            let is_in = |types: &[DType]| to.is_some_and(|to| types.contains(&to));
-            // Removing the (up)cast from byte-sized integers in predicates is side effect free
-            if (within(-128, 127) && is_in(&SIGNED_INTEGER_TYPES))
-                || (within(0, 255) && is_in(&UNSIGNED_INTEGER_TYPES))
-            {
-                return Ok(this);
+        ferrosql_base::helper::maybe_grow(|| {
+            if !ast.is(expr, Kind::Cast) {
+                return Ok(expr);
             }
-        }
-        Ok(expr)
+            let mut this = node_arg(ast, expr, "this")?;
+            if ast.is(this, Kind::Cast) {
+                this = self.simplify_integer_cast(ast, this)?;
+            }
+            if ast.is_int(this) {
+                let num = number(ast, this)?;
+                let to = ast.child(expr, "to").and_then(|to| ast.this(to).as_dtype());
+                let within = |low, high| (Number::Int(low)..=Number::Int(high)).contains(&num);
+                let is_in = |types: &[DType]| to.is_some_and(|to| types.contains(&to));
+                // Removing the (up)cast from byte-sized integers in predicates is side effect free
+                if (within(-128, 127) && is_in(&SIGNED_INTEGER_TYPES))
+                    || (within(0, 255) && is_in(&UNSIGNED_INTEGER_TYPES))
+                {
+                    return Ok(this);
+                }
+            }
+            Ok(expr)
+        })
     }
 
     // py: optimizer/simplify.py::Simplifier._simplify_binary

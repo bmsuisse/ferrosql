@@ -13,8 +13,8 @@ macro_rules! args {
 macro_rules! make {
     ($ast:expr, $kind:expr $(, $key:ident $(= $value:expr)?)* $(,)?) => {{
         let kind = $kind;
-        let args = args!($($key $(= $value)?),*);
-        $ast.create(kind, args)
+        let mut args = args!($($key $(= $value)?),*);
+        $ast.create_from_slice(kind, &mut args)
     }};
 }
 
@@ -22,7 +22,7 @@ macro_rules! make {
 macro_rules! node {
     ($parser:expr, $kind:expr $(, $key:ident $(= $value:expr)?)* $(,)?) => {{
         let kind = $kind;
-        let args = args!($($key $(= $value)?),*);
-        $parser.expression(kind, args)
+        let mut args = args!($($key $(= $value)?),*);
+        $parser.expression_from_slice(kind, &mut args)
     }};
 }

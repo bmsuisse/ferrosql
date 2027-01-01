@@ -106,48 +106,49 @@ pub fn class_kind(name: &str) -> Result<(Kind, Option<&'static Subclass>), Serde
 }
 
 // py: sqlglot/serde.py::dump
-#[recursive::recursive]
 pub fn dump(ast: &Ast, expression: NodeId) -> Vec<Payload> {
-    let root = Value::Node(expression);
-    let mut payloads = Vec::new();
-    let mut stack = vec![(&root, None, None, false)];
+    ferrosql_sql::helper::maybe_grow(|| {
+        let root = Value::Node(expression);
+        let mut payloads = Vec::new();
+        let mut stack = vec![(&root, None, None, false)];
 
-    while let Some((value, index, arg_key, is_array)) = stack.pop() {
-        let i = i64::try_from(payloads.len()).ok();
-        let content = match value {
-            Value::Node(id) => {
-                let node = &ast[*id];
-                for (key, vs) in node.args.iter().rev() {
-                    match vs {
-                        Value::List(vs) | Value::Tuple(vs) => {
-                            stack.extend(vs.iter().rev().map(|v| (v, i, Some(key), true)));
+        while let Some((value, index, arg_key, is_array)) = stack.pop() {
+            let i = i64::try_from(payloads.len()).ok();
+            let content = match value {
+                Value::Node(id) => {
+                    let node = &ast[*id];
+                    for (key, vs) in node.args.iter().rev() {
+                        match vs {
+                            Value::List(vs) | Value::Tuple(vs) => {
+                                stack.extend(vs.iter().rev().map(|v| (v, i, Some(key), true)));
+                            }
+                            Value::None => {}
+                            vs => stack.push((vs, i, Some(key), false)),
                         }
-                        Value::None => {}
-                        vs => stack.push((vs, i, Some(key), false)),
+                    }
+                    Content::Expr {
+                        kind: node.kind,
+                        subclass: node.subclass,
+                        dtype: ast
+                            .type_of(*id)
+                            .filter(|dtype| dtype != id)
+                            .map_or_else(Vec::new, |dtype| dump(ast, dtype)),
+                        comments: node.comments.clone(),
+                        meta: (node.empty_meta || node.meta.iter().len() > 0)
+                            .then(|| node.meta.clone()),
                     }
                 }
-                Content::Expr {
-                    kind: node.kind,
-                    subclass: node.subclass,
-                    dtype: ast
-                        .type_of(*id)
-                        .filter(|dtype| dtype != id)
-                        .map_or_else(Vec::new, |dtype| dump(ast, dtype)),
-                    comments: node.comments.clone(),
-                    meta: (node.empty_meta || node.meta.iter().len() > 0)
-                        .then(|| node.meta.clone()),
-                }
-            }
-            value => Content::Value(value.clone()),
-        };
-        payloads.push(Payload {
-            index,
-            arg_key: arg_key.map(str::to_owned),
-            is_array,
-            content,
-        });
-    }
-    payloads
+                value => Content::Value(value.clone()),
+            };
+            payloads.push(Payload {
+                index,
+                arg_key: arg_key.map(str::to_owned),
+                is_array,
+                content,
+            });
+        }
+        payloads
+    })
 }
 
 /// Loads into `ast`. Returns the root, a node or a `DType`; [`Value::None`] for no payloads.
@@ -155,39 +156,40 @@ pub fn dump(ast: &Ast, expression: NodeId) -> Vec<Payload> {
 /// # Errors
 // py: sqlglot/serde.py::load
 /// For payloads that `dump` cannot have written, or that have no `Value` here.
-#[recursive::recursive]
 pub fn load(ast: &mut Ast, payloads: Vec<Payload>) -> Result<Value, SerdeError> {
-    let mut payloads = payloads.into_iter();
-    let Some(payload) = payloads.next() else {
-        return Ok(Value::None);
-    };
-    let root = _load(ast, payload.content)?;
-    let mut nodes = vec![root.clone()];
-    for payload in payloads {
-        let node = _load(ast, payload.content)?;
-        nodes.push(node.clone());
+    ferrosql_sql::helper::maybe_grow(|| {
+        let mut payloads = payloads.into_iter();
+        let Some(payload) = payloads.next() else {
+            return Ok(Value::None);
+        };
+        let root = _load(ast, payload.content)?;
+        let mut nodes = vec![root.clone()];
+        for payload in payloads {
+            let node = _load(ast, payload.content)?;
+            nodes.push(node.clone());
 
-        let index = payload.index.ok_or(SerdeError::Missing("i"))?;
-        // A negative index counts from the end.
-        let back = usize::try_from(index.unsigned_abs()).ok();
-        let at = back.and_then(|back| match index < 0 {
-            true => nodes.len().checked_sub(back),
-            false => Some(back),
-        });
-        let parent = at
-            .and_then(|at| nodes.get(at))
-            .and_then(Value::as_node)
-            .ok_or(SerdeError::BadParent(index))?;
-        let arg_key = payload.arg_key.ok_or(SerdeError::Missing("k"))?;
-        let arg_key = crate::ast::arg_key(&arg_key);
+            let index = payload.index.ok_or(SerdeError::Missing("i"))?;
+            // A negative index counts from the end.
+            let back = usize::try_from(index.unsigned_abs()).ok();
+            let at = back.and_then(|back| match index < 0 {
+                true => nodes.len().checked_sub(back),
+                false => Some(back),
+            });
+            let parent = at
+                .and_then(|at| nodes.get(at))
+                .and_then(Value::as_node)
+                .ok_or(SerdeError::BadParent(index))?;
+            let arg_key = payload.arg_key.ok_or(SerdeError::Missing("k"))?;
+            let arg_key = crate::ast::arg_key(&arg_key);
 
-        if payload.is_array {
-            ast.append(parent, arg_key, node);
-        } else {
-            ast.set(parent, arg_key, node);
+            if payload.is_array {
+                ast.append(parent, arg_key, node);
+            } else {
+                ast.set(parent, arg_key, node);
+            }
         }
-    }
-    Ok(root)
+        Ok(root)
+    })
 }
 
 // py: sqlglot/serde.py::_load

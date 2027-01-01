@@ -61,33 +61,33 @@ impl Mapping {
     }
 
     // py: helper.py::dict_depth
-    #[recursive::recursive]
     fn depth(&self) -> usize {
-        match self {
+        ferrosql_base::helper::maybe_grow(|| match self {
             Mapping::Dict(entries) => 1 + entries.first().map_or(0, |(_, value)| value.depth()),
             _ => 0,
-        }
+        })
     }
 
     // py: schema.py::nested_set
-    #[recursive::recursive]
     fn set(&mut self, keys: &[String], value: Mapping) {
-        let Some((first, rest)) = keys.split_first() else {
-            return;
-        };
-        if !self.is_dict() {
-            *self = Mapping::Dict(Vec::new());
-        }
-        let Mapping::Dict(entries) = self else { return };
-        let at = entries.iter().position(|(k, _)| k == first);
-        let at = at.unwrap_or_else(|| {
-            entries.push((first.clone(), Mapping::Dict(Vec::new())));
-            entries.len() - 1
-        });
-        match rest.is_empty() {
-            true => entries[at].1 = value,
-            false => entries[at].1.set(rest, value),
-        }
+        ferrosql_base::helper::maybe_grow(|| {
+            let Some((first, rest)) = keys.split_first() else {
+                return;
+            };
+            if !self.is_dict() {
+                *self = Mapping::Dict(Vec::new());
+            }
+            let Mapping::Dict(entries) = self else { return };
+            let at = entries.iter().position(|(k, _)| k == first);
+            let at = at.unwrap_or_else(|| {
+                entries.push((first.clone(), Mapping::Dict(Vec::new())));
+                entries.len() - 1
+            });
+            match rest.is_empty() {
+                true => entries[at].1 = value,
+                false => entries[at].1.set(rest, value),
+            }
+        })
     }
 }
 
@@ -107,17 +107,18 @@ pub fn column_mapping(columns: &str) -> Res<Vec<(String, Mapping)>> {
 }
 
 // py: schema.py::flatten_schema
-#[recursive::recursive]
 fn flatten_schema(schema: &Mapping, depth: usize, keys: &[String], out: &mut Vec<Vec<String>>) {
-    for (key, value) in schema.entries() {
-        let mut path = keys.to_vec();
-        path.push(key.clone());
-        if depth == 1 || !value.is_dict() {
-            out.push(path);
-        } else if depth >= 2 {
-            flatten_schema(value, depth - 1, &path, out);
+    ferrosql_base::helper::maybe_grow(|| {
+        for (key, value) in schema.entries() {
+            let mut path = keys.to_vec();
+            path.push(key.clone());
+            if depth == 1 || !value.is_dict() {
+                out.push(path);
+            } else if depth >= 2 {
+                flatten_schema(value, depth - 1, &path, out);
+            }
         }
-    }
+    })
 }
 
 fn flattened(schema: &Mapping, depth: usize) -> Vec<Vec<String>> {
@@ -405,12 +406,13 @@ impl MappingSchema {
     }
 
     // py: schema.py::MappingSchema.depth
-    #[recursive::recursive]
     pub fn depth(&mut self) -> usize {
-        if !self.is_empty() && self.depth == 0 {
-            self.depth = self.mapping.depth().saturating_sub(1);
-        }
-        self.depth
+        ferrosql_base::helper::maybe_grow(|| {
+            if !self.is_empty() && self.depth == 0 {
+                self.depth = self.mapping.depth().saturating_sub(1);
+            }
+            self.depth
+        })
     }
 
     // py: schema.py::AbstractMappingSchema.supported_table_args
@@ -438,57 +440,58 @@ impl MappingSchema {
         self.normalize_mapping_slow(&schema)
     }
 
-    #[recursive::recursive]
     fn normalize_level(&mut self, schema: Mapping, remaining: usize) -> Mapping {
-        let Mapping::Dict(mut entries) = schema else {
-            return schema;
-        };
-        let is_table = remaining > 0;
-        let mut has_dup = false;
-        for (key, value) in &mut entries {
-            let owned = std::mem::take(key);
-            *key = self.normalize_name_owned(owned, is_table);
-            if is_table {
-                let child = std::mem::take(value);
-                *value = self.normalize_level(child, remaining - 1);
+        ferrosql_base::helper::maybe_grow(|| {
+            let Mapping::Dict(mut entries) = schema else {
+                return schema;
+            };
+            let is_table = remaining > 0;
+            let mut has_dup = false;
+            for (key, value) in &mut entries {
+                let owned = std::mem::take(key);
+                *key = self.normalize_name_owned(owned, is_table);
+                if is_table {
+                    let child = std::mem::take(value);
+                    *value = self.normalize_level(child, remaining - 1);
+                }
             }
-        }
-        if entries.len() <= 16 {
-            'outer: for i in 0..entries.len() {
-                for j in (i + 1)..entries.len() {
-                    if entries[i].0 == entries[j].0 {
+            if entries.len() <= 16 {
+                'outer: for i in 0..entries.len() {
+                    for j in (i + 1)..entries.len() {
+                        if entries[i].0 == entries[j].0 {
+                            has_dup = true;
+                            break 'outer;
+                        }
+                    }
+                }
+            } else {
+                let mut seen = HashMap::with_capacity_and_hasher(entries.len(), Default::default());
+                for (key, _) in &entries {
+                    if seen.insert(key.as_str(), ()).is_some() {
                         has_dup = true;
-                        break 'outer;
+                        break;
                     }
                 }
             }
-        } else {
-            let mut seen = HashMap::with_capacity_and_hasher(entries.len(), Default::default());
-            for (key, _) in &entries {
-                if seen.insert(key.as_str(), ()).is_some() {
-                    has_dup = true;
-                    break;
-                }
+            if !has_dup {
+                return Mapping::Dict(entries);
             }
-        }
-        if !has_dup {
-            return Mapping::Dict(entries);
-        }
-        // Preserve first-seen key order with last-write-wins (or recursive dict merge), matching
-        // `nested_set`.
-        let mut out: Vec<(String, Mapping)> = Vec::with_capacity(entries.len());
-        for (key, value) in entries {
-            if let Some((_, existing)) = out.iter_mut().find(|(k, _)| k == &key) {
-                if is_table {
-                    merge_mapping(existing, value, remaining - 1);
+            // Preserve first-seen key order with last-write-wins (or recursive dict merge), matching
+            // `nested_set`.
+            let mut out: Vec<(String, Mapping)> = Vec::with_capacity(entries.len());
+            for (key, value) in entries {
+                if let Some((_, existing)) = out.iter_mut().find(|(k, _)| k == &key) {
+                    if is_table {
+                        merge_mapping(existing, value, remaining - 1);
+                    } else {
+                        *existing = value;
+                    }
                 } else {
-                    *existing = value;
+                    out.push((key, value));
                 }
-            } else {
-                out.push((key, value));
             }
-        }
-        Mapping::Dict(out)
+            Mapping::Dict(out)
+        })
     }
 
     // Slow path for empty, non-dict, or ragged schemas so error messages match sqlglot verbatim.
@@ -895,39 +898,41 @@ fn is_plain_ascii_ident(name: &str) -> bool {
         && rest.iter().all(|&b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
-#[recursive::recursive]
 fn is_uniform_mapping(mapping: &Mapping, remaining: usize) -> bool {
-    let Mapping::Dict(entries) = mapping else {
-        return false;
-    };
-    if entries.is_empty() {
-        return false;
-    }
-    if remaining == 0 {
-        entries.iter().all(|(_, value)| !value.is_dict())
-    } else {
-        entries
-            .iter()
-            .all(|(_, value)| is_uniform_mapping(value, remaining - 1))
-    }
+    ferrosql_base::helper::maybe_grow(|| {
+        let Mapping::Dict(entries) = mapping else {
+            return false;
+        };
+        if entries.is_empty() {
+            return false;
+        }
+        if remaining == 0 {
+            entries.iter().all(|(_, value)| !value.is_dict())
+        } else {
+            entries
+                .iter()
+                .all(|(_, value)| is_uniform_mapping(value, remaining - 1))
+        }
+    })
 }
 
-#[recursive::recursive]
 fn merge_mapping(dst: &mut Mapping, src: Mapping, remaining: usize) {
-    let (Mapping::Dict(dst_entries), Mapping::Dict(src_entries)) = (dst, src) else {
-        return;
-    };
-    for (key, value) in src_entries {
-        if let Some((_, existing)) = dst_entries.iter_mut().find(|(k, _)| k == &key) {
-            if remaining > 0 {
-                merge_mapping(existing, value, remaining - 1);
+    ferrosql_base::helper::maybe_grow(|| {
+        let (Mapping::Dict(dst_entries), Mapping::Dict(src_entries)) = (dst, src) else {
+            return;
+        };
+        for (key, value) in src_entries {
+            if let Some((_, existing)) = dst_entries.iter_mut().find(|(k, _)| k == &key) {
+                if remaining > 0 {
+                    merge_mapping(existing, value, remaining - 1);
+                } else {
+                    *existing = value;
+                }
             } else {
-                *existing = value;
+                dst_entries.push((key, value));
             }
-        } else {
-            dst_entries.push((key, value));
         }
-    }
+    })
 }
 
 /// Folds a standalone identifier name identically to `normalize_identifier`.

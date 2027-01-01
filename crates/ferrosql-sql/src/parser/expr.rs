@@ -1262,20 +1262,21 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_at_time_zone
-    #[recursive::recursive]
     pub fn parse_at_time_zone(&mut self, this: Option<NodeId>) -> Res {
-        if self.curr().text.len() != 2 || !self.curr().text.eq_ignore_ascii_case("AT") {
-            return Ok(this);
-        }
-        if !self.match_text_seq(&["AT", "TIME", "ZONE"]) {
-            return Ok(this);
-        }
-        let zone = self.parse_unary()?;
-        let node = node!(self, Kind::AtTimeZone, this, zone)?;
-        if self.flags.at_time_zone_reads_session_zone {
-            self.ast.set(node, "session_zone", true);
-        }
-        self.nested(|parser| parser.parse_at_time_zone(Some(node)))
+        ferrosql_base::helper::maybe_grow(|| {
+            if self.curr().text.len() != 2 || !self.curr().text.eq_ignore_ascii_case("AT") {
+                return Ok(this);
+            }
+            if !self.match_text_seq(&["AT", "TIME", "ZONE"]) {
+                return Ok(this);
+            }
+            let zone = self.parse_unary()?;
+            let node = node!(self, Kind::AtTimeZone, this, zone)?;
+            if self.flags.at_time_zone_reads_session_zone {
+                self.ast.set(node, "session_zone", true);
+            }
+            self.nested(|parser| parser.parse_at_time_zone(Some(node)))
+        })
     }
 
     // py: parser.py::Parser.TYPE_LITERAL_PARSERS

@@ -7,6 +7,13 @@ use std::convert::Infallible;
 use std::error::Error;
 use std::fmt;
 
+/// Runs `f` with enough stack space for deep recursion, replacing the `recursive` proc-macro
+/// crate (which pulled in 6 extra external dependencies).
+#[inline]
+pub fn maybe_grow<R>(f: impl FnOnce() -> R) -> R {
+    stacker::maybe_grow(64 * 1024, 1024 * 1024, f)
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum HelperError {

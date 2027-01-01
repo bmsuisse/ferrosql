@@ -80,6 +80,40 @@ impl Ast {
         id
     }
 
+    /// Non-generic slice entry point used by `make!` so 1,200+ call sites share one copy.
+    #[inline(never)]
+    pub(crate) fn create_from_slice(
+        &mut self,
+        kind: Kind,
+        args: &mut [(&'static str, Value)],
+    ) -> NodeId {
+        let id = self.push(kind);
+        self.init_from_slice(id, args);
+        id
+    }
+
+    #[inline(never)]
+    fn init_from_slice(&mut self, id: NodeId, args: &mut [(&'static str, Value)]) {
+        let kind = self[id].kind;
+        let own = &mut self.node_mut(id).args;
+        if own.0.capacity() == 0 {
+            own.0 = Vec::with_capacity(args.len());
+        } else {
+            own.0.reserve_exact(args.len());
+        }
+        let mut has_child = false;
+        for (key, value) in args.iter_mut() {
+            let value = std::mem::take(value);
+            has_child |= matches!(value, Value::Node(_) | Value::List(_));
+            if own.0.is_empty() {
+                own.0.push((Cow::Borrowed(*key), value));
+            } else {
+                own.insert(Cow::Borrowed(*key), value);
+            }
+        }
+        self.finish_init(id, kind, has_child);
+    }
+
     // py: expressions/core.py::Expression.__init__
     pub fn init<K: Into<Key>>(&mut self, id: NodeId, args: impl IntoIterator<Item = (K, Value)>) {
         let kind = self[id].kind;
@@ -100,6 +134,10 @@ impl Ast {
                 own.insert(key, value);
             }
         }
+        self.finish_init(id, kind, has_child);
+    }
+
+    fn finish_init(&mut self, id: NodeId, kind: Kind, has_child: bool) {
         if kind.is_subclass(Kind::DateTrunc) {
             self.init_date_trunc(id);
         }
@@ -687,36 +725,37 @@ impl Ast {
 
     // py: expressions/core.py::Expression.replace
     /// Puts `value` where the node is: [`Value::None`] removes it, a list is spliced in.
-    #[recursive::recursive]
     pub fn replace(&mut self, id: NodeId, value: impl Into<Value>) -> Value {
-        let value = value.into();
-        let returned = value.clone();
-        let Some(parent) = self[id]
-            .parent
-            .filter(|parent| value != Value::Node(*parent))
-        else {
-            return returned;
-        };
-        let is_self = value == Value::Node(id);
-        if let Some(key) = self[id].arg_key.clone() {
-            match (&value, self.child(parent, &key)) {
-                // `old.parent.replace(value)`: the parent of the old child is `parent`
-                (Value::List(_), Some(_)) => {
-                    self.replace(parent, value);
+        ferrosql_base::helper::maybe_grow(|| {
+            let value = value.into();
+            let returned = value.clone();
+            let Some(parent) = self[id]
+                .parent
+                .filter(|parent| value != Value::Node(*parent))
+            else {
+                return returned;
+            };
+            let is_self = value == Value::Node(id);
+            if let Some(key) = self[id].arg_key.clone() {
+                match (&value, self.child(parent, &key)) {
+                    // `old.parent.replace(value)`: the parent of the old child is `parent`
+                    (Value::List(_), Some(_)) => {
+                        self.replace(parent, value);
+                    }
+                    _ => match self[id].index {
+                        Some(index) => self.set_at(parent, key, value, index as isize, true),
+                        None => self.set(parent, key, value),
+                    },
                 }
-                _ => match self[id].index {
-                    Some(index) => self.set_at(parent, key, value, index as isize, true),
-                    None => self.set(parent, key, value),
-                },
             }
-        }
-        if !is_self {
-            let node = &mut self.node_mut(id);
-            node.parent = None;
-            node.arg_key = None;
-            node.index = None;
-        }
-        returned
+            if !is_self {
+                let node = &mut self.node_mut(id);
+                node.parent = None;
+                node.arg_key = None;
+                node.index = None;
+            }
+            returned
+        })
     }
 
     // py: expressions/core.py::Expression.pop
@@ -974,23 +1013,25 @@ impl Ast {
     }
 
     /// Hashes a value so that `True` and `1`, and `""` and `0`, hash alike.
-    #[recursive::recursive]
     fn hash_value(&self, value: &Value) -> u64 {
-        match value {
-            Value::None => hash_tuple(&[]),
-            Value::Bool(value) => u64::from(*value),
-            Value::Int(value) => hash_int(*value),
-            Value::Str(value) => hash_str(value),
-            Value::BigInt(value) => hash_str(value),
-            Value::DType(value) => hash_str(value.name()),
-            // `hash` itself for a node in a tuple, which no walk has hashed
-            Value::Node(id) => self.hash(*id),
-            Value::Host(host) => host.hash,
-            Value::List(values) | Value::Tuple(values) => {
-                let hashes: Vec<_> = values.iter().map(|value| self.hash_value(value)).collect();
-                hash_tuple(&hashes)
+        ferrosql_base::helper::maybe_grow(|| {
+            match value {
+                Value::None => hash_tuple(&[]),
+                Value::Bool(value) => u64::from(*value),
+                Value::Int(value) => hash_int(*value),
+                Value::Str(value) => hash_str(value),
+                Value::BigInt(value) => hash_str(value),
+                Value::DType(value) => hash_str(value.name()),
+                // `hash` itself for a node in a tuple, which no walk has hashed
+                Value::Node(id) => self.hash(*id),
+                Value::Host(host) => host.hash,
+                Value::List(values) | Value::Tuple(values) => {
+                    let hashes: Vec<_> =
+                        values.iter().map(|value| self.hash_value(value)).collect();
+                    hash_tuple(&hashes)
+                }
             }
-        }
+        })
     }
 }
 

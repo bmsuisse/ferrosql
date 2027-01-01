@@ -175,108 +175,110 @@ impl Plan {
     // py: planner.py::Aggregate._to_s
     // py: planner.py::Sort._to_s
     // py: planner.py::SetOperation._to_s
-    #[recursive::recursive]
     fn step_to_s(&self, ast: &mut Ast, id: StepId, level: usize) -> Result<String, SqlglotError> {
-        let step = &self.steps[id];
-        let indent = "  ".repeat(level);
-        let nested = format!("{indent}    ");
-        let inner = format!("{nested}  ");
-        let base = crate::dialects::Dialect::get_or_raise("")?;
-        let mut sql = |node: NodeId| base.generate(ast, node, Default::default());
-        let mut context = Vec::new();
-        match &step.kind {
-            StepKind::Scan { source } => {
-                let source = match source {
-                    Some(source) => sql(*source)?,
-                    None => "-static-".to_owned(),
-                };
-                context.push(format!("{inner}Source: {source}"));
-            }
-            StepKind::Join { source_name, joins } => {
-                let name = source_name.as_ref().or(step.name.as_ref());
-                context.push(format!(
-                    "{inner}Source: {}",
-                    name.map_or("None", String::as_str)
-                ));
-                for (name, join) in joins {
-                    let side = match join.side.as_str() {
-                        "" => "INNER",
-                        side => side,
+        ferrosql_sql::helper::maybe_grow(|| {
+            let step = &self.steps[id];
+            let indent = "  ".repeat(level);
+            let nested = format!("{indent}    ");
+            let inner = format!("{nested}  ");
+            let base = crate::dialects::Dialect::get_or_raise("")?;
+            let mut sql = |node: NodeId| base.generate(ast, node, Default::default());
+            let mut context = Vec::new();
+            match &step.kind {
+                StepKind::Scan { source } => {
+                    let source = match source {
+                        Some(source) => sql(*source)?,
+                        None => "-static-".to_owned(),
                     };
-                    context.push(format!("{inner}{name}: {side}"));
-                    let keys: Result<Vec<_>, _> = join.join_key.iter().map(|&k| sql(k)).collect();
-                    let keys = keys?.join(", ");
-                    if !keys.is_empty() {
-                        context.push(format!("{inner}Key: {keys}"));
+                    context.push(format!("{inner}Source: {source}"));
+                }
+                StepKind::Join { source_name, joins } => {
+                    let name = source_name.as_ref().or(step.name.as_ref());
+                    context.push(format!(
+                        "{inner}Source: {}",
+                        name.map_or("None", String::as_str)
+                    ));
+                    for (name, join) in joins {
+                        let side = match join.side.as_str() {
+                            "" => "INNER",
+                            side => side,
+                        };
+                        context.push(format!("{inner}{name}: {side}"));
+                        let keys: Result<Vec<_>, _> =
+                            join.join_key.iter().map(|&k| sql(k)).collect();
+                        let keys = keys?.join(", ");
+                        if !keys.is_empty() {
+                            context.push(format!("{inner}Key: {keys}"));
+                        }
+                        context.push(format!("{inner}On: {}", sql(join.condition)?));
                     }
-                    context.push(format!("{inner}On: {}", sql(join.condition)?));
                 }
-            }
-            StepKind::Aggregate {
-                aggregations,
-                operands,
-                group,
-                ..
-            } => {
-                context.push(format!("{inner}Aggregations:"));
-                for &node in aggregations {
-                    context.push(format!("{inner}  - {}", sql(node)?));
+                StepKind::Aggregate {
+                    aggregations,
+                    operands,
+                    group,
+                    ..
+                } => {
+                    context.push(format!("{inner}Aggregations:"));
+                    for &node in aggregations {
+                        context.push(format!("{inner}  - {}", sql(node)?));
+                    }
+                    if !group.is_empty() {
+                        context.push(format!("{inner}Group:"));
+                        for &(_, node) in group {
+                            context.push(format!("{inner}  - {}", sql(node)?));
+                        }
+                    }
+                    if let Some(condition) = step.condition {
+                        context.push(format!("{inner}Having:"));
+                        context.push(format!("{inner}  - {}", sql(condition)?));
+                    }
+                    if !operands.is_empty() {
+                        context.push(format!("{inner}Operands:"));
+                        for &node in operands {
+                            context.push(format!("{inner}  - {}", sql(node)?));
+                        }
+                    }
                 }
-                if !group.is_empty() {
-                    context.push(format!("{inner}Group:"));
-                    for &(_, node) in group {
+                StepKind::Sort { key } => {
+                    context.push(format!("{inner}Key:"));
+                    for &node in key {
                         context.push(format!("{inner}  - {}", sql(node)?));
                     }
                 }
-                if let Some(condition) = step.condition {
-                    context.push(format!("{inner}Having:"));
-                    context.push(format!("{inner}  - {}", sql(condition)?));
-                }
-                if !operands.is_empty() {
-                    context.push(format!("{inner}Operands:"));
-                    for &node in operands {
-                        context.push(format!("{inner}  - {}", sql(node)?));
+                StepKind::SetOperation { distinct, .. } => {
+                    if *distinct {
+                        context.push(format!("{inner}Distinct: True"));
                     }
                 }
             }
-            StepKind::Sort { key } => {
-                context.push(format!("{inner}Key:"));
-                for &node in key {
-                    context.push(format!("{inner}  - {}", sql(node)?));
+            let mut lines = vec![format!("{indent}- {}", step.id(id))];
+            if !context.is_empty() {
+                lines.push(format!("{nested}Context:"));
+                lines.append(&mut context);
+            }
+            lines.push(format!("{nested}Projections:"));
+            for &node in &step.projections {
+                lines.push(format!("{nested}  - {}", sql(node)?));
+            }
+            if let Some(condition) = step.condition {
+                lines.push(format!("{nested}Condition: {}", sql(condition)?));
+            }
+            let mut tail = String::new();
+            if let Some(limit) = step.limit {
+                let _ = write!(tail, "\n{nested}Limit: {limit}");
+            }
+            if step.offset != 0 {
+                let _ = write!(tail, "\n{nested}Offset: {}", step.offset);
+            }
+            if !step.dependencies.is_empty() {
+                let _ = write!(tail, "\n{nested}Dependencies:");
+                for &dependency in &step.dependencies {
+                    let _ = write!(tail, "\n  {}", self.step_to_s(ast, dependency, level + 1)?);
                 }
             }
-            StepKind::SetOperation { distinct, .. } => {
-                if *distinct {
-                    context.push(format!("{inner}Distinct: True"));
-                }
-            }
-        }
-        let mut lines = vec![format!("{indent}- {}", step.id(id))];
-        if !context.is_empty() {
-            lines.push(format!("{nested}Context:"));
-            lines.append(&mut context);
-        }
-        lines.push(format!("{nested}Projections:"));
-        for &node in &step.projections {
-            lines.push(format!("{nested}  - {}", sql(node)?));
-        }
-        if let Some(condition) = step.condition {
-            lines.push(format!("{nested}Condition: {}", sql(condition)?));
-        }
-        let mut tail = String::new();
-        if let Some(limit) = step.limit {
-            let _ = write!(tail, "\n{nested}Limit: {limit}");
-        }
-        if step.offset != 0 {
-            let _ = write!(tail, "\n{nested}Offset: {}", step.offset);
-        }
-        if !step.dependencies.is_empty() {
-            let _ = write!(tail, "\n{nested}Dependencies:");
-            for &dependency in &step.dependencies {
-                let _ = write!(tail, "\n  {}", self.step_to_s(ast, dependency, level + 1)?);
-            }
-        }
-        Ok(lines.join("\n") + &tail)
+            Ok(lines.join("\n") + &tail)
+        })
     }
 }
 
@@ -309,245 +311,247 @@ impl Planner<'_> {
     }
 
     // py: planner.py::Step.from_expression
-    #[recursive::recursive]
     fn step(&mut self, expression: NodeId, ctes: &Ctes) -> Result<StepId, SqlglotError> {
-        let mut ctes = ctes.clone();
-        let expression = self.ast.unnest(expression);
+        ferrosql_sql::helper::maybe_grow(|| {
+            let mut ctes = ctes.clone();
+            let expression = self.ast.unnest(expression);
 
-        // CTEs are not scoped: each one is registered for all later steps.
-        if let Some(with) = self.ast.child(expression, "with_") {
-            for cte in nodes(self.ast, with, "expressions") {
-                let Some(query) = self.ast.child(cte, "this") else {
-                    continue;
-                };
-                let step = self.step(query, &ctes)?;
-                let name = self.ast.alias(cte).to_owned();
-                self.steps[step].name = Some(name.clone());
-                ctes.retain(|(other, _)| *other != name);
-                ctes.push((name, step));
-            }
-        }
-
-        // Ignoring a clause returns other rows; sqlglot ignores these
-        let ignored = [Kind::Qualify, Kind::TableSample];
-        if let Some(clause) = ignored
-            .iter()
-            .find_map(|&kind| find_in_scope(self.ast, expression, kind))
-        {
-            return Err(SqlglotError::Execute(format!(
-                "The executor cannot run {}",
-                KIND_INFO[self.ast[clause].kind as usize].name
-            )));
-        }
-
-        if self.ast.child(expression, "group").is_none()
-            && let Some(having) = self.ast.child(expression, "having")
-        {
-            let mut read = nodes(self.ast, expression, "expressions");
-            read.push(having);
-            for column in read
-                .into_iter()
-                .flat_map(|e| find_all_in_scope(self.ast, e, Kind::Column))
-            {
-                if self.ast.find_ancestor(column, &[Kind::AggFunc]).is_none() {
-                    return Err(SqlglotError::Execute(format!(
-                        "Column {} must be aggregated: the query has HAVING and no GROUP BY",
-                        self.ast.name(column)
-                    )));
+            // CTEs are not scoped: each one is registered for all later steps.
+            if let Some(with) = self.ast.child(expression, "with_") {
+                for cte in nodes(self.ast, with, "expressions") {
+                    let Some(query) = self.ast.child(cte, "this") else {
+                        continue;
+                    };
+                    let step = self.step(query, &ctes)?;
+                    let name = self.ast.alias(cte).to_owned();
+                    self.steps[step].name = Some(name.clone());
+                    ctes.retain(|(other, _)| *other != name);
+                    ctes.push((name, step));
                 }
             }
-        }
 
-        let from = self.ast.child(expression, "from_");
-        let is_select = self.ast.is(expression, Kind::Select);
-        let mut step = match from.and_then(|from| self.ast.child(from, "this")) {
-            Some(table) if is_select => self.scan(table, &ctes)?,
-            _ if self.ast.is(expression, Kind::SetOperation) => {
-                self.set_operation(expression, &ctes)?
-            }
-            _ => self.push(Step::new(StepKind::Scan { source: None })),
-        };
-
-        if !matches!(self.ast.get(expression, "joins"), Value::None) {
-            let name = self.steps[step].name.clone();
-            let join = self.join_step(expression, &ctes, name)?;
-            self.add_dependency(join, step);
-            step = join;
-        }
-
-        let mut projections = Vec::new();
-        let mut aggs = Aggs::default();
-
-        for e in nodes(self.ast, expression, "expressions") {
-            if find_in_scope(self.ast, e, Kind::AggFunc).is_some() {
-                let name = self.ast.alias_or_name(e).to_owned();
-                let step_name = self.steps[step].name.clone();
-                projections.push(self.column(&name, step_name.as_deref(), Some(true))?);
-                self.extract_agg_operands(&mut aggs, e)?;
-            } else {
-                projections.push(e);
-            }
-        }
-
-        if let Some(filter) = self.ast.child(expression, "where") {
-            self.steps[step].condition = self.ast.child(filter, "this");
-        }
-
-        // ORDER BY keys, paired with their position.
-        let order = self.ast.child(expression, "order");
-        let ordered = order.map(|order| nodes(self.ast, order, "expressions"));
-        let order_keys: Vec<(usize, NodeId)> = ordered
-            .iter()
-            .flatten()
-            .enumerate()
-            .filter_map(|(i, &item)| Some((i, self.ast.child(item, "this")?)))
-            .collect();
-
-        let group = self.ast.child(expression, "group");
-        let mut aggregated = false;
-        let having = self.ast.child(expression, "having");
-        if group.is_some() || having.is_some() || !aggs.aggregations.is_empty() {
-            let name = self.steps[step].name.clone();
-            let mut condition = None;
-            if let Some(having) = having
-                && let Some(this) = self.ast.child(having, "this")
-            {
-                let aliased = self.alias(this, "_h", Some(true))?;
-                condition = Some(if self.extract_agg_operands(&mut aggs, aliased)? {
-                    self.column("_h", name.as_deref(), Some(true))?
-                } else {
-                    this
-                });
-            }
-
-            // Name the group keys `_g{i}` and point projections at them.
-            let keys = group.map_or_else(Vec::new, |g| nodes(self.ast, g, "expressions"));
-            let grouped: Vec<_> = keys
+            // Ignoring a clause returns other rows; sqlglot ignores these
+            let ignored = [Kind::Qualify, Kind::TableSample];
+            if let Some(clause) = ignored
                 .iter()
-                .enumerate()
-                .map(|(i, &e)| (format!("_g{i}"), e))
-                .collect();
+                .find_map(|&kind| find_in_scope(self.ast, expression, kind))
+            {
+                return Err(SqlglotError::Execute(format!(
+                    "The executor cannot run {}",
+                    KIND_INFO[self.ast[clause].kind as usize].name
+                )));
+            }
 
-            // By node and by name, later entries winning
-            let mut by_node: Vec<(NodeId, String)> = Vec::new();
-            let mut by_name: Vec<(String, String)> = Vec::new();
-            for (key, value) in &grouped {
-                by_node.push((*value, key.clone()));
-                if self.ast.is(*value, Kind::Column) {
-                    by_name.push((self.ast.name(*value).to_owned(), key.clone()));
+            if self.ast.child(expression, "group").is_none()
+                && let Some(having) = self.ast.child(expression, "having")
+            {
+                let mut read = nodes(self.ast, expression, "expressions");
+                read.push(having);
+                for column in read
+                    .into_iter()
+                    .flat_map(|e| find_all_in_scope(self.ast, e, Kind::Column))
+                {
+                    if self.ast.find_ancestor(column, &[Kind::AggFunc]).is_none() {
+                        return Err(SqlglotError::Execute(format!(
+                            "Column {} must be aggregated: the query has HAVING and no GROUP BY",
+                            self.ast.name(column)
+                        )));
+                    }
                 }
             }
 
-            for &projection in &projections {
-                self.rename(projection, name.as_deref(), &by_node, &[])?;
-            }
-            if let Some(condition) = condition {
-                self.rename(condition, name.as_deref(), &by_node, &by_name)?;
+            let from = self.ast.child(expression, "from_");
+            let is_select = self.ast.is(expression, Kind::Select);
+            let mut step = match from.and_then(|from| self.ast.child(from, "this")) {
+                Some(table) if is_select => self.scan(table, &ctes)?,
+                _ if self.ast.is(expression, Kind::SetOperation) => {
+                    self.set_operation(expression, &ctes)?
+                }
+                _ => self.push(Step::new(StepKind::Scan { source: None })),
+            };
+
+            if !matches!(self.ast.get(expression, "joins"), Value::None) {
+                let name = self.steps[step].name.clone();
+                let join = self.join_step(expression, &ctes, name)?;
+                self.add_dependency(join, step);
+                step = join;
             }
 
-            for &(i, this) in &order_keys {
-                let alias = format!("_o_{i}");
-                let aliased = self.alias(this, &alias, Some(true))?;
-                if self.extract_agg_operands(&mut aggs, aliased)? {
-                    let column = self.column(&alias, name.as_deref(), Some(true))?;
-                    self.ast.replace(this, column);
+            let mut projections = Vec::new();
+            let mut aggs = Aggs::default();
+
+            for e in nodes(self.ast, expression, "expressions") {
+                if find_in_scope(self.ast, e, Kind::AggFunc).is_some() {
+                    let name = self.ast.alias_or_name(e).to_owned();
+                    let step_name = self.steps[step].name.clone();
+                    projections.push(self.column(&name, step_name.as_deref(), Some(true))?);
+                    self.extract_agg_operands(&mut aggs, e)?;
+                } else {
+                    projections.push(e);
                 }
             }
 
-            let (operands, aggregations) = self.set_ops_and_aggs(&aggs)?;
-            let mut aggregate_step = Step::new(StepKind::Aggregate {
-                aggregations,
-                operands,
-                group: grouped,
-                source: name.clone(),
-            });
-            aggregate_step.name = name;
-            aggregate_step.condition = condition;
-            let id = self.push(aggregate_step);
-            self.add_dependency(id, step);
-            step = id;
-            aggregated = true;
-        }
+            if let Some(filter) = self.ast.child(expression, "where") {
+                self.steps[step].condition = self.ast.child(filter, "this");
+            }
 
-        // Keys that hold an aggregate were already replaced above.
-        let order_keys: Vec<(usize, NodeId)> = match aggregated {
-            true => ordered
+            // ORDER BY keys, paired with their position.
+            let order = self.ast.child(expression, "order");
+            let ordered = order.map(|order| nodes(self.ast, order, "expressions"));
+            let order_keys: Vec<(usize, NodeId)> = ordered
                 .iter()
                 .flatten()
                 .enumerate()
                 .filter_map(|(i, &item)| Some((i, self.ast.child(item, "this")?)))
-                .collect(),
-            false => order_keys,
-        };
+                .collect();
 
-        // Plan DISTINCT before ORDER BY, since Aggregate sorts by its own group key
-        if is_select && self.ast.get(expression, "distinct").truthy() {
-            let name = self.steps[step].name.clone();
-            let mut grouped: Vec<(String, NodeId)> = Vec::new();
-            let mut outputs = Vec::new();
-            for (i, &e) in projections.iter().enumerate() {
-                let output = self.ast.alias_or_name(e).to_owned();
-                let value = self.ast.unalias(e);
-                // The same column twice stays one, as in sqlglot
-                let mut known = grouped.iter().zip(&outputs);
-                if known.any(|((_, other), name)| *name == output && self.ast.eq(*other, value)) {
-                    continue;
+            let group = self.ast.child(expression, "group");
+            let mut aggregated = false;
+            let having = self.ast.child(expression, "having");
+            if group.is_some() || having.is_some() || !aggs.aggregations.is_empty() {
+                let name = self.steps[step].name.clone();
+                let mut condition = None;
+                if let Some(having) = having
+                    && let Some(this) = self.ast.child(having, "this")
+                {
+                    let aliased = self.alias(this, "_h", Some(true))?;
+                    condition = Some(if self.extract_agg_operands(&mut aggs, aliased)? {
+                        self.column("_h", name.as_deref(), Some(true))?
+                    } else {
+                        this
+                    });
                 }
-                let mut key = output.clone();
-                // Unlike sqlglot, different columns of the same name stay apart
-                while grouped.iter().any(|(other, _)| *other == key) {
-                    key = format!("{key}_{i}");
+
+                // Name the group keys `_g{i}` and point projections at them.
+                let keys = group.map_or_else(Vec::new, |g| nodes(self.ast, g, "expressions"));
+                let grouped: Vec<_> = keys
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &e)| (format!("_g{i}"), e))
+                    .collect();
+
+                // By node and by name, later entries winning
+                let mut by_node: Vec<(NodeId, String)> = Vec::new();
+                let mut by_name: Vec<(String, String)> = Vec::new();
+                for (key, value) in &grouped {
+                    by_node.push((*value, key.clone()));
+                    if self.ast.is(*value, Kind::Column) {
+                        by_name.push((self.ast.name(*value).to_owned(), key.clone()));
+                    }
                 }
-                grouped.push((key, value));
-                outputs.push(output);
-            }
-            projections = Vec::new();
-            for ((key, _), output) in grouped.iter().zip(&outputs) {
-                let mut column = self.column(key, name.as_deref(), Some(true))?;
-                if key != output {
-                    column = self.alias(column, output, Some(true))?;
+
+                for &projection in &projections {
+                    self.rename(projection, name.as_deref(), &by_node, &[])?;
                 }
-                projections.push(column);
+                if let Some(condition) = condition {
+                    self.rename(condition, name.as_deref(), &by_node, &by_name)?;
+                }
+
+                for &(i, this) in &order_keys {
+                    let alias = format!("_o_{i}");
+                    let aliased = self.alias(this, &alias, Some(true))?;
+                    if self.extract_agg_operands(&mut aggs, aliased)? {
+                        let column = self.column(&alias, name.as_deref(), Some(true))?;
+                        self.ast.replace(this, column);
+                    }
+                }
+
+                let (operands, aggregations) = self.set_ops_and_aggs(&aggs)?;
+                let mut aggregate_step = Step::new(StepKind::Aggregate {
+                    aggregations,
+                    operands,
+                    group: grouped,
+                    source: name.clone(),
+                });
+                aggregate_step.name = name;
+                aggregate_step.condition = condition;
+                let id = self.push(aggregate_step);
+                self.add_dependency(id, step);
+                step = id;
+                aggregated = true;
             }
-            let (operands, aggregations) =
-                self.order_distinct(&grouped, name.as_deref(), &order_keys)?;
-            let mut distinct_step = Step::new(StepKind::Aggregate {
-                aggregations,
-                operands,
-                group: grouped,
-                source: name.clone(),
-            });
-            distinct_step.name = name;
-            let id = self.push(distinct_step);
-            self.add_dependency(id, step);
-            step = id;
-        }
 
-        if let Some(key) = ordered {
-            let name = self.steps[step].name.clone();
-            let mut sort = Step::new(StepKind::Sort { key });
-            sort.name = name;
-            let id = self.push(sort);
-            self.add_dependency(id, step);
-            step = id;
-        }
+            // Keys that hold an aggregate were already replaced above.
+            let order_keys: Vec<(usize, NodeId)> = match aggregated {
+                true => ordered
+                    .iter()
+                    .flatten()
+                    .enumerate()
+                    .filter_map(|(i, &item)| Some((i, self.ast.child(item, "this")?)))
+                    .collect(),
+                false => order_keys,
+            };
 
-        self.steps[step].projections = projections;
-
-        if let Some(limit) = self.ast.child(expression, "limit") {
-            let all = self.ast.child(limit, "expression").is_some_and(|e| {
-                self.ast.is(e, Kind::Var) && self.ast.name(e).eq_ignore_ascii_case("ALL")
-            });
-            if !all {
-                self.steps[step].limit = Some(self.int_arg(limit)?);
+            // Plan DISTINCT before ORDER BY, since Aggregate sorts by its own group key
+            if is_select && self.ast.get(expression, "distinct").truthy() {
+                let name = self.steps[step].name.clone();
+                let mut grouped: Vec<(String, NodeId)> = Vec::new();
+                let mut outputs = Vec::new();
+                for (i, &e) in projections.iter().enumerate() {
+                    let output = self.ast.alias_or_name(e).to_owned();
+                    let value = self.ast.unalias(e);
+                    // The same column twice stays one, as in sqlglot
+                    let mut known = grouped.iter().zip(&outputs);
+                    if known.any(|((_, other), name)| *name == output && self.ast.eq(*other, value))
+                    {
+                        continue;
+                    }
+                    let mut key = output.clone();
+                    // Unlike sqlglot, different columns of the same name stay apart
+                    while grouped.iter().any(|(other, _)| *other == key) {
+                        key = format!("{key}_{i}");
+                    }
+                    grouped.push((key, value));
+                    outputs.push(output);
+                }
+                projections = Vec::new();
+                for ((key, _), output) in grouped.iter().zip(&outputs) {
+                    let mut column = self.column(key, name.as_deref(), Some(true))?;
+                    if key != output {
+                        column = self.alias(column, output, Some(true))?;
+                    }
+                    projections.push(column);
+                }
+                let (operands, aggregations) =
+                    self.order_distinct(&grouped, name.as_deref(), &order_keys)?;
+                let mut distinct_step = Step::new(StepKind::Aggregate {
+                    aggregations,
+                    operands,
+                    group: grouped,
+                    source: name.clone(),
+                });
+                distinct_step.name = name;
+                let id = self.push(distinct_step);
+                self.add_dependency(id, step);
+                step = id;
             }
-        }
 
-        if let Some(offset) = self.ast.child(expression, "offset") {
-            self.steps[step].offset = self.int_arg(offset)?;
-        }
+            if let Some(key) = ordered {
+                let name = self.steps[step].name.clone();
+                let mut sort = Step::new(StepKind::Sort { key });
+                sort.name = name;
+                let id = self.push(sort);
+                self.add_dependency(id, step);
+                step = id;
+            }
 
-        Ok(step)
+            self.steps[step].projections = projections;
+
+            if let Some(limit) = self.ast.child(expression, "limit") {
+                let all = self.ast.child(limit, "expression").is_some_and(|e| {
+                    self.ast.is(e, Kind::Var) && self.ast.name(e).eq_ignore_ascii_case("ALL")
+                });
+                if !all {
+                    self.steps[step].limit = Some(self.int_arg(limit)?);
+                }
+            }
+
+            if let Some(offset) = self.ast.child(expression, "offset") {
+                self.steps[step].offset = self.int_arg(offset)?;
+            }
+
+            Ok(step)
+        })
     }
 
     fn int_arg(&mut self, node: NodeId) -> Result<i64, SqlglotError> {

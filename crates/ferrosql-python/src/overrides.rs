@@ -412,21 +412,22 @@ fn copied<'py>(py: Python<'py>, from: &Ast, id: NodeId) -> PyResult<Bound<'py, N
 }
 
 /// Whether two subtrees are still the same, comments and annotations included.
-#[recursive::recursive]
 fn same(a: &Ast, x: NodeId, b: &Ast, y: NodeId) -> bool {
-    let (m, n) = (&a[x], &b[y]);
-    let dtype = match (m.dtype, n.dtype) {
-        (Some(s), Some(t)) => same(a, s, b, t),
-        (s, t) => s == t,
-    };
-    m.kind == n.kind
-        && dtype
-        && m.comments == n.comments
-        && m.args.iter().len() == n.args.iter().len()
-        && m.meta.iter().len() == n.meta.iter().len()
-        && (m.args.iter().zip(n.args.iter()))
-            .chain(m.meta.iter().zip(n.meta.iter()))
-            .all(|((k, v), (l, w))| k == l && same_value(a, v, b, w))
+    ferrosql_core::helper::maybe_grow(|| {
+        let (m, n) = (&a[x], &b[y]);
+        let dtype = match (m.dtype, n.dtype) {
+            (Some(s), Some(t)) => same(a, s, b, t),
+            (s, t) => s == t,
+        };
+        m.kind == n.kind
+            && dtype
+            && m.comments == n.comments
+            && m.args.iter().len() == n.args.iter().len()
+            && m.meta.iter().len() == n.meta.iter().len()
+            && (m.args.iter().zip(n.args.iter()))
+                .chain(m.meta.iter().zip(n.meta.iter()))
+                .all(|((k, v), (l, w))| k == l && same_value(a, v, b, w))
+    })
 }
 
 fn same_value(a: &Ast, v: &Value, b: &Ast, w: &Value) -> bool {

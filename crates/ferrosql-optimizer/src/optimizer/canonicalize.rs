@@ -367,16 +367,17 @@ fn replace_cast(ast: &mut Ast, node: NodeId, to: &Value) -> Result<NodeId, Sqlgl
 
 /// Turns an integer predicate into `x <> 0`, as Presto needs.
 // py: optimizer/canonicalize.py::_replace_int_predicate
-#[recursive::recursive]
 fn replace_int_predicate(ast: &mut Ast, expression: NodeId) {
-    if ast.is(expression, Kind::Coalesce) {
-        let children: Vec<_> = ast.iter_expressions(expression).collect();
-        for child in children {
-            replace_int_predicate(ast, child);
+    ferrosql_sql::helper::maybe_grow(|| {
+        if ast.is(expression, Kind::Coalesce) {
+            let children: Vec<_> = ast.iter_expressions(expression).collect();
+            for child in children {
+                replace_int_predicate(ast, child);
+            }
+        } else if has_type(ast, expression, &INTEGER_TYPES) {
+            let zero = Convert::Node(ast.literal_number("0"));
+            let new = ast.binop(expression, Kind::NEQ, &zero, false);
+            ast.replace(expression, new);
         }
-    } else if has_type(ast, expression, &INTEGER_TYPES) {
-        let zero = Convert::Node(ast.literal_number("0"));
-        let new = ast.binop(expression, Kind::NEQ, &zero, false);
-        ast.replace(expression, new);
-    }
+    })
 }

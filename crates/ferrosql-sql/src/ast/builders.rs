@@ -32,46 +32,46 @@ impl Ast {
     }
 
     /// A deep copy of a node of another arena, comments, types and meta included.
-    #[recursive::recursive]
     pub fn copy_from(&mut self, source: &Ast, id: NodeId) -> NodeId {
-        let node = &source[id];
-        let copy = self.push(node.kind);
-        self.node_mut(copy).subclass = node.subclass;
-        self.node_mut(copy).comments = node.comments.clone();
-        self.node_mut(copy).dtype = node.dtype.map(|dtype| self.copy_from(source, dtype));
-        for (key, value) in node.meta.iter() {
-            let value = self.value_from(source, value);
-            self.node_mut(copy)
-                .meta
-                .insert(key.to_owned().into(), value);
-        }
-        for (key, value) in &node.args.0 {
-            match value {
-                Value::Node(child) => {
-                    let child = self.copy_from(source, *child);
-                    self.set(copy, key.clone(), child);
-                }
-                Value::List(values) => {
-                    self.node_mut(copy)
-                        .args
-                        .insert(key.clone(), Value::List(Vec::new()));
-                    for value in values {
+        ferrosql_base::helper::maybe_grow(|| {
+            let node = &source[id];
+            let copy = self.push(node.kind);
+            self.node_mut(copy).subclass = node.subclass;
+            self.node_mut(copy).comments = node.comments.clone();
+            self.node_mut(copy).dtype = node.dtype.map(|dtype| self.copy_from(source, dtype));
+            for (key, value) in node.meta.iter() {
+                let value = self.value_from(source, value);
+                self.node_mut(copy)
+                    .meta
+                    .insert(key.to_owned().into(), value);
+            }
+            for (key, value) in &node.args.0 {
+                match value {
+                    Value::Node(child) => {
+                        let child = self.copy_from(source, *child);
+                        self.set(copy, key.clone(), child);
+                    }
+                    Value::List(values) => {
+                        self.node_mut(copy)
+                            .args
+                            .insert(key.clone(), Value::List(Vec::new()));
+                        for value in values {
+                            let value = self.value_from(source, value);
+                            self.append(copy, key.clone(), value);
+                        }
+                    }
+                    value => {
                         let value = self.value_from(source, value);
-                        self.append(copy, key.clone(), value);
+                        self.node_mut(copy).args.insert(key.clone(), value);
                     }
                 }
-                value => {
-                    let value = self.value_from(source, value);
-                    self.node_mut(copy).args.insert(key.clone(), value);
-                }
             }
-        }
-        copy
+            copy
+        })
     }
 
-    #[recursive::recursive]
     fn value_from(&mut self, source: &Ast, value: &Value) -> Value {
-        match value {
+        ferrosql_base::helper::maybe_grow(|| match value {
             Value::Node(id) => Value::Node(self.copy_from(source, *id)),
             Value::List(values) => Value::List(
                 values
@@ -87,6 +87,6 @@ impl Ast {
                 copied
             }
             value => value.clone(),
-        }
+        })
     }
 }

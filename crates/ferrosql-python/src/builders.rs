@@ -308,110 +308,111 @@ pub fn parse_type<'py>(
 }
 
 // py: expressions/core.py::convert
-#[recursive::recursive]
 fn convert_value<'py>(value: &Object<'py>, copy: bool) -> Built<'py> {
-    let _nesting = Nesting::enter()?;
-    let py = value.py();
-    let leaf = |found: Convert| build(py, &[], |ast, _| Ok(ast.convert(&found, false)));
-    if let Ok(node) = value.cast::<Node>() {
-        return match copy {
-            true => Node::copy(node),
-            false => Ok(node.clone()),
-        };
-    }
-    if let Ok(text) = value.cast::<PyString>() {
-        return leaf(Convert::Str(text.to_str()?));
-    }
-    if let Ok(flag) = value.cast::<PyBool>() {
-        return leaf(Convert::Bool(flag.is_true()));
-    }
-    let is_nan = value
-        .cast::<PyFloat>()
-        .is_ok_and(|number| number.value().is_nan());
-    if value.is_none() || is_nan {
-        return leaf(Convert::Null);
-    }
-    if value.is_instance(&py.import("numbers")?.getattr("Number")?)? {
-        return leaf(Convert::Number(&value.str()?.to_cow()?));
-    }
-    if let Ok(bytes) = value.cast::<PyBytes>() {
-        return leaf(Convert::Bytes(bytes.as_bytes()));
-    }
-    let datetime = py.import("datetime")?;
-    if value.is_instance(&datetime.getattr("datetime")?)? {
-        let iso = value.call_method1("isoformat", (" ",))?;
-        let zone = value.getattr("tzinfo")?;
-        let zone = zone.is_truthy()?.then(|| zone.str()).transpose()?;
-        return leaf(Convert::DateTime {
-            iso: &iso.extract::<String>()?,
-            zone: zone
-                .as_ref()
-                .map(|zone| zone.to_cow())
-                .transpose()?
-                .as_deref(),
-        });
-    }
-    if value.is_instance(&datetime.getattr("date")?)? {
-        let text = value.call_method1("strftime", ("%Y-%m-%d",))?;
-        return leaf(Convert::Date(&text.extract::<String>()?));
-    }
-    if value.is_instance(&datetime.getattr("time")?)? {
-        let text = value.call_method0("isoformat")?;
-        return leaf(Convert::Time(&text.extract::<String>()?));
-    }
-    let all = |items: Vec<Object<'py>>| -> PyResult<Vec<Bound<'py, Node>>> {
-        items.iter().map(|item| convert_value(item, copy)).collect()
-    };
-    let container = |items: &[Bound<'py, Node>], is_tuple: bool| {
-        build(py, &items.iter().collect::<Vec<_>>(), |ast, ids| {
-            let items = ids.iter().map(|&id| Convert::Node(id)).collect();
-            let found = match is_tuple {
-                true => Convert::Tuple(items),
-                false => Convert::List(items),
+    ferrosql_core::helper::maybe_grow(|| {
+        let _nesting = Nesting::enter()?;
+        let py = value.py();
+        let leaf = |found: Convert| build(py, &[], |ast, _| Ok(ast.convert(&found, false)));
+        if let Ok(node) = value.cast::<Node>() {
+            return match copy {
+                true => Node::copy(node),
+                false => Ok(node.clone()),
             };
-            Ok(ast.convert(&found, false))
+        }
+        if let Ok(text) = value.cast::<PyString>() {
+            return leaf(Convert::Str(text.to_str()?));
+        }
+        if let Ok(flag) = value.cast::<PyBool>() {
+            return leaf(Convert::Bool(flag.is_true()));
+        }
+        let is_nan = value
+            .cast::<PyFloat>()
+            .is_ok_and(|number| number.value().is_nan());
+        if value.is_none() || is_nan {
+            return leaf(Convert::Null);
+        }
+        if value.is_instance(&py.import("numbers")?.getattr("Number")?)? {
+            return leaf(Convert::Number(&value.str()?.to_cow()?));
+        }
+        if let Ok(bytes) = value.cast::<PyBytes>() {
+            return leaf(Convert::Bytes(bytes.as_bytes()));
+        }
+        let datetime = py.import("datetime")?;
+        if value.is_instance(&datetime.getattr("datetime")?)? {
+            let iso = value.call_method1("isoformat", (" ",))?;
+            let zone = value.getattr("tzinfo")?;
+            let zone = zone.is_truthy()?.then(|| zone.str()).transpose()?;
+            return leaf(Convert::DateTime {
+                iso: &iso.extract::<String>()?,
+                zone: zone
+                    .as_ref()
+                    .map(|zone| zone.to_cow())
+                    .transpose()?
+                    .as_deref(),
+            });
+        }
+        if value.is_instance(&datetime.getattr("date")?)? {
+            let text = value.call_method1("strftime", ("%Y-%m-%d",))?;
+            return leaf(Convert::Date(&text.extract::<String>()?));
+        }
+        if value.is_instance(&datetime.getattr("time")?)? {
+            let text = value.call_method0("isoformat")?;
+            return leaf(Convert::Time(&text.extract::<String>()?));
+        }
+        let all = |items: Vec<Object<'py>>| -> PyResult<Vec<Bound<'py, Node>>> {
+            items.iter().map(|item| convert_value(item, copy)).collect()
+        };
+        let container = |items: &[Bound<'py, Node>], is_tuple: bool| {
+            build(py, &items.iter().collect::<Vec<_>>(), |ast, ids| {
+                let items = ids.iter().map(|&id| Convert::Node(id)).collect();
+                let found = match is_tuple {
+                    true => Convert::Tuple(items),
+                    false => Convert::List(items),
+                };
+                Ok(ast.convert(&found, false))
+            })
+        };
+        if value.cast::<PyTuple>().is_ok() && !value.hasattr("_fields")? {
+            let items = all(value.try_iter()?.collect::<PyResult<_>>()?)?;
+            return container(&items, true);
+        }
+        if value.cast::<PyList>().is_ok() {
+            let items = all(value.try_iter()?.collect::<PyResult<_>>()?)?;
+            return container(&items, false);
+        }
+        if let Ok(dict) = value.cast::<PyDict>() {
+            let count = dict.len();
+            let mut items = all(dict.keys().iter().collect())?;
+            items.extend(all(dict.values().iter().collect())?);
+            return build(py, &items.iter().collect::<Vec<_>>(), |ast, ids| {
+                let node = |&id: &NodeId| Convert::Node(id);
+                let (keys, values) = ids.split_at(count);
+                let entries = keys.iter().map(node).zip(values.iter().map(node));
+                Ok(ast.convert(&Convert::Dict(entries.collect()), false))
+            });
+        }
+        // A namedtuple, or an object with `__dict__`
+        let fields: Vec<(String, Object<'py>)> = if value.hasattr("_fields")? {
+            let names: Vec<String> = value.getattr("_fields")?.extract()?;
+            let pair = |name: String| Ok::<_, PyErr>((name.clone(), value.getattr(name.as_str())?));
+            names.into_iter().map(pair).collect::<PyResult<_>>()?
+        } else if value.hasattr("__dict__")? {
+            // A class has a `mappingproxy`, not a dict
+            let items = value.getattr("__dict__")?.call_method0("items")?;
+            items
+                .try_iter()?
+                .map(|item| item?.extract())
+                .collect::<PyResult<_>>()?
+        } else {
+            return Err(PyValueError::new_err(format!("Cannot convert {value}")));
+        };
+        let (names, values): (Vec<_>, Vec<_>) = fields.into_iter().unzip();
+        let items = all(values)?;
+        build(py, &items.iter().collect::<Vec<_>>(), |ast, ids| {
+            let fields = names.iter().zip(ids);
+            let fields = fields.map(|(name, &id)| (name.as_str(), Convert::Node(id)));
+            Ok(ast.convert(&Convert::Struct(fields.collect()), false))
         })
-    };
-    if value.cast::<PyTuple>().is_ok() && !value.hasattr("_fields")? {
-        let items = all(value.try_iter()?.collect::<PyResult<_>>()?)?;
-        return container(&items, true);
-    }
-    if value.cast::<PyList>().is_ok() {
-        let items = all(value.try_iter()?.collect::<PyResult<_>>()?)?;
-        return container(&items, false);
-    }
-    if let Ok(dict) = value.cast::<PyDict>() {
-        let count = dict.len();
-        let mut items = all(dict.keys().iter().collect())?;
-        items.extend(all(dict.values().iter().collect())?);
-        return build(py, &items.iter().collect::<Vec<_>>(), |ast, ids| {
-            let node = |&id: &NodeId| Convert::Node(id);
-            let (keys, values) = ids.split_at(count);
-            let entries = keys.iter().map(node).zip(values.iter().map(node));
-            Ok(ast.convert(&Convert::Dict(entries.collect()), false))
-        });
-    }
-    // A namedtuple, or an object with `__dict__`
-    let fields: Vec<(String, Object<'py>)> = if value.hasattr("_fields")? {
-        let names: Vec<String> = value.getattr("_fields")?.extract()?;
-        let pair = |name: String| Ok::<_, PyErr>((name.clone(), value.getattr(name.as_str())?));
-        names.into_iter().map(pair).collect::<PyResult<_>>()?
-    } else if value.hasattr("__dict__")? {
-        // A class has a `mappingproxy`, not a dict
-        let items = value.getattr("__dict__")?.call_method0("items")?;
-        items
-            .try_iter()?
-            .map(|item| item?.extract())
-            .collect::<PyResult<_>>()?
-    } else {
-        return Err(PyValueError::new_err(format!("Cannot convert {value}")));
-    };
-    let (names, values): (Vec<_>, Vec<_>) = fields.into_iter().unzip();
-    let items = all(values)?;
-    build(py, &items.iter().collect::<Vec<_>>(), |ast, ids| {
-        let fields = names.iter().zip(ids);
-        let fields = fields.map(|(name, &id)| (name.as_str(), Convert::Node(id)));
-        Ok(ast.convert(&Convert::Struct(fields.collect()), false))
     })
 }
 

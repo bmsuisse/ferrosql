@@ -165,12 +165,11 @@ pub(crate) enum Node {
 }
 
 /// The nesting depth of a mapping.
-#[recursive::recursive]
 fn depth(mapping: &[(String, Node)]) -> usize {
-    match mapping.first() {
+    ferrosql_sql::helper::maybe_grow(|| match mapping.first() {
         Some((_, Node::Nested(inner))) => 1 + depth(inner),
         _ => 1,
-    }
+    })
 }
 
 impl Tables {
@@ -254,49 +253,52 @@ impl Tables {
 }
 
 // py: executor/table.py::_ensure_tables
-#[recursive::recursive]
 fn ensure(
     data: Vec<(String, Data)>,
     names: &mut MappingSchema,
 ) -> Result<Vec<(String, Node)>, SqlglotError> {
-    let nested = matches!(data.first(), Some((_, Data::Nested(_))));
-    let mut result: Vec<(String, Node)> = Vec::new();
-    for (name, data) in data {
-        let name = names.normalize_name(&name, nested);
-        let node = match data {
-            Data::Table(table) => Node::Table(table),
-            Data::Nested(inner) => Node::Nested(ensure(inner, names)?),
-            Data::Records(records) => {
-                let records: Vec<Vec<(String, Value)>> = records
-                    .into_iter()
-                    .map(|row| {
-                        row.into_iter()
-                            .map(|(column, value)| (names.normalize_name(&column, false), value))
-                            .collect()
-                    })
-                    .collect();
-                let columns: Vec<String> = records
-                    .first()
-                    .map(|row| row.iter().map(|(column, _)| column.clone()).collect())
-                    .unwrap_or_default();
-                let mut table = Table::new(columns.clone());
-                for row in &records {
-                    let values = columns.iter().map(|column| {
-                        row.iter()
-                            .rev()
-                            .find(|(name, _)| name == column)
-                            .map(|(_, value)| value.clone())
-                            .ok_or_else(|| SqlglotError::Execute(format!("'{column}'")))
-                    });
-                    table.append(values.collect::<Result<_, _>>()?)?;
+    ferrosql_sql::helper::maybe_grow(|| {
+        let nested = matches!(data.first(), Some((_, Data::Nested(_))));
+        let mut result: Vec<(String, Node)> = Vec::new();
+        for (name, data) in data {
+            let name = names.normalize_name(&name, nested);
+            let node = match data {
+                Data::Table(table) => Node::Table(table),
+                Data::Nested(inner) => Node::Nested(ensure(inner, names)?),
+                Data::Records(records) => {
+                    let records: Vec<Vec<(String, Value)>> = records
+                        .into_iter()
+                        .map(|row| {
+                            row.into_iter()
+                                .map(|(column, value)| {
+                                    (names.normalize_name(&column, false), value)
+                                })
+                                .collect()
+                        })
+                        .collect();
+                    let columns: Vec<String> = records
+                        .first()
+                        .map(|row| row.iter().map(|(column, _)| column.clone()).collect())
+                        .unwrap_or_default();
+                    let mut table = Table::new(columns.clone());
+                    for row in &records {
+                        let values = columns.iter().map(|column| {
+                            row.iter()
+                                .rev()
+                                .find(|(name, _)| name == column)
+                                .map(|(_, value)| value.clone())
+                                .ok_or_else(|| SqlglotError::Execute(format!("'{column}'")))
+                        });
+                        table.append(values.collect::<Result<_, _>>()?)?;
+                    }
+                    Node::Table(table)
                 }
-                Node::Table(table)
+            };
+            match result.iter_mut().find(|(other, _)| *other == name) {
+                Some(entry) => entry.1 = node,
+                None => result.push((name, node)),
             }
-        };
-        match result.iter_mut().find(|(other, _)| *other == name) {
-            Some(entry) => entry.1 = node,
-            None => result.push((name, node)),
         }
-    }
-    Ok(result)
+        Ok(result)
+    })
 }

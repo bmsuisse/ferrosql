@@ -24,53 +24,54 @@ impl Ast {
     // py: expressions/array.py::Unnest.selects
     // py: expressions/functions.py::VectorSearch.selects
     /// Takes `&mut self`: a few classes build identifiers for their columns.
-    #[recursive::recursive]
     pub fn selects(&mut self, mut id: NodeId) -> Result<Vec<NodeId>, ExprError> {
-        if self.is(id, Kind::SetOperation) {
-            while self.is(id, Kind::SetOperation) {
-                id = self.unnest(self.require(id, "this")?);
+        ferrosql_base::helper::maybe_grow(|| {
+            if self.is(id, Kind::SetOperation) {
+                while self.is(id, Kind::SetOperation) {
+                    id = self.unnest(self.require(id, "this")?);
+                }
+                if !self.is(id, Kind::Selectable) {
+                    return Ok(Vec::new());
+                }
             }
-            if !self.is(id, Kind::Selectable) {
+            if self.is(id, Kind::Select) {
+                return Ok(self.nodes(id, "expressions"));
+            }
+            if self.is(id, Kind::Table) {
                 return Ok(Vec::new());
             }
-        }
-        if self.is(id, Kind::Select) {
-            return Ok(self.nodes(id, "expressions"));
-        }
-        if self.is(id, Kind::Table) {
-            return Ok(Vec::new());
-        }
-        if self.is(id, Kind::Unnest) {
-            return self.unnest_selects(id);
-        }
-        if self.is(id, Kind::VectorSearch) {
-            return self.vector_search_selects(id);
-        }
-        if self.is(id, Kind::Lateral) {
-            let mut columns = self.udtf_selects(id)?;
-            let this = self.child(id, "this");
-            let offset = this
-                .filter(|this| self.is(*this, Kind::Unnest))
-                .and_then(|this| self.child(this, "offset"));
-            columns.extend(offset.filter(|offset| self.is(*offset, Kind::Identifier)));
-            return Ok(columns);
-        }
-        if self.is(id, Kind::UDTF) {
-            return self.udtf_selects(id);
-        }
-        // What is left: a query below this node, held in `this` or (DDL) in `expression`
-        let key = match () {
-            _ if self.is(id, Kind::DDL) => "expression",
-            _ if self.is(id, Kind::DerivedTable) => "this",
-            _ => return Err(ExprError::NoAttribute("selects")),
-        };
-        match self
-            .child(id, key)
-            .filter(|child| self.is(*child, Kind::Query))
-        {
-            Some(query) => self.selects(query),
-            None => Ok(Vec::new()),
-        }
+            if self.is(id, Kind::Unnest) {
+                return self.unnest_selects(id);
+            }
+            if self.is(id, Kind::VectorSearch) {
+                return self.vector_search_selects(id);
+            }
+            if self.is(id, Kind::Lateral) {
+                let mut columns = self.udtf_selects(id)?;
+                let this = self.child(id, "this");
+                let offset = this
+                    .filter(|this| self.is(*this, Kind::Unnest))
+                    .and_then(|this| self.child(this, "offset"));
+                columns.extend(offset.filter(|offset| self.is(*offset, Kind::Identifier)));
+                return Ok(columns);
+            }
+            if self.is(id, Kind::UDTF) {
+                return self.udtf_selects(id);
+            }
+            // What is left: a query below this node, held in `this` or (DDL) in `expression`
+            let key = match () {
+                _ if self.is(id, Kind::DDL) => "expression",
+                _ if self.is(id, Kind::DerivedTable) => "this",
+                _ => return Err(ExprError::NoAttribute("selects")),
+            };
+            match self
+                .child(id, key)
+                .filter(|child| self.is(*child, Kind::Query))
+            {
+                Some(query) => self.selects(query),
+                None => Ok(Vec::new()),
+            }
+        })
     }
 
     pub(super) fn udtf_selects(&mut self, id: NodeId) -> Result<Vec<NodeId>, ExprError> {
@@ -98,37 +99,38 @@ impl Ast {
     // py: expressions/query.py::SetOperation.named_selects
     // py: expressions/query.py::Select.named_selects
     // py: expressions/ddl.py::DDL.named_selects
-    #[recursive::recursive]
     pub fn named_selects(&mut self, id: NodeId) -> Result<Vec<String>, ExprError> {
-        if self.is(id, Kind::Select) {
-            let mut selects = Vec::new();
-            for expression in self.nodes(id, "expressions") {
-                if !self.alias_or_name(expression).is_empty() {
-                    selects.push(self.output_name(expression).to_owned());
-                } else if self.is(expression, Kind::Aliases) {
-                    let aliases = self.nodes(expression, "expressions");
-                    selects.extend(aliases.iter().map(|a| self.name(*a).to_owned()));
+        ferrosql_base::helper::maybe_grow(|| {
+            if self.is(id, Kind::Select) {
+                let mut selects = Vec::new();
+                for expression in self.nodes(id, "expressions") {
+                    if !self.alias_or_name(expression).is_empty() {
+                        selects.push(self.output_name(expression).to_owned());
+                    } else if self.is(expression, Kind::Aliases) {
+                        let aliases = self.nodes(expression, "expressions");
+                        selects.extend(aliases.iter().map(|a| self.name(*a).to_owned()));
+                    }
                 }
+                return Ok(selects);
             }
-            return Ok(selects);
-        }
-        if self.is(id, Kind::SetOperation) {
-            return self.set_operation_named_selects(id);
-        }
-        if self.is(id, Kind::Table) {
-            return Ok(Vec::new());
-        }
-        if self.is(id, Kind::DDL) {
-            let query = self.child(id, "expression");
-            return match query.filter(|query| self.is(*query, Kind::Query)) {
-                Some(query) => self.named_selects(query),
-                None => Ok(Vec::new()),
-            };
-        }
-        if self.is(id, Kind::Selectable) {
-            return self.output_names(id);
-        }
-        Err(ExprError::NoAttribute("named_selects"))
+            if self.is(id, Kind::SetOperation) {
+                return self.set_operation_named_selects(id);
+            }
+            if self.is(id, Kind::Table) {
+                return Ok(Vec::new());
+            }
+            if self.is(id, Kind::DDL) {
+                let query = self.child(id, "expression");
+                return match query.filter(|query| self.is(*query, Kind::Query)) {
+                    Some(query) => self.named_selects(query),
+                    None => Ok(Vec::new()),
+                };
+            }
+            if self.is(id, Kind::Selectable) {
+                return self.output_names(id);
+            }
+            Err(ExprError::NoAttribute("named_selects"))
+        })
     }
 
     fn set_operation_named_selects(&mut self, id: NodeId) -> Result<Vec<String>, ExprError> {
@@ -397,7 +399,6 @@ impl Ast {
     // py: expressions/query.py::SetOperation.select
     // py: expressions/query.py::Subquery.select
     // py: expressions/query.py::Select.select
-    #[recursive::recursive]
     pub fn query_select(
         &mut self,
         id: NodeId,
@@ -405,26 +406,28 @@ impl Ast {
         append: bool,
         copy: bool,
     ) -> Result<NodeId, ExprError> {
-        if self.is(id, Kind::Select) {
-            return Ok(self.apply_list_builder(expressions, id, "expressions", append, copy));
-        }
-        if self.is(id, Kind::SetOperation) {
-            let this = self.maybe_copy(id, copy);
-            for key in ["this", "expression"] {
-                let side = self.unnest(self.require(this, key)?);
-                self.query_select(side, expressions, append, false)?;
+        ferrosql_base::helper::maybe_grow(|| {
+            if self.is(id, Kind::Select) {
+                return Ok(self.apply_list_builder(expressions, id, "expressions", append, copy));
             }
-            return Ok(this);
-        }
-        if self.is(id, Kind::Subquery) {
-            let this = self.maybe_copy(id, copy);
-            let inner = self.unnest(this);
-            if self.is(inner, Kind::Query) {
-                self.query_select(inner, expressions, append, false)?;
+            if self.is(id, Kind::SetOperation) {
+                let this = self.maybe_copy(id, copy);
+                for key in ["this", "expression"] {
+                    let side = self.unnest(self.require(this, key)?);
+                    self.query_select(side, expressions, append, false)?;
+                }
+                return Ok(this);
             }
-            return Ok(this);
-        }
-        Err(ExprError::NoAttribute("select"))
+            if self.is(id, Kind::Subquery) {
+                let this = self.maybe_copy(id, copy);
+                let inner = self.unnest(this);
+                if self.is(inner, Kind::Query) {
+                    self.query_select(inner, expressions, append, false)?;
+                }
+                return Ok(this);
+            }
+            Err(ExprError::NoAttribute("select"))
+        })
     }
 
     // py: expressions/query.py::Query.limit

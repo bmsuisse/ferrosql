@@ -1637,11 +1637,12 @@ impl Parser {
     }
 
     // py: parser.py::Parser._parse_json_schema
-    #[recursive::recursive]
     pub fn parse_json_schema(&mut self) -> Res<NodeId> {
-        self.match_text_seq(&["COLUMNS"]);
-        let columns = self.parse_wrapped_csv(true, Self::parse_json_column_def)?;
-        node!(self, Kind::JSONSchema, expressions = columns)
+        ferrosql_base::helper::maybe_grow(|| {
+            self.match_text_seq(&["COLUMNS"]);
+            let columns = self.parse_wrapped_csv(true, Self::parse_json_column_def)?;
+            node!(self, Kind::JSONSchema, expressions = columns)
+        })
     }
 
     // py: parser.py::Parser._parse_json_table

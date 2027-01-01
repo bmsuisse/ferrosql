@@ -819,21 +819,22 @@ impl TokenizerCore {
 
     /// The end of `_add`: scans the rest of a command and keeps it as one string.
     // py: sqlglot/tokenizer_core.py::TokenizerCore._add
-    #[recursive::recursive]
     fn _add_command_string(&mut self) -> Result<(), TokenError> {
-        let start = self._current;
-        let count = self.tokens.len();
-        self._scan(true)?;
-        // An index error unwinds from the nested scan, leaving its tokens in place.
-        if self._index_error.is_some() {
-            return Ok(());
-        }
-        self.tokens.truncate(count);
-        let text = py_strip(&py_slice(&self.sql, start as isize, self._current as isize));
-        if !text.is_empty() {
-            self._add(TokenType::STRING, Some(text.into()))?;
-        }
-        Ok(())
+        ferrosql_base::helper::maybe_grow(|| {
+            let start = self._current;
+            let count = self.tokens.len();
+            self._scan(true)?;
+            // An index error unwinds from the nested scan, leaving its tokens in place.
+            if self._index_error.is_some() {
+                return Ok(());
+            }
+            self.tokens.truncate(count);
+            let text = py_strip(&py_slice(&self.sql, start as isize, self._current as isize));
+            if !text.is_empty() {
+                self._add(TokenType::STRING, Some(text.into()))?;
+            }
+            Ok(())
+        })
     }
 
     // py: sqlglot/tokenizer_core.py::TokenizerCore._scan_keywords

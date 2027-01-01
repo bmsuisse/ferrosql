@@ -121,62 +121,64 @@ impl Parser<'_> {
     }
 
     // py: jsonpath.py::parse._parse_slice
-    #[recursive::recursive]
     fn slice_(&mut self) -> Result<Value, JsonPathError> {
-        let start = self.literal()?;
-        let mut rest = [Value::None, Value::None];
-        for part in &mut rest {
-            if self.matches(TokenType::COLON) {
-                *part = self.literal()?;
+        ferrosql_base::helper::maybe_grow(|| {
+            let start = self.literal()?;
+            let mut rest = [Value::None, Value::None];
+            for part in &mut rest {
+                if self.matches(TokenType::COLON) {
+                    *part = self.literal()?;
+                }
             }
-        }
-        let [end, step] = rest;
-        if end.is_none() && step.is_none() {
-            return Ok(start);
-        }
-        let args = [("start", start), ("end", end), ("step", step)];
-        Ok(self.node(Kind::JSONPathSlice, args))
+            let [end, step] = rest;
+            if end.is_none() && step.is_none() {
+                return Ok(start);
+            }
+            let args = [("start", start), ("end", end), ("step", step)];
+            Ok(self.node(Kind::JSONPathSlice, args))
+        })
     }
 
     // py: jsonpath.py::parse._parse_bracket
-    #[recursive::recursive]
     fn bracket(&mut self) -> Result<NodeId, JsonPathError> {
-        let literal = self.slice_()?;
-        if literal == Value::Bool(false) {
-            return Err(self.error("Cannot have empty segment"));
-        }
-        let mut indexes = vec![literal];
-        while self.matches(TokenType::COMMA) {
+        ferrosql_base::helper::maybe_grow(|| {
             let literal = self.slice_()?;
-            if literal != Value::Bool(false) {
-                indexes.push(literal);
+            if literal == Value::Bool(false) {
+                return Err(self.error("Cannot have empty segment"));
             }
-        }
-        let node = if indexes.len() == 1 {
-            let index = indexes.remove(0);
-            let kind = match &index {
-                Value::Str(_) => Kind::JSONPathKey,
-                Value::Node(id)
-                    if self
-                        .ast
-                        .is_any(*id, &[Kind::JSONPathScript, Kind::JSONPathFilter]) =>
-                {
-                    Kind::JSONPathSelector
+            let mut indexes = vec![literal];
+            while self.matches(TokenType::COMMA) {
+                let literal = self.slice_()?;
+                if literal != Value::Bool(false) {
+                    indexes.push(literal);
                 }
-                _ => Kind::JSONPathSubscript,
+            }
+            let node = if indexes.len() == 1 {
+                let index = indexes.remove(0);
+                let kind = match &index {
+                    Value::Str(_) => Kind::JSONPathKey,
+                    Value::Node(id)
+                        if self
+                            .ast
+                            .is_any(*id, &[Kind::JSONPathScript, Kind::JSONPathFilter]) =>
+                    {
+                        Kind::JSONPathSelector
+                    }
+                    _ => Kind::JSONPathSubscript,
+                };
+                make!(self.ast, kind, this = index)
+            } else {
+                make!(
+                    self.ast,
+                    Kind::JSONPathUnion,
+                    expressions = Value::List(indexes)
+                )
             };
-            make!(self.ast, kind, this = index)
-        } else {
-            make!(
-                self.ast,
-                Kind::JSONPathUnion,
-                expressions = Value::List(indexes)
-            )
-        };
-        if !self.matches(TokenType::R_BRACKET) {
-            return Err(self.error("Expected TokenType.R_BRACKET"));
-        }
-        Ok(node)
+            if !self.matches(TokenType::R_BRACKET) {
+                return Err(self.error("Expected TokenType.R_BRACKET"));
+            }
+            Ok(node)
+        })
     }
 
     /// Consumes a run of var tokens and returns its source text, spaces included.
