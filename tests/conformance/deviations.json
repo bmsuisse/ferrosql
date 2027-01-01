@@ -758,5 +758,16 @@
     "expect": {
       "sql": "WITH \"_u_0\" AS (SELECT \"l2\".\"l_orderkey\" AS \"l_orderkey\", ARRAY_AGG(\"l2\".\"l_suppkey\") AS \"_u_1\" FROM \"lineitem\" AS \"l2\" GROUP BY \"l2\".\"l_orderkey\"), \"_u_2\" AS (SELECT \"l3\".\"l_orderkey\" AS \"l_orderkey\", ARRAY_AGG(\"l3\".\"l_suppkey\") AS \"_u_3\" FROM \"lineitem\" AS \"l3\" WHERE \"l3\".\"l_commitdate\" < \"l3\".\"l_receiptdate\" GROUP BY \"l3\".\"l_orderkey\") SELECT \"supplier\".\"s_name\" AS \"s_name\", COUNT(*) AS \"numwait\" FROM \"supplier\" AS \"supplier\" JOIN \"lineitem\" AS \"l1\" ON \"l1\".\"l_commitdate\" < \"l1\".\"l_receiptdate\" AND \"l1\".\"l_suppkey\" = \"supplier\".\"s_suppkey\" JOIN \"orders\" AS \"orders\" ON \"l1\".\"l_orderkey\" = \"orders\".\"o_orderkey\" AND \"orders\".\"o_orderstatus\" = 'F' JOIN \"nation\" AS \"nation\" ON \"nation\".\"n_name\" = 'SAUDI ARABIA' AND \"nation\".\"n_nationkey\" = \"supplier\".\"s_nationkey\" LEFT JOIN \"_u_0\" AS \"_u_0\" ON \"_u_0\".\"l_orderkey\" = \"l1\".\"l_orderkey\" LEFT JOIN \"_u_2\" AS \"_u_2\" ON \"_u_2\".\"l_orderkey\" = \"l1\".\"l_orderkey\" WHERE (\"_u_2\".\"l_orderkey\" IS NULL OR NOT ARRAY_LENGTH(LIST_FILTER(\"_u_2\".\"_u_3\", LAMBDA \"_x\" : \"l1\".\"l_suppkey\" <> \"_x\")) <> 0) AND ARRAY_LENGTH(LIST_FILTER(\"_u_0\".\"_u_1\", LAMBDA \"_x\" : \"l1\".\"l_suppkey\" <> \"_x\")) <> 0 AND NOT \"_u_0\".\"l_orderkey\" IS NULL GROUP BY \"supplier\".\"s_name\" ORDER BY \"numwait\" DESC, \"s_name\" NULLS FIRST LIMIT 100"
     }
+  },
+  {
+    "why": "Spark and Databricks 3-argument DATEDIFF counts whole units elapsed, matching DuckDB DATE_SUB rather than DATE_DIFF (which counts boundary crossings; e.g. 2025-01-31 to 2025-02-01 is 0 months, not 1).",
+    "id": "tests.dialects.test_spark.TestSpark.test_spark:88c3d65eee34",
+    "file": "tests/dialects/test_spark.py",
+    "sqlglot": "\"duckdb\": \"SELECT DATE_DIFF('WEEK', CAST('2020-01-01' AS DATE), CAST('2020-12-31' AS DATE))\"",
+    "ferrosql": "\"duckdb\": \"SELECT DATE_SUB('WEEK', CAST('2020-01-01' AS DATE), CAST('2020-12-31' AS DATE))\"",
+    "expect": {
+      "sql": "SELECT DATE_SUB('WEEK', CAST('2020-01-01' AS DATE), CAST('2020-12-31' AS DATE))",
+      "tree": "Select(\n  expressions=[\n    DateDiff(\n      this=TsOrDsToDate(\n        this=Literal(this='2020-12-31', is_string=True)),\n      expression=TsOrDsToDate(\n        this=Literal(this='2020-01-01', is_string=True)),\n      unit=Var(this=WEEK))])"
+    }
   }
 ]

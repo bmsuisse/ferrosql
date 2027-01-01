@@ -593,9 +593,25 @@ when writing `duckdb` (gated on Databricks/Spark input where DuckDB or Snowflake
 - **Missing translations and warnings (#43, #44)**:
   - Translates `GET` (0-based), `TRY_TO_DATE`, `TRY_TO_TIMESTAMP`, `ARRAY_UNION`, `ARRAYS_OVERLAP`, `ARRAY_REPEAT`,
     `FORALL` (3-valued logic), `ZIP_WITH`, `ISNULL`, `NANVL`, `ZEROIFNULL`, `REGEXP`, `REGEXP_SUBSTR` (2-arg),
-    `TIMESTAMP_MILLIS`, `TIMESTAMP_SECONDS`, `TRY_PARSE_JSON`, `MAP_FILTER`, `TRANSFORM_KEYS`, `TRANSFORM_VALUES`,
-    `PMOD`, `POSITIVE`, `NEGATIVE`, `ELT`, `FIELD`, and `SUBSTRING_INDEX`.
+    `TIMESTAMP_MILLIS`, `TIMESTAMP_MICROS`, `TIMESTAMP_SECONDS`, `TRY_PARSE_JSON`, `MAP_FILTER`, `TRANSFORM_KEYS`,
+    `TRANSFORM_VALUES`, `PMOD`, `POSITIVE`, `NEGATIVE`, `ELT`, `FIELD`, and `SUBSTRING_INDEX`.
   - Emits unsupported warnings for `XXHASH64`, `VARIANT_GET`, `TRY_VARIANT_GET`, `IS_VARIANT_NULL`,
     `SCHEMA_OF_VARIANT`, `VARIANT_EXPLODE`, `VARIANT_EXPLODE_OUTER`, `TO_VARIANT_OBJECT`, `FORMAT_NUMBER`,
-    `BROUND`, `STR_TO_MAP`, `MONOTONICALLY_INCREASING_ID`, `TRY_TO_NUMBER`, and `SCHEMA_OF_JSON`.
+    `BROUND`, `STR_TO_MAP`, `MONOTONICALLY_INCREASING_ID`, `TRY_TO_NUMBER`, `SCHEMA_OF_JSON`,
+    `TRY_MAKE_TIMESTAMP`, `TRY_MAKE_TIMESTAMP_NTZ`, `TRY_MAKE_TIMESTAMP_LTZ`, `TRY_MAKE_INTERVAL`, and
+    `WINDOW_TIME`.
+- **Temporal & timezone fixes (#54)**:
+  - `TIMESTAMP_SECONDS(x)`, `TIMESTAMP_MILLIS(x)`, and `TIMESTAMP_MICROS(x)` all return `TIMESTAMPTZ`
+    (`TO_TIMESTAMP`, `EPOCH_MS(CAST(... AS BIGINT)) AT TIME ZONE 'UTC'`, `MAKE_TIMESTAMP(CAST(... AS BIGINT)) AT TIME ZONE 'UTC'`).
+  - `DATE_FROM_UNIX_DATE(n)` emits `CAST('1970-01-01' AS DATE) + CAST(n AS INT)` so DuckDB returns `DATE`.
+  - `TO_UNIX_TIMESTAMP` parses default/Java formats like `UNIX_TIMESTAMP`; `DATE_PART`/`DATEPART`/`WEEKDAY` no longer emit spurious Spark time-window warnings and support `YEAROFWEEK` / `QTR`.
+  - 7-arg `MAKE_TIMESTAMP(..., tz)` binds arg 7 to `zone`; translates `MAKE_TIMESTAMP_NTZ`, `MAKE_TIMESTAMP_LTZ`,
+    `TO_TIMESTAMP_NTZ`, `TO_TIMESTAMP_LTZ`, `MAKE_DT_INTERVAL`, `MAKE_YM_INTERVAL`, `TIME_TRUNC`, `TIMEDIFF`, and
+    `CURRENT_TIMEZONE()` (`CURRENT_SETTING('TimeZone')`).
+  - 3-arg `DATEDIFF`/`DATE_DIFF` emits whole-unit `DATE_SUB` without truncating timestamps to `DATE`, and strips `SQL_TSI_*` prefixes on `DATEDIFF`/`TIMESTAMPDIFF`/`TIMESTAMPADD`.
+  - Normalizes `'Z'`/`'z'` → `'UTC'` and `^(?:UTC)?([+-])` → `GMT$1` in `FROM_UTC_TIMESTAMP`, `TO_UTC_TIMESTAMP`,
+    `CONVERT_TIMEZONE`, `MAKE_TIMESTAMP`, and `MAKE_TIMESTAMP_LTZ`; 2-arg `CONVERT_TIMEZONE` casts its timestamp to `TIMESTAMPTZ`.
+  - `DAYNAME`/`MONTHNAME` emit 3-letter names (`%a`/`%b`), `UNIX_SECONDS` floors before casting to `BIGINT`,
+    `ADD_MONTHS` preserves end-of-month and casts to `DATE`, `TIME_BUCKET` defaults origin to `1970-01-01`,
+    invalid literal `NEXT_DAY` weekdays return `CAST(NULL AS DATE)`, and Spark Java format strings unwrap `'...'` literals and map `uuuu`, `u`, `DDD`, `w`, `ww`.
 

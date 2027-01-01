@@ -30,6 +30,25 @@ pub(crate) fn same_table(a: &str, b: &str) -> bool {
         .all(|(a, b)| a.eq_ignore_ascii_case(b))
 }
 
+/// Whether `name` lives in a read-only system schema (catalog/metadata tables).
+pub(crate) fn is_system_table(name: &str) -> bool {
+    const SYSTEM_SCHEMAS: &[&str] = &[
+        "information_schema",
+        "pg_catalog",
+        "sys",
+        "system",
+        "account_usage",
+    ];
+    let mut parts = name.split('.');
+    let _last = parts.next_back();
+    parts.any(|p| SYSTEM_SCHEMAS.iter().any(|s| p.eq_ignore_ascii_case(s)))
+}
+
+/// Whether two write targets match without pairing an unqualified name with a qualified one.
+pub(crate) fn same_write_target(a: &str, b: &str) -> bool {
+    a.contains('.') == b.contains('.') && same_table(a, b)
+}
+
 pub(crate) fn is_temporary(ast: &Ast, stmt: NodeId) -> bool {
     ast.child(stmt, "properties").is_some_and(|props| {
         ast.walk(props, true)

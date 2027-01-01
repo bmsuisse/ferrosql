@@ -1,16 +1,12 @@
 //! Databricks/Spark to DuckDB rewrites and unsupported warnings (docs/fixes.md).
 
-use std::collections::HashMap;
-
-use crate::ast::{DType, FROM_SPARK, Kind, NodeId, Value, nodes};
-use crate::dialects::Dialect;
+use crate::ast::{FROM_SPARK, Kind, NodeId, Value, nodes};
 use crate::dialects::helpers::{TEMPORAL_TYPES, int_value};
 use crate::errors::SqlglotError;
-use crate::time::format_time;
 
-use super::{Generator, Sql};
+use super::Generator;
 
-/// Databricks/Spark anonymous functions that have DuckDB rewrites (issue #43, #44).
+/// Databricks/Spark anonymous functions that have DuckDB rewrites (issue #43, #44, #54).
 pub(crate) const SPARK_DUCKDB_REWRITE_FUNCS: &[&str] = &[
     "GET",
     "TRY_TO_DATE",
@@ -22,7 +18,17 @@ pub(crate) const SPARK_DUCKDB_REWRITE_FUNCS: &[&str] = &[
     "ZEROIFNULL",
     "REGEXP",
     "TIMESTAMP_MILLIS",
+    "TIMESTAMP_MICROS",
     "TIMESTAMP_SECONDS",
+    "TO_TIMESTAMP_NTZ",
+    "TO_TIMESTAMP_LTZ",
+    "MAKE_TIMESTAMP_NTZ",
+    "MAKE_TIMESTAMP_LTZ",
+    "MAKE_DT_INTERVAL",
+    "MAKE_YM_INTERVAL",
+    "TIME_TRUNC",
+    "TIME_BUCKET",
+    "TIMEDIFF",
     "TRY_PARSE_JSON",
     "MAP_FILTER",
     "TRANSFORM_KEYS",
@@ -32,7 +38,7 @@ pub(crate) const SPARK_DUCKDB_REWRITE_FUNCS: &[&str] = &[
     "FIELD",
 ];
 
-/// Databricks-only anonymous functions with no DuckDB equivalent (issue #44).
+/// Databricks-only anonymous functions with no DuckDB equivalent (issue #44, #54).
 pub(crate) const SPARK_DUCKDB_UNSUPPORTED_FUNCS: &[&str] = &[
     "XXHASH64",
     "VARIANT_GET",
@@ -47,6 +53,11 @@ pub(crate) const SPARK_DUCKDB_UNSUPPORTED_FUNCS: &[&str] = &[
     "MONOTONICALLY_INCREASING_ID",
     "TRY_TO_NUMBER",
     "SCHEMA_OF_JSON",
+    "TRY_MAKE_TIMESTAMP",
+    "TRY_MAKE_TIMESTAMP_NTZ",
+    "TRY_MAKE_TIMESTAMP_LTZ",
+    "TRY_MAKE_INTERVAL",
+    "WINDOW_TIME",
 ];
 
 pub(crate) fn is_known_spark_fn(name: &str) -> bool {
@@ -56,10 +67,13 @@ pub(crate) fn is_known_spark_fn(name: &str) -> bool {
 }
 
 impl Generator {
-    /// Additional DuckDB fixes for Databricks/Spark input (issues #43–#46).
+    /// Additional DuckDB fixes for Databricks/Spark input (issues #43–#46, #54).
     #[inline(never)]
     pub(super) fn duckdb_extra_sql(&mut self, id: NodeId) -> Result<Option<String>, SqlglotError> {
         let from_spark = self.ast[id].meta.get(FROM_SPARK).truthy();
+        if from_spark && let Some(sql) = self.duckdb_spark_time_sql(id)? {
+            return Ok(Some(sql));
+        }
         match self.ast[id].kind {
             Kind::MapContainsKey if from_spark => self.spark_map_contains_key(id),
             Kind::StrToUnix => self.duckdb_str_to_unix(id),
@@ -69,12 +83,6 @@ impl Generator {
             Kind::RegexpSplit => self.duckdb_regexp_split(id),
             Kind::ArraySize => self.duckdb_array_size_map(id),
             Kind::FromJson => self.duckdb_from_json(id, from_spark),
-            Kind::AtTimeZone if from_spark => self.spark_from_utc_timestamp(id),
-            Kind::FromTimeZone if from_spark => self.spark_to_utc_timestamp(id),
-            Kind::TimeToStr if from_spark => {
-                self.spark_date_format_u(id);
-                Ok(None)
-            }
             Kind::ArrayPosition if from_spark && !self.flag(id, "zero_based") => {
                 self.spark_array_position(id)
             }
@@ -113,7 +121,9 @@ impl Generator {
         let Some(this) = self.ast.child(id, "this") else {
             return Ok(None);
         };
-        let is_default_format = match self.ast.child(id, "format") {
+        let from_spark = self.ast[id].meta.get(FROM_SPARK).truthy();
+        let fmt_node = self.ast.child(id, "format");
+        let is_default_format = match fmt_node {
             None => true,
             Some(fmt) => {
                 self.ast.is_string(fmt)
@@ -123,9 +133,6 @@ impl Generator {
                     )
             }
         };
-        if !is_default_format {
-            return Ok(None);
-        }
         let inner = self.unparen_node(this);
         let is_temporal = self.ast.is_type(inner, TEMPORAL_TYPES)
             || matches!(
@@ -137,13 +144,34 @@ impl Generator {
                     .ast
                     .child(inner, "to")
                     .is_some_and(|to| self.ast.is_type(to, TEMPORAL_TYPES)));
-        if !is_temporal {
-            return Ok(None);
+        if is_temporal && is_default_format {
+            return Ok(Some(format!("EPOCH({})", self.sql(this)?)));
         }
-        Ok(Some(format!("EPOCH({})", self.sql(this)?)))
+        if from_spark {
+            match fmt_node {
+                None => {
+                    return Ok(Some(format!(
+                        "EPOCH(STRPTIME({}, '%Y-%m-%d %H:%M:%S'))",
+                        self.sql(this)?
+                    )));
+                }
+                Some(fmt) if self.ast.is_string(fmt) && !self.ast.name(fmt).contains('%') => {
+                    let converted =
+                        super::fixes_duckdb_time::translate_spark_java_format(self.ast.name(fmt));
+                    let node = self.ast.string(&converted);
+                    return Ok(Some(format!(
+                        "EPOCH(STRPTIME({}, {}))",
+                        self.sql(this)?,
+                        self.sql(node)?
+                    )));
+                }
+                _ => {}
+            }
+        }
+        Ok(None)
     }
 
-    fn unparen_node(&self, mut id: NodeId) -> NodeId {
+    pub(super) fn unparen_node(&self, mut id: NodeId) -> NodeId {
         while self.ast.is(id, Kind::Paren)
             && let Some(inner) = self.ast.child(id, "this")
         {
@@ -196,71 +224,6 @@ impl Generator {
             return Ok(None);
         }
         self.duckdb_unsupported_fn("FROM_JSON with a Spark DDL schema")
-    }
-
-    fn naive_timestamp_sql(&mut self, this: NodeId) -> Sql {
-        let inner = self.unparen_node(this);
-        if self.ast.is_any(inner, &[Kind::Cast, Kind::TryCast])
-            && let Some(to) = self.ast.child(inner, "to")
-        {
-            let ts_types = [
-                DType::TIMESTAMPTZ,
-                DType::TIMESTAMPLTZ,
-                DType::TIMESTAMP,
-                DType::TIMESTAMPNTZ,
-            ];
-            if self.ast.is_type(to, &ts_types)
-                && let Some(val) = self.ast.child(inner, "this")
-            {
-                if self.ast.is_string(val) {
-                    return Ok(format!("CAST({} AS TIMESTAMP)", self.sql(val)?));
-                }
-                if self
-                    .ast
-                    .is_type(to, &[DType::TIMESTAMP, DType::TIMESTAMPNTZ])
-                {
-                    return self.sql(this);
-                }
-            }
-        }
-        Ok(format!("CAST({} AS TIMESTAMP)", self.sql(this)?))
-    }
-
-    fn spark_from_utc_timestamp(&mut self, id: NodeId) -> Result<Option<String>, SqlglotError> {
-        let (Some(this), Some(zone)) = (self.ast.child(id, "this"), self.ast.child(id, "zone"))
-        else {
-            return Ok(None);
-        };
-        let naive = self.naive_timestamp_sql(this)?;
-        let zone = self.sql(zone)?;
-        Ok(Some(format!(
-            "({naive} AT TIME ZONE 'UTC') AT TIME ZONE {zone}"
-        )))
-    }
-
-    fn spark_to_utc_timestamp(&mut self, id: NodeId) -> Result<Option<String>, SqlglotError> {
-        let (Some(this), Some(zone)) = (self.ast.child(id, "this"), self.ast.child(id, "zone"))
-        else {
-            return Ok(None);
-        };
-        let naive = self.naive_timestamp_sql(this)?;
-        let zone = self.sql(zone)?;
-        Ok(Some(format!(
-            "{naive} AT TIME ZONE {zone} AT TIME ZONE 'UTC'"
-        )))
-    }
-
-    fn spark_date_format_u(&mut self, id: NodeId) {
-        let Some(fmt_node) = self.ast.child(id, "format") else {
-            return;
-        };
-        if !self.ast.is_string(fmt_node) {
-            return;
-        }
-        let updated = translate_java_u(self.ast.name(fmt_node));
-        if updated != self.ast.name(fmt_node) {
-            self.ast.set(fmt_node, "this", updated);
-        }
     }
 
     fn spark_array_position(&mut self, id: NodeId) -> Result<Option<String>, SqlglotError> {
@@ -452,6 +415,9 @@ impl Generator {
             return self.duckdb_unsupported_fn(&name);
         }
         let args = self.nodes(id, "expressions");
+        if let Some(sql) = self.spark_anonymous_time_sql(&name, &args)? {
+            return Ok(Some(sql));
+        }
         match (name.as_str(), args.as_slice()) {
             ("GET", &[arr, idx]) => {
                 let (arr_sql, idx_sql) = (self.sql(arr)?, self.sql(idx)?);
@@ -463,12 +429,6 @@ impl Generator {
                     )))
                 }
             }
-            ("TRY_TO_DATE", &[s]) => Ok(Some(format!("TRY_CAST({} AS DATE)", self.sql(s)?))),
-            ("TRY_TO_DATE", &[s, fmt]) => self.spark_try_parse_time(s, fmt, true),
-            ("TRY_TO_TIMESTAMP", &[s]) => {
-                Ok(Some(format!("TRY_CAST({} AS TIMESTAMP)", self.sql(s)?)))
-            }
-            ("TRY_TO_TIMESTAMP", &[s, fmt]) => self.spark_try_parse_time(s, fmt, false),
             ("ARRAYS_OVERLAP", &[a, b]) => self.spark_arrays_overlap(a, b),
             ("ARRAY_REPEAT", &[val, n]) => {
                 let (val_sql, n_sql) = (self.sql(val)?, self.sql(n)?);
@@ -499,8 +459,6 @@ impl Generator {
                 self.sql(s)?,
                 self.sql(pat)?
             ))),
-            ("TIMESTAMP_MILLIS", &[n]) => Ok(Some(format!("EPOCH_MS({})", self.sql(n)?))),
-            ("TIMESTAMP_SECONDS", &[n]) => Ok(Some(format!("TO_TIMESTAMP({})", self.sql(n)?))),
             ("TRY_PARSE_JSON", &[s]) => Ok(Some(format!("TRY_CAST({} AS JSON)", self.sql(s)?))),
             ("MAP_FILTER", &[m, lambda]) => self.spark_map_hof(m, lambda, MapHof::Filter),
             ("TRANSFORM_KEYS", &[m, lambda]) => self.spark_map_hof(m, lambda, MapHof::Keys),
@@ -535,28 +493,6 @@ impl Generator {
             }
             _ => Ok(None),
         }
-    }
-
-    fn spark_try_parse_time(
-        &mut self,
-        s: NodeId,
-        fmt: NodeId,
-        to_date: bool,
-    ) -> Result<Option<String>, SqlglotError> {
-        let s_sql = self.sql(s)?;
-        let fmt_sql = if self.ast.is_string(fmt) {
-            let converted = spark_format_to_duckdb(self.ast.name(fmt), &self.dialect)?;
-            let node = self.ast.string(&converted);
-            self.sql(node)?
-        } else {
-            self.sql(fmt)?
-        };
-        let parsed = format!("TRY_STRPTIME({s_sql}, {fmt_sql})");
-        Ok(Some(if to_date {
-            format!("CAST({parsed} AS DATE)")
-        } else {
-            parsed
-        }))
     }
 
     fn spark_map_hof(
@@ -655,74 +591,4 @@ enum MapHof {
     Filter,
     Keys,
     Values,
-}
-
-fn translate_java_u(fmt: &str) -> String {
-    let mut out = String::with_capacity(fmt.len() + 2);
-    let chars: Vec<char> = fmt.chars().collect();
-    let mut i = 0;
-    let mut in_quote = false;
-    while i < chars.len() {
-        let ch = chars[i];
-        if in_quote {
-            out.push(ch);
-            if ch == '\'' {
-                if chars.get(i + 1) == Some(&'\'') {
-                    out.push('\'');
-                    i += 1;
-                } else {
-                    in_quote = false;
-                }
-            }
-            i += 1;
-            continue;
-        }
-        if ch == '\'' {
-            in_quote = true;
-            out.push(ch);
-            i += 1;
-            continue;
-        }
-        if ch == '%' {
-            out.push(ch);
-            i += 1;
-            if i < chars.len() {
-                out.push(chars[i]);
-                if chars[i] == '-' && i + 1 < chars.len() {
-                    i += 1;
-                    out.push(chars[i]);
-                }
-                i += 1;
-            }
-            continue;
-        }
-        let prev_alpha = i > 0 && chars[i - 1].is_ascii_alphabetic();
-        let next_alpha = chars.get(i + 1).is_some_and(char::is_ascii_alphabetic);
-        if ch == 'u' && !prev_alpha && !next_alpha {
-            out.push_str("%u");
-        } else {
-            out.push(ch);
-        }
-        i += 1;
-    }
-    out
-}
-
-fn spark_format_to_duckdb(fmt: &str, duckdb: &Dialect) -> Result<String, SqlglotError> {
-    let spark = Dialect::get_or_raise("spark")?;
-    let mut spark_map: HashMap<String, String> = spark
-        .time_mapping
-        .iter()
-        .map(|&(k, v)| (k.to_owned(), v.to_owned()))
-        .collect();
-    spark_map
-        .entry("u".to_owned())
-        .or_insert_with(|| "%u".to_owned());
-    let intermediate = format_time(fmt, &spark_map, None).unwrap_or_else(|| fmt.to_owned());
-    let duckdb_map: HashMap<String, String> = duckdb
-        .inverse_time_mapping
-        .iter()
-        .map(|&(k, v)| (k.to_owned(), v.to_owned()))
-        .collect();
-    Ok(format_time(&intermediate, &duckdb_map, None).unwrap_or(intermediate))
 }

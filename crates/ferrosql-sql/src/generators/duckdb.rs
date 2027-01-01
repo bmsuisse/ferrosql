@@ -15,6 +15,9 @@ mod templated;
 pub(crate) use scalar::WS_CONTROL_CHARS;
 mod templates;
 mod temporal;
+pub(crate) fn spark_add_months(g: &mut Generator, id: NodeId) -> Sql {
+    temporal::add_months(g, id)
+}
 mod transform;
 
 fn required(ast: &mut Ast, id: NodeId, key: &str) -> Result<NodeId, SqlglotError> {

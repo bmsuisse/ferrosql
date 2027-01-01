@@ -28,6 +28,7 @@ mod expr;
 mod extras;
 mod fixes;
 pub(crate) mod fixes_duckdb;
+mod fixes_duckdb_time;
 mod from_duckdb;
 pub(crate) use expr::INTEGER_TYPES;
 mod hive_base;

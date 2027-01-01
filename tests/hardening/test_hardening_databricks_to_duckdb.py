@@ -59,9 +59,8 @@ def test_issue_45_silent_wrong_results_fixes() -> None:
     ]
     assert _run_dbx("SELECT DATE_FORMAT(DATE '2025-03-15', 'u'), DATE_FORMAT(DATE '2025-03-17', 'u')") == [("6", "1")]
     assert _run_dbx("SELECT DATE_FORMAT(DATE '2025-03-15', 'yyyy-MM-dd u')") == [("2025-03-15 6",)]
-    assert "''u'' %u" in ferrosql.transpile(
-        "SELECT DATE_FORMAT(DATE '2025-03-15', \"yyyy 'u' u\")", read="databricks", write="duckdb"
-    )[0]
+    assert _run_dbx("SELECT DATE_FORMAT(DATE '2025-03-15', \"yyyy 'u' u\")") == [("2025 u 6",)]
+    assert _run_dbx("SELECT DATE_FORMAT(DATE '2025-03-15', \"yyyy-MM-dd'T'HH:mm:ss\")") == [("2025-03-15T00:00:00",)]
     assert _run_dbx(
         "SELECT ARRAY_POSITION(ARRAY('a', 'b'), 'z'), "
         "ARRAY_POSITION(ARRAY('a', 'b'), 'b'), "
@@ -115,9 +114,12 @@ def test_issue_43_translated_functions() -> None:
     assert _run_dbx("SELECT ZEROIFNULL(NULL), ZEROIFNULL(7)") == [(0, 7)]
     assert _run_dbx("SELECT REGEXP('12345', '^[0-9]+'), REGEXP('abc', '^[0-9]+')") == [(True, False)]
     assert _run_dbx("SELECT REGEXP_SUBSTR('abc123def', '[0-9]+'), REGEXP_SUBSTR('abcdef', '[0-9]+')") == [("123", None)]
-    assert _run_dbx("SELECT TIMESTAMP_MILLIS(1700000000000)") == [(datetime.datetime(2023, 11, 14, 22, 13, 20),)]
-    ts_sec = _run_dbx("SELECT TIMESTAMP_SECONDS(1700000000)")[0][0]
-    assert ts_sec.timestamp() == 1700000000.0
+    for tz in ("Europe/Zurich", "UTC"):
+        ts_sec = _run_dbx("SELECT TIMESTAMP_SECONDS(1700000000)", tz=tz)[0][0]
+        ts_ms = _run_dbx("SELECT TIMESTAMP_MILLIS(1700000000000)", tz=tz)[0][0]
+        ts_us = _run_dbx("SELECT TIMESTAMP_MICROS(1700000000000000)", tz=tz)[0][0]
+        assert ts_sec == ts_ms == ts_us
+        assert ts_sec.timestamp() == 1700000000.0
     assert _run_dbx("SELECT TRY_PARSE_JSON('{\"a\":1}'), TRY_PARSE_JSON('not json')") == [('{"a":1}', None)]
     assert _run_dbx("SELECT MAP_FILTER(MAP('a', 1, 'b', 2), (k, v) -> v > 1)") == [({"b": 2},)]
     assert _run_dbx("SELECT TRANSFORM_KEYS(MAP('a', 1, 'b', 2), (k, v) -> UPPER(k))") == [({"A": 1, "B": 2},)]
@@ -151,6 +153,118 @@ def test_issue_44_translations_and_unsupported_warnings() -> None:
         "MONOTONICALLY_INCREASING_ID()",
         "TRY_TO_NUMBER('12', '99')",
         "SCHEMA_OF_JSON('{\"a\":1}')",
+    ):
+        with pytest.raises(UnsupportedError, match="not supported in DuckDB"):
+            ferrosql.transpile(f"SELECT {fn}", read="databricks", write="duckdb", unsupported_level="raise")
+
+
+def test_issue_54_temporal_fixes_and_types() -> None:
+    # Consistent TIMESTAMPTZ types across TIMESTAMP_SECONDS / MILLIS / MICROS and DATE for DATE_FROM_UNIX_DATE.
+    for expr in (
+        "TIMESTAMP_SECONDS(1700000000)",
+        "TIMESTAMP_MILLIS(1700000000000)",
+        "TIMESTAMP_MICROS(1700000000000000)",
+    ):
+        assert _run_dbx(f"SELECT typeof({expr})") == [("TIMESTAMP WITH TIME ZONE",)]
+    assert _run_dbx("SELECT typeof(DATE_FROM_UNIX_DATE(20162)), DATE_FROM_UNIX_DATE(20162)") == [
+        ("DATE", datetime.date(2025, 3, 15))
+    ]
+
+    # TO_UNIX_TIMESTAMP default & Java format strings.
+    assert _run_dbx("SELECT TO_UNIX_TIMESTAMP('2025-03-15', 'yyyy-MM-dd')") == [(1741996800.0,)]
+    assert _run_dbx("SELECT TO_UNIX_TIMESTAMP('2025-03-15 12:00:00')") == [(1742040000.0,)]
+
+    # 7-arg MAKE_TIMESTAMP, MAKE_TIMESTAMP_NTZ/LTZ, TO_TIMESTAMP_NTZ/LTZ, intervals, CURRENT_TIMEZONE.
+    assert _run_dbx("SELECT MAKE_TIMESTAMP(2025, 3, 15, 12, 30, 45, 'UTC')")[0][0].timestamp() == datetime.datetime(
+        2025, 3, 15, 12, 30, 45, tzinfo=datetime.timezone.utc
+    ).timestamp()
+    assert _run_dbx("SELECT MAKE_TIMESTAMP_NTZ(2025, 3, 15, 12, 30, 45)") == [
+        (datetime.datetime(2025, 3, 15, 12, 30, 45),)
+    ]
+    assert _run_dbx("SELECT typeof(MAKE_TIMESTAMP_LTZ(2025, 3, 15, 12, 30, 45))") == [("TIMESTAMP WITH TIME ZONE",)]
+    assert _run_dbx("SELECT TO_TIMESTAMP_NTZ('2025-03-15T12:30:45', \"yyyy-MM-dd'T'HH:mm:ss\")") == [
+        (datetime.datetime(2025, 3, 15, 12, 30, 45),)
+    ]
+    assert _run_dbx("SELECT typeof(TO_TIMESTAMP_LTZ('2025-03-15 12:30:45'))") == [("TIMESTAMP WITH TIME ZONE",)]
+    assert _run_dbx("SELECT MAKE_DT_INTERVAL(1, 2, 3, 4)") == [(datetime.timedelta(days=1, hours=2, minutes=3, seconds=4),)]
+    assert _run_dbx("SELECT MAKE_YM_INTERVAL(1, 2)") == [(datetime.timedelta(days=420),)]
+    assert _run_dbx("SELECT CURRENT_TIMEZONE()", tz="Europe/Zurich") == [("Europe/Zurich",)]
+    assert _run_dbx("SELECT TIME_TRUNC('HOUR', TIME '12:34:56')") == [(datetime.time(12, 0),)]
+
+    # 3-arg DATEDIFF whole units (no date truncation on Spark/Databricks), SQL_TSI_*, TIMEDIFF.
+    assert _run_dbx("SELECT DATEDIFF(MONTH, DATE '2025-01-31', DATE '2025-02-01')") == [(0,)]
+    assert _run_dbx("SELECT DATEDIFF(HOUR, TIMESTAMP '2025-03-15 23:30:00', TIMESTAMP '2025-03-16 00:10:00')") == [(0,)]
+    assert _run_dbx("SELECT TIMESTAMPDIFF(SQL_TSI_DAY, DATE '2025-03-15', DATE '2025-03-20')") == [(5,)]
+    assert _run_dbx("SELECT TIMEDIFF(HOUR, TIMESTAMP '2025-03-15 10:00:00', TIMESTAMP '2025-03-15 13:30:00')") == [(3,)]
+
+    # Spark 3-arg DATEDIFF must not truncate timestamps to DATE.
+    for spark_sql, expected in (
+        ("SELECT DATEDIFF(HOUR, TIMESTAMP '2025-03-15 10:00:00', TIMESTAMP '2025-03-15 15:00:00')", [(5,)]),
+        ("SELECT DATEDIFF(week, '2020-01-01', '2020-12-31')", [(52,)]),
+        ("SELECT DATEDIFF(HOUR, '2025-03-15 10:00:00', '2025-03-15 15:00:00')", [(5,)]),
+    ):
+        spark_diff = ferrosql.transpile(spark_sql, read="spark", write="duckdb")[0]
+        con = duckdb.connect(":memory:")
+        try:
+            assert con.execute(spark_diff).fetchall() == expected
+        finally:
+            con.close()
+
+    # No spurious time-window warning on DATE_PART / DATEPART / WEEKDAY; YEAROFWEEK and QTR work.
+    for sql, expected in (
+        ("SELECT DATE_PART('YEAR', DATE '2025-03-15')", [(2025,)]),
+        ("SELECT DATEPART('DOW', DATE '2025-03-15')", [(7,)]),
+        ("SELECT WEEKDAY(DATE '2025-03-15')", [(5,)]),
+        ("SELECT DATE_PART('YEAROFWEEK', DATE '2024-12-30')", [(2025,)]),
+        ("SELECT DATE_PART('QTR', DATE '2025-03-15')", [(1,)]),
+    ):
+        out = ferrosql.transpile(sql, read="databricks", write="duckdb", unsupported_level="raise")[0]
+        con = duckdb.connect(":memory:")
+        try:
+            assert con.execute(out).fetchall() == expected
+        finally:
+            con.close()
+
+    # Timezone offset normalization, 2-arg CONVERT_TIMEZONE, DAYNAME/MONTHNAME, ADD_MONTHS, UNIX_SECONDS, NEXT_DAY, TIME_BUCKET, Java formats.
+    assert _run_dbx("SELECT CAST(FROM_UTC_TIMESTAMP(TIMESTAMP '2025-03-15 12:00:00', '+02:00') AS STRING)") == [
+        ("2025-03-15 14:00:00",)
+    ]
+    assert _run_dbx("SELECT CAST(FROM_UTC_TIMESTAMP(TIMESTAMP '2025-03-15 12:00:00', 'Z') AS STRING)") == [
+        ("2025-03-15 12:00:00",)
+    ]
+    assert _run_dbx("SELECT CONVERT_TIMEZONE('America/New_York', TIMESTAMP_NTZ '2025-03-15 12:00:00')") == [
+        (datetime.datetime(2025, 3, 15, 7, 0),)
+    ]
+    assert _run_dbx("SELECT DAYNAME(DATE '2025-03-15'), MONTHNAME(DATE '2025-03-15')") == [("Sat", "Mar")]
+    assert _run_dbx("SELECT typeof(ADD_MONTHS(DATE '2025-02-28', 1)), ADD_MONTHS(DATE '2025-02-28', 1)") == [
+        ("DATE", datetime.date(2025, 3, 31))
+    ]
+    assert _run_dbx("SELECT typeof(ADD_MONTHS(TIMESTAMP '2025-01-31 12:34:56', 1)), ADD_MONTHS(TIMESTAMP '2025-01-31 12:34:56', 1)") == [
+        ("DATE", datetime.date(2025, 2, 28))
+    ]
+    assert _run_dbx("SELECT UNIX_SECONDS(TIMESTAMP '2023-11-14 22:13:20.9+00'), UNIX_SECONDS(TIMESTAMP '1969-12-31 23:59:59.5+00')") == [
+        (1700000000, -1)
+    ]
+    assert _run_dbx("SELECT NEXT_DAY(DATE '2025-03-15', 'M'), NEXT_DAY(DATE '2025-03-15', 'invalid')") == [(None, None)]
+    assert _run_dbx("SELECT TRY_TO_DATE('2025-03-15', 'uuuu-MM-dd'), TRY_TO_DATE('2025-005', 'yyyy-DDD')") == [
+        (datetime.date(2025, 3, 15), datetime.date(2025, 1, 5))
+    ]
+    assert _run_dbx("SELECT DATE_FORMAT(DATE '2025-01-05', 'DDD'), FROM_UNIXTIME(1700000000, 'yyyy-MM-dd u')") == [
+        ("005", "2023-11-14 2")
+    ]
+    assert _run_dbx("SELECT TIME_BUCKET(INTERVAL '10' DAY, TIMESTAMP '2025-03-15 12:00:00')")[0][
+        0
+    ].astimezone(datetime.timezone.utc) == datetime.datetime(2025, 3, 13, 0, 0, tzinfo=datetime.timezone.utc)
+    assert _run_dbx("SELECT TIME_BUCKET(INTERVAL '10' DAY, TIMESTAMP_NTZ '2025-03-15 12:00:00')") == [
+        (datetime.datetime(2025, 3, 13, 0, 0),)
+    ]
+
+    for fn in (
+        "TRY_MAKE_TIMESTAMP(2025, 3, 15, 12, 0, 0)",
+        "TRY_MAKE_TIMESTAMP_NTZ(2025, 3, 15, 12, 0, 0)",
+        "TRY_MAKE_TIMESTAMP_LTZ(2025, 3, 15, 12, 0, 0)",
+        "TRY_MAKE_INTERVAL(1, 2)",
+        "WINDOW_TIME(w)",
     ):
         with pytest.raises(UnsupportedError, match="not supported in DuckDB"):
             ferrosql.transpile(f"SELECT {fn}", read="databricks", write="duckdb", unsupported_level="raise")

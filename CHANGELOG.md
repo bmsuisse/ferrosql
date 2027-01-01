@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.0.3
+
+- **Coding-agent plugin skills (`#51`, PR `#52`):** Added four focused skills under `plugin/skills/` (`impact-analysis`, `sql-audit`, `transpile-sql`, `setup-lineage-meta`), refined `optimize-sql` with sibling cross-references, updated `plugin/README.md`, `README.md`, and `book/src/lineage-app.md`, and added plugin manifest/skill hardening tests.
+- **Lineage & MCP fixes (`#53`, `#55`, `#56`):**
+  - Treated external `source` and incomplete schemas as open in MCP `optimize` (`graph.check_schemas()`, empty column list when `!complete`, `validate_qualify_columns = false`, skipping `PushdownProjections` on unqualified/star queries) so valid queries over external tables no longer fail with `Unknown column` or drop columns on `SELECT *` (`#53`).
+  - Aligned MCP `check` / HTTP `/api/check` with CLI `ferrosql check --names` to ignore `__*` framework columns by default when no explicit `[_columns]` override is configured in `lineage.meta.*`, and restricted CLI's `__*` suppression to `unknown_column` (`#55`).
+  - Prevented unqualified write targets such as `CREATE VIEW tables` from matching qualified/system tables like `information_schema.tables` in `write_gaps`, temp-view shadowing, and system-table cross-mentions (`#56`).
+- **Databricks/Spark → DuckDB temporal fixes (`#54`):**
+  - Translated `TIMESTAMP_MICROS` and unified `TIMESTAMP_SECONDS`, `TIMESTAMP_MILLIS`, and `TIMESTAMP_MICROS` to return `TIMESTAMPTZ`; fixed `DATE_FROM_UNIX_DATE` to return `DATE`.
+  - Fixed `TO_UNIX_TIMESTAMP` default/Java format parsing, removed spurious `"Spark's time windows are not supported"` warnings on `DATE_PART`/`DATEPART`/`WEEKDAY` (adding `YEAROFWEEK` and `QTR`), fixed 7-arg `MAKE_TIMESTAMP(..., tz)`, and added translations for `MAKE_TIMESTAMP_NTZ`, `MAKE_TIMESTAMP_LTZ`, `TO_TIMESTAMP_NTZ`, `TO_TIMESTAMP_LTZ`, `MAKE_DT_INTERVAL`, `MAKE_YM_INTERVAL`, `TIME_TRUNC`, `TIMEDIFF`, and `CURRENT_TIMEZONE()`.
+  - Fixed 3-arg `DATEDIFF`/`DATE_DIFF` (whole units, no date truncation in Spark), `SQL_TSI_*` units, timezone offset normalization (`'Z'`, `'+02:00'`, `'UTC+05:30'`), 2-arg `CONVERT_TIMEZONE`, 3-letter `DAYNAME`/`MONTHNAME`, `UNIX_SECONDS` flooring, `ADD_MONTHS` end-of-month preservation and `DATE` return type, `TIME_BUCKET` default `1970-01-01` origin, invalid literal `NEXT_DAY` weekdays, and Java format strings (quoted literals, `uuuu`, `u`, `DDD`, `w`, `ww`).
+  - Emitted unsupported warnings for `TRY_MAKE_TIMESTAMP`, `TRY_MAKE_TIMESTAMP_NTZ`, `TRY_MAKE_TIMESTAMP_LTZ`, `TRY_MAKE_INTERVAL`, and `WINDOW_TIME`.
+
 ## 1.0.2
 
 Bugfix release resolving issues `#38`–`#41` and `#43`–`#48` (also supersedes `1.0.1`, whose `macos-arm64` wheel runner was cancelled by GitHub):
