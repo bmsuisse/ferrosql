@@ -397,6 +397,14 @@ fn arg_max_or_min(g: &mut Generator, id: NodeId, name: &str) -> Sql {
     }
 }
 
+fn table_transform(g: &mut Generator, id: NodeId) -> Sql {
+    transforms::preprocess(g, id, &[transforms::unnest_generate_series], None)
+}
+
+pub(crate) fn is_table_transform(fun: SqlFn) -> bool {
+    std::ptr::fn_addr_eq(fun, table_transform as SqlFn)
+}
+
 // py: generators/hive.py::HiveGenerator.TRANSFORMS
 fn transform(kind: Kind) -> Option<SqlFn> {
     Some(match kind {
@@ -484,9 +492,7 @@ fn transform(kind: Kind) -> Option<SqlFn> {
         Kind::StrToTime => str_to_time_sql,
         Kind::StrToUnix => str_to_unix_sql,
         Kind::StructExtract => helpers::struct_extract_sql,
-        Kind::Table => {
-            |g, id| transforms::preprocess(g, id, &[transforms::unnest_generate_series], None)
-        }
+        Kind::Table => table_transform,
         Kind::TimeStrToTime => |g, id| helpers::timestrtotime_sql(g, id, false),
         Kind::TimestampTrunc => |g, id| {
             let unit = helpers::weekstart_unit_to_str(g, id, "DAY", false)?;

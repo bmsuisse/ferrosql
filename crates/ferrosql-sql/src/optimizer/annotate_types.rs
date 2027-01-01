@@ -176,6 +176,8 @@ fn missing(what: &str) -> SqlglotError {
 }
 
 // py: optimizer/annotate_types.py::TypeAnnotator
+type TableColumnCache = HashMap<NodeId, HashMap<(String, Option<bool>), Option<NodeId>>>;
+
 pub struct TypeAnnotator<'a> {
     pub ast: &'a mut Ast,
     pub schema: &'a mut MappingSchema,
@@ -186,8 +188,9 @@ pub struct TypeAnnotator<'a> {
     null_expressions: Vec<NodeId>,
     setop_column_types: HashMap<NodeId, Vec<(String, Ty)>>,
     table_column_aliases: HashMap<NodeId, HashMap<String, String>>,
+    table_column_cache: TableColumnCache,
     overwrite_types: bool,
-    scope_source_selects: HashMap<(ScopeId, String), Dict<Ty>>,
+    scope_source_selects: HashMap<ScopeId, HashMap<String, Dict<Ty>>>,
     pub binary_coercions: Option<Box<Coercion<'a>>>,
 }
 
@@ -198,7 +201,7 @@ pub struct Memory {
     null_expressions: Vec<NodeId>,
     setop_column_types: HashMap<NodeId, Vec<(String, Ty)>>,
     table_column_aliases: HashMap<NodeId, HashMap<String, String>>,
-    scope_source_selects: HashMap<(ScopeId, String), Dict<Ty>>,
+    scope_source_selects: HashMap<ScopeId, HashMap<String, Dict<Ty>>>,
 }
 
 impl Memory {
@@ -215,7 +218,11 @@ impl Memory {
         };
         let columns = self.setop_column_types.values().flatten();
         nodes.extend(columns.filter_map(|(_, ty)| typed(ty)));
-        let selects = self.scope_source_selects.values().flat_map(|d| &d.0);
+        let selects = self
+            .scope_source_selects
+            .values()
+            .flat_map(|m| m.values())
+            .flat_map(|d| &d.0);
         nodes.extend(selects.filter_map(|(_, ty)| typed(ty)));
         nodes.extend(&self.null_expressions);
         nodes.extend(self.setop_column_types.keys());
@@ -245,8 +252,10 @@ impl Memory {
             .into_iter()
             .map(|(node, aliases)| (moved(node), aliases))
             .collect();
-        for selects in self.scope_source_selects.values_mut() {
-            selects.0.iter_mut().for_each(|(_, t)| ty(t));
+        for by_source in self.scope_source_selects.values_mut() {
+            for selects in by_source.values_mut() {
+                selects.0.iter_mut().for_each(|(_, t)| ty(t));
+            }
         }
     }
 }
@@ -379,6 +388,7 @@ impl<'a> TypeAnnotator<'a> {
             null_expressions: Vec::new(),
             setop_column_types: HashMap::default(),
             table_column_aliases: HashMap::default(),
+            table_column_cache: HashMap::default(),
             overwrite_types,
             scope_source_selects: HashMap::default(),
             binary_coercions: None,
@@ -498,21 +508,23 @@ impl<'a> TypeAnnotator<'a> {
         Ok(())
     }
 
-    // py: optimizer/annotate_types.py::TypeAnnotator._get_scope_source_selects
-    fn get_scope_source_selects(&mut self, scope: ScopeId, source_name: &str) -> Res<Dict<Ty>> {
+    fn ensure_scope_source_selects(&mut self, scope: ScopeId, source_name: &str) -> Res<()> {
+        if self
+            .scope_source_selects
+            .get(&scope)
+            .is_some_and(|m| m.contains_key(source_name))
+        {
+            return Ok(());
+        }
         ferrosql_base::helper::maybe_grow(|| {
-            let key = (scope, source_name.to_owned());
-            if let Some(selects) = self.scope_source_selects.get(&key) {
-                return Ok(selects.clone());
-            }
             let mut selects = Dict::default();
             let source = self.scopes[scope].sources.get(source_name).copied();
             let mut pivots = Vec::new();
-            for pivot in self.scopes.pivots(self.ast, scope) {
+            for &pivot in self.scopes.ensure_pivots(self.ast, scope) {
                 let Some(parent) = self.ast[pivot].parent else {
                     continue;
                 };
-                let all = self.nodes(parent, "pivots");
+                let all = crate::ast::nodes(self.ast, parent, "pivots");
                 if all.last() == Some(&pivot) && self.ast.alias_or_name(pivot) == source_name {
                     pivots = all;
                     break;
@@ -544,9 +556,26 @@ impl<'a> TypeAnnotator<'a> {
             } else if let Some(Source::Scope(source)) = source {
                 selects = self.get_source_scope_selects(source)?;
             }
-            self.scope_source_selects.insert(key, selects.clone());
-            Ok(selects)
+            self.scope_source_selects
+                .entry(scope)
+                .or_default()
+                .insert(source_name.to_owned(), selects);
+            Ok(())
         })
+    }
+
+    fn get_scope_source_select(
+        &mut self,
+        scope: ScopeId,
+        source_name: &str,
+        column: &str,
+    ) -> Res<Option<Ty>> {
+        self.ensure_scope_source_selects(scope, source_name)?;
+        Ok(self
+            .scope_source_selects
+            .get(&scope)
+            .and_then(|m| m.get(source_name))
+            .and_then(|selects| selects.get(column).copied()))
     }
 
     fn table_types(&mut self, table: NodeId) -> Res<Dict<Ty>> {
@@ -723,14 +752,6 @@ impl<'a> TypeAnnotator<'a> {
         Ok(())
     }
 
-    fn children_to_annotate(&self, id: NodeId) -> Vec<NodeId> {
-        let mut children: Vec<NodeId> = self.ast.iter_expressions(id).collect();
-        if self.ast.is_any(id, &LAMBDA_FUNCS) {
-            children.sort_by_key(|&child| !self.ast.is(child, Kind::Lambda));
-        }
-        children
-    }
-
     // py: optimizer/annotate_types.py::TypeAnnotator.annotate_expression
     pub fn annotate_expression(&mut self, expression: NodeId, scope: Option<ScopeId>) -> Res<()> {
         let mut stack = vec![(expression, false)];
@@ -747,8 +768,11 @@ impl<'a> TypeAnnotator<'a> {
                 if self.ast.is(expr, Kind::Lambda) && !self.ast.is_any(expr, &LAMBDA_FUNCS) {
                     self.bind_lambda_parameters(expr)?;
                 }
-                let children = self.children_to_annotate(expr);
-                stack.extend(children.into_iter().map(|child| (child, false)));
+                let start = stack.len();
+                stack.extend(self.ast.iter_expressions(expr).map(|child| (child, false)));
+                if self.ast.is_any(expr, &LAMBDA_FUNCS) {
+                    stack[start..].sort_by_key(|&(child, _)| !self.ast.is(child, Kind::Lambda));
+                }
                 continue;
             }
             if let Some(scope) = scope {
@@ -833,9 +857,9 @@ impl<'a> TypeAnnotator<'a> {
                 self.set_type(expr, column_type)?;
             }
             (Some(Source::Scope(source)), Some(at)) => {
-                let selects = self.get_scope_source_selects(at, &table)?;
+                let ty = self.get_scope_source_select(at, &table, &name)?;
                 let expression = self.scopes[source].expression;
-                if let Some(&ty) = selects.get(&name) {
+                if let Some(ty) = ty {
                     self.set_type(expr, ty)?;
                 } else if self.ast.is(expression, Kind::Unnest) {
                     let ty = Ty::from(self.ty(expression));
@@ -846,11 +870,8 @@ impl<'a> TypeAnnotator<'a> {
             }
             _ => {
                 let mut ty = None;
-                if !self.scopes.pivots(self.ast, scope).is_empty() {
-                    ty = self
-                        .get_scope_source_selects(scope, &table)?
-                        .get(&name)
-                        .copied();
+                if !self.scopes.ensure_pivots(self.ast, scope).is_empty() {
+                    ty = self.get_scope_source_select(scope, &table, &name)?;
                 }
                 self.set_type(expr, ty.unwrap_or(Ty::D(DType::UNKNOWN)))?;
             }
@@ -902,13 +923,57 @@ impl<'a> TypeAnnotator<'a> {
             }
             None => expr,
         };
-        let found = self.schema.get_column_type(self.ast, source, column)?;
-        let found = found.map(|node| self.ast.copy_from(&self.schema.types, node));
+        let found = if self.schema.host.is_none() {
+            let ident = match self.ast.is(column, Kind::Column) {
+                true => self.ast.child(column, "this"),
+                false => Some(column),
+            };
+            let key = ident.map(|id| {
+                let quoted = self
+                    .ast
+                    .is(id, Kind::Identifier)
+                    .then(|| self.ast.get(id, "quoted").truthy());
+                (self.ast.name(id).to_owned(), quoted)
+            });
+            if let Some(ref key) = key
+                && let Some(&cached) = self
+                    .table_column_cache
+                    .get(&source)
+                    .and_then(|m| m.get(key))
+            {
+                cached
+            } else {
+                let looked = self.schema.get_column_type(self.ast, source, column)?;
+                if let Some(key) = key {
+                    self.table_column_cache
+                        .entry(source)
+                        .or_default()
+                        .insert(key, looked);
+                }
+                looked
+            }
+        } else {
+            self.schema.get_column_type(self.ast, source, column)?
+        };
+        let found = found.map(|node| {
+            let src = &self.schema.types[node];
+            if src.kind == Kind::DataType
+                && src.args.entries().len() == 1
+                && src.comments.is_empty()
+                && src.meta.is_empty()
+                && src.dtype.is_none()
+                && let Some(dt) = self.schema.types.this(node).as_dtype()
+            {
+                return self.ast.data_type(dt);
+            }
+            self.ast.copy_from(&self.schema.types, node)
+        });
         let unknown = found.is_none_or(|node| self.is_type(node, &[DType::UNKNOWN]));
         if unknown && self.ast.get(source, "pivots").truthy() {
             let table = self.ast.text(expr, "table").to_owned();
-            let selects = self.get_scope_source_selects(scope, &table)?;
-            return Ok(selects.get(name).copied().unwrap_or(Ty::D(DType::UNKNOWN)));
+            return Ok(self
+                .get_scope_source_select(scope, &table, name)?
+                .unwrap_or(Ty::D(DType::UNKNOWN)));
         }
         Ok(Ty::from(found))
     }
@@ -990,7 +1055,13 @@ impl<'a> TypeAnnotator<'a> {
         let pivots = self.scopes.pivots(self.ast, scope);
         let mut column_types = Dict::default();
         if pivots.iter().any(|&pivot| self.ast.alias(pivot) == name) {
-            column_types = self.get_scope_source_selects(scope, &name)?;
+            self.ensure_scope_source_selects(scope, &name)?;
+            column_types = self
+                .scope_source_selects
+                .get(&scope)
+                .and_then(|m| m.get(&name))
+                .cloned()
+                .unwrap_or_default();
         } else {
             match source {
                 Some(Source::Scope(source)) => {

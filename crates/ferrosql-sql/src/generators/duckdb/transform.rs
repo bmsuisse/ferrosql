@@ -13,14 +13,16 @@ pub(super) fn call(g: &mut Generator, id: NodeId, name: &str, keys: &[&str]) -> 
     g.func(name, &args)
 }
 
+pub(super) fn select_transform(g: &mut Generator, id: NodeId) -> Sql {
+    transforms::preprocess(g, id, &[connect_by_to_recursive_cte, seq_to_range], None)
+}
+
 // py: generators/duckdb.py::DuckDBGenerator.TRANSFORMS
 pub(super) fn transform(kind: Kind) -> Option<SqlFn> {
     Some(match kind {
         Kind::Pivot => |g, id| transforms::preprocess(g, id, &[unqualify_pivot_columns], None),
         Kind::DateDiff | Kind::DatetimeDiff => date_diff,
-        Kind::Select => |g, id| {
-            transforms::preprocess(g, id, &[connect_by_to_recursive_cte, seq_to_range], None)
-        },
+        Kind::Select => select_transform,
         Kind::AnyValue => any_value,
         Kind::ApproxDistinct => helpers::approx_count_distinct_sql,
         Kind::Array => |g, id| {

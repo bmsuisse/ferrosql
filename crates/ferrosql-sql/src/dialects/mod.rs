@@ -814,6 +814,7 @@ pub fn single_statement(
             )
         }
     };
+    ast.set_single_root();
     Ok((ast, root))
 }
 

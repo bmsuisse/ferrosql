@@ -342,63 +342,109 @@ pub fn projection_reachability(
             .collect(),
     };
     let mut pending = VecDeque::new();
-    for root in roots {
-        let outputs = &graph.output_nodes[&root];
-        let all = match whole_query {
-            true => Bits::with(0),
-            false => Bits::first(outputs.len()),
-        };
-        let scope_node = graph.scope_nodes[&root];
-        pending.push_back(scope_node);
-        for (i, &output) in outputs.iter().enumerate() {
-            graph.nodes[output].required_by = match whole_query {
-                true => all.clone(),
-                false => Bits::with(i),
-            };
-            pending.push_back(output);
-        }
-        graph.nodes[scope_node].required_by = all;
-    }
-    let mut queued = vec![false; graph.nodes.len()];
-    for &node in &pending {
-        queued[node] = true;
-    }
-    while let Some(node) = pending.pop_front() {
-        queued[node] = false;
-        let len = graph.nodes[node].dependencies.len();
-        for i in 0..len {
-            let dependency = graph.nodes[node].dependencies[i];
-            if dependency == node {
-                continue;
-            }
-            let (req, dep) = if node < dependency {
-                let (lo, hi) = graph.nodes.split_at_mut(dependency);
-                (&lo[node].required_by, &mut hi[0].required_by)
-            } else {
-                let (lo, hi) = graph.nodes.split_at_mut(node);
-                (&hi[0].required_by, &mut lo[dependency].required_by)
-            };
-            if dep.add(req) && !queued[dependency] {
-                queued[dependency] = true;
-                pending.push_back(dependency);
-            }
-        }
-    }
-
     let mut live = HashMap::new();
     let mut selections = HashMap::new();
+    if whole_query {
+        let mut required = vec![false; graph.nodes.len()];
+        let mut queued = vec![false; graph.nodes.len()];
+        for root in roots {
+            let scope_node = graph.scope_nodes[&root];
+            required[scope_node] = true;
+            queued[scope_node] = true;
+            pending.push_back(scope_node);
+            for &output in &graph.output_nodes[&root] {
+                required[output] = true;
+                queued[output] = true;
+                pending.push_back(output);
+            }
+        }
+        while let Some(node) = pending.pop_front() {
+            queued[node] = false;
+            for &dependency in &graph.nodes[node].dependencies {
+                if dependency != node && !required[dependency] {
+                    required[dependency] = true;
+                    if !queued[dependency] {
+                        queued[dependency] = true;
+                        pending.push_back(dependency);
+                    }
+                }
+            }
+        }
+        let one = Bits::with(0);
+        for &scope in &order {
+            let scope_node = graph.scope_nodes[&scope];
+            live.insert(
+                scope,
+                if required[scope_node] {
+                    one.clone()
+                } else {
+                    Bits::default()
+                },
+            );
+            let outputs = graph.output_nodes[&scope]
+                .iter()
+                .map(|&node| {
+                    if required[node] {
+                        one.clone()
+                    } else {
+                        Bits::default()
+                    }
+                })
+                .collect();
+            selections.insert(scope, outputs);
+        }
+    } else {
+        for root in roots {
+            let outputs = &graph.output_nodes[&root];
+            let all = Bits::first(outputs.len());
+            let scope_node = graph.scope_nodes[&root];
+            pending.push_back(scope_node);
+            for (i, &output) in outputs.iter().enumerate() {
+                graph.nodes[output].required_by = Bits::with(i);
+                pending.push_back(output);
+            }
+            graph.nodes[scope_node].required_by = all;
+        }
+        let mut queued = vec![false; graph.nodes.len()];
+        for &node in &pending {
+            queued[node] = true;
+        }
+        while let Some(node) = pending.pop_front() {
+            queued[node] = false;
+            let len = graph.nodes[node].dependencies.len();
+            for i in 0..len {
+                let dependency = graph.nodes[node].dependencies[i];
+                if dependency == node {
+                    continue;
+                }
+                let (req, dep) = if node < dependency {
+                    let (lo, hi) = graph.nodes.split_at_mut(dependency);
+                    (&lo[node].required_by, &mut hi[0].required_by)
+                } else {
+                    let (lo, hi) = graph.nodes.split_at_mut(node);
+                    (&hi[0].required_by, &mut lo[dependency].required_by)
+                };
+                if dep.add(req) && !queued[dependency] {
+                    queued[dependency] = true;
+                    pending.push_back(dependency);
+                }
+            }
+        }
+        for &scope in &order {
+            let scope_node = graph.scope_nodes[&scope];
+            live.insert(
+                scope,
+                std::mem::take(&mut graph.nodes[scope_node].required_by),
+            );
+            let outputs = graph.output_nodes[&scope]
+                .iter()
+                .map(|&node| std::mem::take(&mut graph.nodes[node].required_by))
+                .collect();
+            selections.insert(scope, outputs);
+        }
+    }
     let mut set_names = HashMap::new();
     for &scope in &order {
-        let scope_node = graph.scope_nodes[&scope];
-        live.insert(
-            scope,
-            std::mem::take(&mut graph.nodes[scope_node].required_by),
-        );
-        let outputs = graph.output_nodes[&scope]
-            .iter()
-            .map(|&node| std::mem::take(&mut graph.nodes[node].required_by))
-            .collect();
-        selections.insert(scope, outputs);
         let query = scopes[scope].expression;
         if ast.is(query, Kind::SetOperation) {
             set_names.insert(scope, ast.named_selects(query).map_err(expr_error)?);

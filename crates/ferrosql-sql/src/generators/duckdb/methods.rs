@@ -482,7 +482,7 @@ pub(super) fn join(g: &mut Generator, id: NodeId, join_op: Option<&str>) -> Sql 
 }
 
 // py: generators/duckdb.py::DuckDBGenerator.in_sql
-fn in_sql(g: &mut Generator, id: NodeId) -> Sql {
+pub(super) fn in_sql(g: &mut Generator, id: NodeId) -> Sql {
     let Some(unnest) = g.ast.child(id, "unnest") else {
         return g.in_sql(id);
     };

@@ -152,10 +152,11 @@ fn merge_ctes(ast: &mut Ast, tree: &mut Tree, budget: &mut CopyBudget) -> Res<bo
     for &outer in &order {
         let selected = tree
             .scopes
-            .selected_sources(ast, outer)?
+            .ensure_selected_sources(ast, outer)?
             .0
-            .into_iter()
-            .map(|(_, (table, source))| (table, source, false));
+            .iter()
+            .map(|(_, (table, source))| (*table, *source, false))
+            .collect::<Vec<_>>();
         let arguments = tree
             .scopes
             .table_argument_sources(ast, outer)
@@ -166,7 +167,7 @@ fn merge_ctes(ast: &mut Ast, tree: &mut Tree, budget: &mut CopyBudget) -> Res<bo
             .semi_anti_sources(ast, outer)
             .into_iter()
             .map(|(table, source)| (table, source, true));
-        for (table, source, semi_anti) in selected.chain(arguments).chain(semi_anti) {
+        for (table, source, semi_anti) in selected.into_iter().chain(arguments).chain(semi_anti) {
             let Source::Scope(inner) = source else {
                 continue;
             };

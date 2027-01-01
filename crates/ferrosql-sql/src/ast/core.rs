@@ -749,6 +749,7 @@ impl Ast {
                 }
             }
             if !is_self {
+                self.multi_root = true;
                 let node = &mut self.node_mut(id);
                 node.parent = None;
                 node.arg_key = None;

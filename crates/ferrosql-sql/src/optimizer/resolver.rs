@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use crate::trie::{FastMap as HashMap, FastSet as HashSet};
 use std::sync::Arc;
 
 use super::schema::MappingSchema;
@@ -79,7 +79,9 @@ pub struct Resolver {
     source_nodes: Option<HashMap<String, NodeId>>,
     unambiguous_columns: Option<HashMap<String, String>>,
     all_columns: Option<HashSet<String>>,
-    columns_cache: HashMap<(String, bool), Arc<Vec<String>>>,
+    columns_cache_all: HashMap<String, Arc<Vec<String>>>,
+    columns_cache_visible: HashMap<String, Arc<Vec<String>>>,
+    columns_sets: HashMap<String, Arc<HashSet<String>>>,
     column_type_cache: HashMap<(Source, String), Option<NodeId>>,
     outer_resolvers: Option<Vec<Resolver>>,
     select_aliases: Option<HashSet<String>>,
@@ -94,8 +96,10 @@ impl Resolver {
             source_nodes: None,
             unambiguous_columns: None,
             all_columns: None,
-            columns_cache: HashMap::new(),
-            column_type_cache: HashMap::new(),
+            columns_cache_all: HashMap::default(),
+            columns_cache_visible: HashMap::default(),
+            columns_sets: HashMap::default(),
+            column_type_cache: HashMap::default(),
             outer_resolvers: None,
             select_aliases: None,
         }
@@ -110,13 +114,43 @@ impl Resolver {
         source_columns: Option<&SourceColumns>,
     ) -> Res<Option<NodeId>> {
         ferrosql_base::helper::maybe_grow(|| {
-            let column_name = c.ast.name(column).to_owned();
             let join_context = match source_columns {
                 None => self.column_join_context(c, column),
                 Some(_) => None,
             };
             let semi_or_anti = join_context.is_some_and(|join| c.ast.is_semi_or_anti_join(join));
 
+            if !semi_or_anti
+                && source_columns.is_none()
+                && let Some(unambiguous) = self.unambiguous_columns.as_ref()
+                && let Some(found) = unambiguous.get(c.ast.name(column))
+            {
+                if found.is_empty() {
+                    return Ok(None);
+                }
+                let table_name = found.as_str();
+                let selected = c.scopes.ensure_selected_sources(c.ast, self.scope)?;
+                let (alias, fallback) = match selected.get(table_name) {
+                    Some(&(mut node, _)) => {
+                        if c.ast.is(node, Kind::Query) {
+                            while c.ast.alias(node) != table_name
+                                && let Some(parent) = c.ast[node].parent
+                            {
+                                node = parent;
+                            }
+                        }
+                        (c.ast.child(node, "alias"), false)
+                    }
+                    None => (None, true),
+                };
+                if !fallback && let Some(alias) = alias {
+                    return Ok(c.ast.child(alias, "this").map(|this| c.ast.copy(this)));
+                }
+                let owned = table_name.to_owned();
+                return Ok(Some(c.ast.identifier(&owned, None)));
+            }
+
+            let column_name = c.ast.name(column).to_owned();
             let mut table_name = match semi_or_anti {
                 true => None,
                 false => self.table_name_from_sources(c, &column_name, source_columns)?,
@@ -141,7 +175,7 @@ impl Resolver {
                 && c.ast.find_ancestor(column, &[Kind::Select]) == Some(expression)
                 && !(c.dialect.tables_referenceable_as_columns
                     && c.scopes
-                        .selected_sources(c.ast, self.scope)?
+                        .ensure_selected_sources(c.ast, self.scope)?
                         .contains(&column_name))
             {
                 // Alias references are expanded elsewhere
@@ -163,7 +197,7 @@ impl Resolver {
             let Some(table_name) = table_name.filter(|name| !name.is_empty()) else {
                 return Ok(None);
             };
-            let selected = c.scopes.selected_sources(c.ast, self.scope)?;
+            let selected = c.scopes.ensure_selected_sources(c.ast, self.scope)?;
             let Some(&(mut node, _)) = selected.get(&table_name) else {
                 return Ok(Some(c.ast.identifier(&table_name, None)));
             };
@@ -259,7 +293,7 @@ impl Resolver {
             Some(aliases) => aliases,
             None => {
                 let expression = c.scopes[self.scope].expression;
-                let mut aliases = HashSet::new();
+                let mut aliases = HashSet::default();
                 if c.ast.is(expression, Kind::Select) {
                     for select in c.selects(expression)? {
                         if c.ast.is(select, Kind::Alias) {
@@ -312,7 +346,7 @@ impl Resolver {
             let other = operand(c, "expression")?;
             let right = Self::get_source_columns_from_set_op(c, other)?;
             let unique = |names: &mut Vec<String>| {
-                let mut seen = HashSet::new();
+                let mut seen = HashSet::default();
                 names.retain(|name| seen.insert(name.clone()));
             };
             let mut columns = left;
@@ -354,8 +388,12 @@ impl Resolver {
         name: &str,
         only_visible: bool,
     ) -> Res<Arc<Vec<String>>> {
-        let key = (name.to_owned(), only_visible);
-        if let Some(found) = self.columns_cache.get(&key) {
+        let cache = if only_visible {
+            &self.columns_cache_visible
+        } else {
+            &self.columns_cache_all
+        };
+        if let Some(found) = cache.get(name) {
             return Ok(found.clone());
         }
         let scope = &c.scopes[self.scope];
@@ -376,7 +414,7 @@ impl Resolver {
             Source::Scope(child) => self.scope_columns(c, child)?,
         };
 
-        let selected = c.scopes.selected_sources(c.ast, self.scope)?;
+        let selected = c.scopes.ensure_selected_sources(c.ast, self.scope)?;
         let mut node = selected.get(name).map(|&(node, _)| node);
         if node.is_none()
             && c.scopes
@@ -410,8 +448,30 @@ impl Resolver {
         }
 
         let columns = Arc::new(columns);
-        self.columns_cache.insert(key, columns.clone());
+        let cache = if only_visible {
+            &mut self.columns_cache_visible
+        } else {
+            self.columns_sets.remove(name);
+            &mut self.columns_cache_all
+        };
+        cache.insert(name.to_owned(), columns.clone());
         Ok(columns)
+    }
+
+    /// Checks membership in a cached `FastSet` for `table` (call when `cols.len() > 8`).
+    pub(crate) fn source_contains_in_set(
+        &mut self,
+        table: &str,
+        cols: &[String],
+        name: &str,
+    ) -> bool {
+        if let Some(set) = self.columns_sets.get(table) {
+            return set.contains(name) || set.contains("*");
+        }
+        let set: Arc<HashSet<String>> = Arc::new(cols.iter().cloned().collect());
+        let found = set.contains(name) || set.contains("*");
+        self.columns_sets.insert(table.to_owned(), set);
+        found
     }
 
     fn scope_columns(&mut self, c: &mut Context<'_>, source: ScopeId) -> Res<Vec<String>> {
@@ -502,8 +562,9 @@ impl Resolver {
         let all = match self.source_columns.take() {
             Some(all) => all,
             None => {
-                let selected = c.scopes.selected_sources(c.ast, self.scope)?;
-                let mut names: Vec<String> = selected.0.into_iter().map(|(name, _)| name).collect();
+                let selected = c.scopes.ensure_selected_sources(c.ast, self.scope)?;
+                let mut names: Vec<String> =
+                    selected.0.iter().map(|(name, _)| name.clone()).collect();
                 let laterals = &c.scopes[self.scope].lateral_sources.0;
                 names.extend(laterals.iter().map(|(name, _)| name.clone()));
                 let mut all = SourceColumns::default();
@@ -528,8 +589,13 @@ impl Resolver {
             let unambiguous = match self.unambiguous_columns.take() {
                 Some(unambiguous) => unambiguous,
                 None => {
-                    let all = self.all_source_columns(c)?.clone();
-                    self.unambiguous(c, &all)
+                    if self.source_columns.is_none() {
+                        self.all_source_columns(c)?;
+                    }
+                    let all = self.source_columns.take().unwrap_or_default();
+                    let built = self.unambiguous(c, &all);
+                    self.source_columns = Some(all);
+                    built
                 }
             };
             let unambiguous = self.unambiguous_columns.insert(unambiguous);
@@ -553,7 +619,7 @@ impl Resolver {
         let name = c.ast.alias_or_name(join).to_owned();
         let selected = c
             .scopes
-            .selected_sources(c.ast, self.scope)
+            .ensure_selected_sources(c.ast, self.scope)
             .is_ok_and(|selected| selected.contains(&name));
         let semi = &c.scopes.collected(c.ast, self.scope).semi_anti_join_tables;
         // e.g. in ClickHouse `b` is an array expression in `a ARRAY JOIN b`
@@ -616,7 +682,7 @@ impl Resolver {
         source_columns: &SourceColumns,
     ) -> HashMap<String, String> {
         let Some(((first_table, first_columns), rest)) = source_columns.0.split_first() else {
-            return HashMap::new();
+            return HashMap::default();
         };
         let mut unambiguous: HashMap<String, String> = first_columns
             .iter()
@@ -626,7 +692,7 @@ impl Resolver {
             return unambiguous;
         }
         // A BigQuery UNNEST alias shadows a column of the same name
-        let mut unnest_aliases: HashMap<String, String> = HashMap::new();
+        let mut unnest_aliases: HashMap<String, String> = HashMap::default();
         if c.dialect.unnest_column_only {
             for (name, source) in &c.scopes[self.scope].sources.0 {
                 if let Some(expression) = c.source_expression(*source)

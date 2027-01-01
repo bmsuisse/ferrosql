@@ -172,7 +172,8 @@ fn eliminate_derived_table(
     // Neither drop the pivots of a subquery nor eliminate a lateral correlated one
     let parent = scopes[scope].parent;
     if parent.is_some_and(|parent| {
-        !scopes.pivots(ast, parent).is_empty() || ast.is(scopes[parent].expression, Kind::Lateral)
+        !scopes.ensure_pivots(ast, parent).is_empty()
+            || ast.is(scopes[parent].expression, Kind::Lateral)
     }) {
         return Ok(None);
     }

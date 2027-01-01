@@ -10,7 +10,7 @@ use crate::expressions::Name;
 use crate::generator::GeneratorOptions;
 use crate::helper::split_num_words;
 use crate::optimizer::normalize_identifiers::normalize_identifiers;
-use crate::optimizer::qualify::{self, qualify};
+use crate::optimizer::qualify;
 use crate::optimizer::schema::MappingSchema;
 use crate::optimizer::scope::{
     ScopeId, ScopeType, Scopes, Source, build_scope, expr_error, find_all_in_scope,
@@ -201,12 +201,25 @@ fn build(
         }
         expression = expand(ast, expression, &sources, dialect, 0)?;
     }
-    if !options.qualified {
-        expression = qualify(ast, expression, dialect, schema, options.qualify)?;
-    }
     let fail = |message: &str| SqlglotError::Other(message.to_owned());
-    let (scopes, root) = build_scope(ast, expression)?
-        .ok_or_else(|| fail("Cannot build lineage, sql must be SELECT"))?;
+    let reused = if !options.qualified {
+        let (expr, scopes) = ferrosql_sql::optimizer::qualify::qualify_with_scopes(
+            ast,
+            expression,
+            dialect,
+            schema,
+            options.qualify,
+        )?;
+        expression = expr;
+        scopes
+    } else {
+        None
+    };
+    let (scopes, root) = match reused {
+        Some(found) => found,
+        None => build_scope(ast, expression)?
+            .ok_or_else(|| fail("Cannot build lineage, sql must be SELECT"))?,
+    };
     let selectable = scopes[root].expression;
     if !ast.is(selectable, Kind::Selectable) {
         return Err(fail("Cannot build lineage, sql must be a query"));

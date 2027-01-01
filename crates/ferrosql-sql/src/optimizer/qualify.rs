@@ -1,8 +1,12 @@
 use super::isolate_table_selects::isolate_table_selects;
 use super::normalize_identifiers::normalize_identifiers;
-use super::qualify_columns::{self, qualify_columns, quote_identifiers, validate_qualify_columns};
+use super::qualify_columns::{
+    self, qualify_columns_with_scopes, quote_identifiers, validate_qualify_columns,
+    validate_qualify_columns_with_scopes,
+};
 use super::qualify_tables::{self, qualify_tables};
 use super::schema::MappingSchema;
+use super::scope::{ScopeId, Scopes};
 use crate::ast::{Ast, NodeId};
 use crate::dialects::Dialect;
 use crate::errors::SqlglotError;
@@ -58,11 +62,22 @@ pub fn qualify(
     expression: NodeId,
     dialect: &Dialect,
     schema: &mut MappingSchema,
-    mut options: Options<'_>,
+    options: Options<'_>,
 ) -> Result<NodeId, SqlglotError> {
+    Ok(qualify_with_scopes(ast, expression, dialect, schema, options)?.0)
+}
+
+#[doc(hidden)]
+pub fn qualify_with_scopes(
+    ast: &mut Ast,
+    expression: NodeId,
+    dialect: &Dialect,
+    schema: &mut MappingSchema,
+    mut options: Options<'_>,
+) -> Result<(NodeId, Option<(Scopes, ScopeId)>), SqlglotError> {
     let tables = std::mem::take(&mut options.tables);
     let expression = qualify_names(ast, expression, dialect, tables)?;
-    qualify_rest(ast, expression, dialect, schema, options)
+    qualify_rest_with_scopes(ast, expression, dialect, schema, options)
 }
 
 /// The steps of [`qualify`] up to the point where every table has been passed to `on_qualify`.
@@ -81,22 +96,44 @@ pub fn qualify_names(
 // py: optimizer/qualify.py::qualify
 pub fn qualify_rest(
     ast: &mut Ast,
-    mut expression: NodeId,
+    expression: NodeId,
     dialect: &Dialect,
     schema: &mut MappingSchema,
     options: Options<'_>,
 ) -> Result<NodeId, SqlglotError> {
+    Ok(qualify_rest_with_scopes(ast, expression, dialect, schema, options)?.0)
+}
+
+fn qualify_rest_with_scopes(
+    ast: &mut Ast,
+    mut expression: NodeId,
+    dialect: &Dialect,
+    schema: &mut MappingSchema,
+    options: Options<'_>,
+) -> Result<(NodeId, Option<(Scopes, ScopeId)>), SqlglotError> {
     if options.isolate_tables {
         expression = isolate_table_selects(ast, expression, schema)?;
     }
+    let mut reused = None;
     if options.qualify_columns {
-        expression = qualify_columns(ast, expression, schema, options.columns)?;
+        let (expr, scopes) = qualify_columns_with_scopes(ast, expression, schema, options.columns)?;
+        expression = expr;
+        reused = scopes;
     }
     if options.quote_identifiers {
         expression = quote_identifiers(ast, expression, dialect, options.identify);
     }
     if options.validate_qualify_columns {
-        validate_qualify_columns(ast, expression, options.sql)?;
+        if let Some((ref mut scopes, ref order)) = reused {
+            validate_qualify_columns_with_scopes(ast, expression, scopes, order, options.sql)?;
+        } else {
+            validate_qualify_columns(ast, expression, options.sql)?;
+        }
     }
-    Ok(expression)
+    let root = reused.and_then(|(scopes, order)| {
+        let root = *order.last()?;
+        (scopes[root].parent.is_none() && scopes[root].expression == expression)
+            .then_some((scopes, root))
+    });
+    Ok((expression, root))
 }

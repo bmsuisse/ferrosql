@@ -1260,16 +1260,16 @@ impl<'a> Simplifier<'a> {
 
             // Resets the parent pointers, which the rules above can leave inconsistent
             let mut args = std::mem::take(&mut ast[original].args);
-            let mut none_keys = Vec::new();
+            let mut has_none = false;
             for (key, value) in args.entries() {
                 if value.is_none() {
-                    none_keys.push(key.clone());
+                    has_none = true;
                 } else {
                     ast.set_parent(original, key, value, None);
                 }
             }
-            for key in none_keys {
-                args.remove(&key);
+            if has_none {
+                args.retain(|_, value| !value.is_none());
             }
             ast[original].args = args;
 
@@ -1687,26 +1687,31 @@ impl<'a> Simplifier<'a> {
             _ => ast.or_(operands, false, true),
         };
         // Do not deduplicate XOR as A XOR A != A if A == True
-        let mut arr: Vec<(String, NodeId)> = Vec::new();
-        if flattened.len() <= 8 {
-            for &e in &flattened {
-                let sql = generate(ast, e, false)?;
-                match arr.iter_mut().find(|(known, _)| known == &sql) {
+        let mut buf = String::with_capacity(flattened.len() * 32);
+        let mut stack = Vec::with_capacity(16);
+        let mut raw: Vec<(usize, usize, NodeId)> = Vec::with_capacity(flattened.len());
+        for &e in &flattened {
+            let start = buf.len();
+            generate_into(ast, e, false, &mut stack, &mut buf)?;
+            raw.push((start, buf.len(), e));
+        }
+        let mut arr: Vec<(&str, NodeId)> = Vec::with_capacity(raw.len());
+        if raw.len() <= 8 {
+            for &(start, end, e) in &raw {
+                let sql = &buf[start..end];
+                match arr.iter_mut().find(|(known, _)| *known == sql) {
                     Some((_, slot)) if kind != Kind::Xor => *slot = e,
                     _ => arr.push((sql, e)),
                 }
             }
         } else {
-            let mut positions = BTreeMap::new();
-            for &e in &flattened {
-                let sql = generate(ast, e, false)?;
-                match positions.get(&sql) {
-                    Some(&at) if kind != Kind::Xor => {
-                        let entry: &mut (String, NodeId) = &mut arr[at];
-                        entry.1 = e;
-                    }
+            let mut positions: crate::trie::FastMap<&str, usize> = crate::trie::FastMap::default();
+            for &(start, end, e) in &raw {
+                let sql = &buf[start..end];
+                match positions.get(sql) {
+                    Some(&at) if kind != Kind::Xor => arr[at].1 = e,
                     _ => {
-                        positions.insert(sql.clone(), arr.len());
+                        positions.insert(sql, arr.len());
                         arr.push((sql, e));
                     }
                 }
@@ -1715,7 +1720,7 @@ impl<'a> Simplifier<'a> {
 
         // check if the operands are already sorted, if not sort them
         if arr.windows(2).any(|pair| pair[1].0 < pair[0].0) {
-            arr.sort_by(|a, b| a.0.cmp(&b.0));
+            arr.sort_by(|a, b| a.0.cmp(b.0));
             let operands: Vec<_> = arr.iter().map(|(_, e)| *e).collect();
             return Ok(combine(ast, &operands)?);
         }
@@ -2741,8 +2746,20 @@ enum Item<'a> {
 pub fn generate(ast: &Ast, expression: NodeId, comments: bool) -> Result<String, SqlglotError> {
     // Sized for a typical operand: growing from empty shows in profiles
     let mut stack = Vec::with_capacity(16);
-    stack.push(Item::Node(expression));
     let mut sql = String::with_capacity(64);
+    generate_into(ast, expression, comments, &mut stack, &mut sql)?;
+    Ok(sql)
+}
+
+fn generate_into<'a>(
+    ast: &'a Ast,
+    expression: NodeId,
+    comments: bool,
+    stack: &mut Vec<Item<'a>>,
+    sql: &mut String,
+) -> Result<(), SqlglotError> {
+    stack.clear();
+    stack.push(Item::Node(expression));
     while let Some(item) = stack.pop() {
         match item {
             Item::Text(text) => sql.push_str(&text),
@@ -2766,7 +2783,7 @@ pub fn generate(ast: &Ast, expression: NodeId, comments: bool) -> Result<String,
                 if comments && !found.is_empty() {
                     stack.push(Item::Text(format!(" /*{}*/", found.join(",")).into()));
                 }
-                gen_node(ast, node, &mut stack)?;
+                gen_node(ast, node, stack)?;
             }
             Item::Value(value) => match value {
                 Value::None => {}
@@ -2775,7 +2792,7 @@ pub fn generate(ast: &Ast, expression: NodeId, comments: bool) -> Result<String,
                 Value::Host(host) => sql.push_str(&host.text),
                 Value::List(values) | Value::Tuple(values) => {
                     push_list(
-                        &mut stack,
+                        stack,
                         values.iter().filter(|v| !v.is_none()).map(Item::Value),
                     );
                     // The last separator is dropped.
@@ -2796,7 +2813,7 @@ pub fn generate(ast: &Ast, expression: NodeId, comments: bool) -> Result<String,
             },
         }
     }
-    Ok(sql)
+    Ok(())
 }
 
 fn plain_column_parts(ast: &Ast, node: NodeId) -> Option<[Option<&[u8]>; 4]> {

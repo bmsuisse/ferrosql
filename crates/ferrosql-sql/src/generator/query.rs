@@ -163,25 +163,75 @@ impl Generator {
         Ok(alias)
     }
 
+    pub(crate) fn push_tablealias_sql(
+        &mut self,
+        id: NodeId,
+        out: &mut String,
+    ) -> Result<bool, SqlglotError> {
+        if !self.ast.get(id, "columns").items().is_empty() {
+            return Ok(false);
+        }
+        let start = out.len();
+        self.push_key(id, "this", out)?;
+        if out.len() == start && !self.dialect.unnest_column_only {
+            out.push_str(&self.next_name());
+        }
+        Ok(true)
+    }
+
     // py: generator.py::Generator.table_parts
     pub(crate) fn table_parts_base(&mut self, id: NodeId) -> Sql {
         self.reach("table_parts");
         let mut out = String::new();
+        self.push_table_parts_base(id, &mut out)?;
+        Ok(out)
+    }
+
+    pub(crate) fn push_table_parts_base(
+        &mut self,
+        id: NodeId,
+        out: &mut String,
+    ) -> Result<(), SqlglotError> {
+        self.reach("table_parts");
+        let base = out.len();
         for key in ["catalog", "db", "this"] {
             if let Some(child) = self.ast.child(id, key) {
-                if !out.is_empty() {
+                if out.len() > base {
                     out.push('.');
                 }
-                self.push_sql(child, &mut out)?;
+                self.push_sql(child, out)?;
             } else if !self.ast.get(id, key).is_none() {
                 let part = self.sql_key(id, key)?;
-                if !out.is_empty() {
+                if out.len() > base {
                     out.push('.');
                 }
                 out.push_str(&part);
             }
         }
-        Ok(out)
+        Ok(())
+    }
+
+    pub(crate) fn push_table_sql(
+        &mut self,
+        id: NodeId,
+        out: &mut String,
+    ) -> Result<bool, SqlglotError> {
+        for (key, value) in self.ast[id].args.iter() {
+            if !value.is_none() && !matches!(key, "catalog" | "db" | "this" | "alias") {
+                return Ok(false);
+            }
+        }
+        self.reach("table_sql");
+        self.push_table_parts_base(id, out)?;
+        if !self.ast.get(id, "alias").is_none() {
+            let before = out.len();
+            out.push_str(" AS ");
+            self.push_key(id, "alias", out)?;
+            if out.len() == before + 4 {
+                out.truncate(before);
+            }
+        }
+        Ok(true)
     }
 
     pub fn table_sql(&mut self, id: NodeId) -> Sql {
@@ -348,6 +398,80 @@ impl Generator {
         sql.push_str(&pivots);
         self.push_query_modifiers(id, &mut sql)?;
         self.prepend_ctes(id, sql)
+    }
+
+    pub(crate) fn push_subquery_sql(
+        &mut self,
+        id: NodeId,
+        out: &mut String,
+    ) -> Result<bool, SqlglotError> {
+        if !self.ast.get(id, "sample").is_none()
+            || !self.ast.get(id, "pivots").items().is_empty()
+            || self.flag(id, "with_")
+        {
+            return Ok(false);
+        }
+        self.reach("subquery_sql");
+        out.push('(');
+        self.push_key(id, "this", out)?;
+        out.push(')');
+        if !self.ast.get(id, "alias").is_none() {
+            let before = out.len();
+            out.push_str(" AS ");
+            self.push_key(id, "alias", out)?;
+            if out.len() == before + 4 {
+                out.truncate(before);
+            }
+        }
+        self.push_query_modifiers(id, out)?;
+        Ok(true)
+    }
+
+    pub(crate) fn push_select_sql(
+        &mut self,
+        id: NodeId,
+        out: &mut String,
+    ) -> Result<bool, SqlglotError> {
+        if self.flag(id, "with_")
+            || !self.ast.get(id, "exclude").items().is_empty()
+            || (!self.flags.supports_select_into && self.ast.child(id, "into").is_some())
+            || (self.flags.limit_is_top
+                && self
+                    .ast
+                    .child(id, "limit")
+                    .is_some_and(|l| self.ast.is(l, Kind::Limit)))
+            || !self.ast.get(id, "kind").is_none()
+            || !self.ast.get(id, "operation_modifiers").items().is_empty()
+            || self.ast.child(id, "hint").is_some()
+        {
+            return Ok(false);
+        }
+        self.reach("select_sql");
+        out.push_str("SELECT");
+        if !self.ast.get(id, "distinct").is_none() {
+            let before = out.len();
+            out.push(' ');
+            self.push_key(id, "distinct", out)?;
+            if out.len() == before + 1 {
+                out.truncate(before);
+            }
+        }
+        if !self.ast.get(id, "expressions").items().is_empty() {
+            let before = out.len();
+            out.push(' ');
+            self.push_expressions(id, Expressions::default(), out)?;
+            if out.len() == before + 1 {
+                out.truncate(before);
+            }
+        }
+        if !self.ast.get(id, "into").is_none() {
+            self.push_key(id, "into", out)?;
+        }
+        if !self.ast.get(id, "from_").is_none() {
+            self.push_key(id, "from_", out)?;
+        }
+        self.push_query_modifiers(id, out)?;
+        Ok(true)
     }
 
     // py: generator.py::Generator.select_sql
@@ -548,55 +672,133 @@ impl Generator {
             }
         }
 
-        if !self.ast.get(id, "joins").items().is_empty() {
-            for join in self.nodes(id, "joins") {
-                out.push_str(&self.sql(join)?);
+        let push_list = |g: &mut Self, key: &str, out: &mut String| -> Result<(), SqlglotError> {
+            let items = g.ast.get(id, key).items();
+            if items.is_empty() {
+                return Ok(());
             }
-        }
-        if !self.ast.get(id, "laterals").items().is_empty() {
-            for lateral in self.nodes(id, "laterals") {
-                out.push_str(&self.sql(lateral)?);
+            if !g.options.pretty && items.len() <= 16 {
+                let mut stack = [id; 16];
+                let count = items.len();
+                let mut all_nodes = true;
+                for (slot, item) in stack.iter_mut().zip(items.iter()) {
+                    match item.as_node() {
+                        Some(node) => *slot = node,
+                        None => {
+                            all_nodes = false;
+                            break;
+                        }
+                    }
+                }
+                if all_nodes {
+                    return stack[..count]
+                        .iter()
+                        .try_for_each(|&node| g.push_sql(node, out));
+                }
             }
-        }
+            for node in g.nodes(id, key) {
+                if !g.options.pretty {
+                    g.push_sql(node, out)?;
+                } else {
+                    out.push_str(&g.sql(node)?);
+                }
+            }
+            Ok(())
+        };
+        push_list(self, "joins", out)?;
+        push_list(self, "laterals", out)?;
         for key in ["prewhere", "where", "connect", "group", "having"] {
             if !self.ast.get(id, key).is_none() {
-                out.push_str(&self.sql_key(id, key)?);
+                if !self.options.pretty {
+                    self.push_key(id, key, out)?;
+                } else {
+                    out.push_str(&self.sql_key(id, key)?);
+                }
             }
         }
         // py: generator.py::Generator.AFTER_HAVING_MODIFIER_TRANSFORMS
         for &(key, _) in self.flags.after_having_modifier_transforms {
             match key {
                 "windows" if self.flag(id, "windows") => {
-                    let windows = self.expressions(id, Expressions::flat("windows"))?;
                     if self.options.pretty {
+                        let windows = self.expressions(id, Expressions::flat("windows"))?;
                         out.push_str(&self.seg("WINDOW ", " "));
+                        out.push_str(&windows);
                     } else {
                         out.push_str(" WINDOW ");
+                        self.push_expressions(id, Expressions::flat("windows"), out)?;
                     }
-                    out.push_str(&windows);
                 }
                 "windows" => {}
                 key if !self.ast.get(id, key).is_none() => {
-                    out.push_str(&self.sql_key(id, key)?);
+                    if !self.options.pretty {
+                        self.push_key(id, key, out)?;
+                    } else {
+                        out.push_str(&self.sql_key(id, key)?);
+                    }
                 }
                 _ => {}
             }
         }
         if !self.ast.get(id, "order").is_none() {
-            out.push_str(&self.sql_key(id, "order")?);
+            if !self.options.pretty {
+                self.push_key(id, "order", out)?;
+            } else {
+                out.push_str(&self.sql_key(id, "order")?);
+            }
         }
         let fetch = limit.is_some_and(|limit| self.ast.is(limit, Kind::Fetch));
-        for part in self.offset_limit_modifiers(id, fetch, limit)? {
-            out.push_str(&part);
+        if !self.options.pretty && self.table.base_offset_limit {
+            self.reach("offset_limit_modifiers");
+            if fetch {
+                if !self.ast.get(id, "offset").is_none() {
+                    self.push_key(id, "offset", out)?;
+                }
+                if let Some(lim) = limit {
+                    self.push_sql(lim, out)?;
+                }
+            } else {
+                if let Some(lim) = limit {
+                    self.push_sql(lim, out)?;
+                }
+                if !self.ast.get(id, "offset").is_none() {
+                    self.push_key(id, "offset", out)?;
+                }
+            }
+        } else {
+            for part in self.offset_limit_modifiers(id, fetch, limit)? {
+                out.push_str(&part);
+            }
         }
-        for part in self.after_limit_modifiers(id)? {
-            out.push_str(&part);
+        let skip_after_limit = !self.options.pretty
+            && self.ast.get(id, "locks").items().is_empty()
+            && (self.table.duckdb_after_limit
+                || (self.table.base_after_limit && self.ast.get(id, "sample").is_none()));
+        if skip_after_limit {
+            if self.table.base_after_limit {
+                self.reach("after_limit_modifiers");
+            }
+        } else {
+            for part in self.after_limit_modifiers(id)? {
+                out.push_str(&part);
+            }
         }
         if !self.ast.get(id, "for_").is_none() {
-            out.push_str(&self.sql_key(id, "for_")?);
+            if !self.options.pretty {
+                self.push_key(id, "for_", out)?;
+            } else {
+                out.push_str(&self.sql_key(id, "for_")?);
+            }
         }
-        let options = self.options_modifier(id)?;
-        out.push_str(&options);
+        if !self.options.pretty
+            && self.table.base_options_modifier
+            && self.ast.get(id, "options").items().is_empty()
+        {
+            self.reach("options_modifier");
+        } else {
+            let options = self.options_modifier(id)?;
+            out.push_str(&options);
+        }
         Ok(())
     }
 
@@ -900,6 +1102,125 @@ impl Generator {
         Ok(())
     }
 
+    pub(crate) fn push_join_sql(
+        &mut self,
+        id: NodeId,
+        out: &mut String,
+    ) -> Result<bool, SqlglotError> {
+        if self.flag(id, "match_condition")
+            || self.flag(id, "nearest")
+            || !self.ast.get(id, "using").items().is_empty()
+            || !self.ast.get(id, "expressions").items().is_empty()
+            || !self.ast.get(id, "pivots").items().is_empty()
+            || self.captures_join(id)
+        {
+            return Ok(false);
+        }
+        let unnests = self.dialect.data.class_name == "DuckDB"
+            || self.flags.supports_left_join_unnest == Some(true);
+        if unnests
+            && !self.ast.text(id, "side").eq_ignore_ascii_case("LEFT")
+            && self.ast.child(id, "this").is_some_and(|lateral| {
+                self.ast.is(lateral, Kind::Lateral)
+                    && !self.flag(lateral, "view")
+                    && self
+                        .ast
+                        .child(lateral, "this")
+                        .is_some_and(|this| is_outer_generator(&self.ast, this))
+            })
+        {
+            return Ok(false);
+        }
+        self.reach("join_sql");
+        fn upper_cow(text: &str) -> Cow<'_, str> {
+            if text.is_empty()
+                || text
+                    .bytes()
+                    .all(|b| !b.is_ascii_lowercase() && b.is_ascii())
+            {
+                Cow::Borrowed(text)
+            } else {
+                Cow::Owned(text.to_uppercase())
+            }
+        }
+        let mut kind = upper_cow(self.ast.text(id, "kind"));
+        let has_on = !self.ast.get(id, "on").is_none();
+        if kind == "CROSS"
+            && !self.flag(id, "directed")
+            && has_on
+            && !matches!(
+                self.dialect.data.name,
+                "" | "mysql" | "sqlite" | "hive" | "spark2" | "spark" | "databricks"
+            )
+        {
+            kind = Cow::Borrowed("");
+        }
+        let side = match !self.flags.semi_anti_join_with_side && (kind == "SEMI" || kind == "ANTI")
+        {
+            true => Cow::Borrowed(""),
+            false => upper_cow(self.ast.text(id, "side")),
+        };
+        let global = if self.flag(id, "global_") {
+            "GLOBAL"
+        } else {
+            ""
+        };
+        let hint = match self.flags.join_hints {
+            true => upper_cow(self.ast.text(id, "hint")),
+            false => Cow::Borrowed(""),
+        };
+        let directed = match self.flag(id, "directed") && self.flags.directed_joins {
+            true => "DIRECTED",
+            false => "",
+        };
+        let method = upper_cow(self.ast.text(id, "method"));
+        let has_op = !(method.is_empty()
+            && global.is_empty()
+            && side.is_empty()
+            && kind.is_empty()
+            && hint.is_empty()
+            && directed.is_empty());
+        let this = self.ast.child(id, "this");
+        if !has_on && !has_op {
+            let applied = this.is_some_and(|this| {
+                self.ast.is(this, Kind::Lateral) && !self.ast.get(this, "cross_apply").is_none()
+            });
+            out.push_str(if applied { " " } else { ", " });
+        } else {
+            let start = out.len();
+            let mut wrote = false;
+            for part in [
+                method.as_ref(),
+                global,
+                side.as_ref(),
+                kind.as_ref(),
+                hint.as_ref(),
+                directed,
+            ] {
+                if !part.is_empty() {
+                    out.push(' ');
+                    out.push_str(part);
+                    wrote = true;
+                }
+            }
+            if !wrote || &out[start + 1..] != "STRAIGHT_JOIN" {
+                out.push_str(" JOIN");
+            }
+            out.push(' ');
+        }
+        drop((method, side, kind, hint));
+        self.push_key(id, "this", out)?;
+        if has_on {
+            let before_on = out.len();
+            out.push_str(" ON ");
+            self.push_key(id, "on", out)?;
+            if out.len() == before_on + 4 {
+                out.truncate(before_on);
+            }
+        }
+        Ok(true)
+    }
+
     pub(crate) fn join_entry(&mut self, id: NodeId) -> Sql {
         self.join_sql(id, None)
     }
@@ -1145,6 +1466,33 @@ impl Generator {
         self.op_expressions(&this, id, true)
     }
 
+    pub(crate) fn push_order_sql(
+        &mut self,
+        id: NodeId,
+        out: &mut String,
+    ) -> Result<bool, SqlglotError> {
+        if !self.ast.get(id, "this").is_none()
+            || self.ast[id]
+                .parent
+                .is_some_and(|parent| self.ast.is(parent, Kind::Properties))
+        {
+            return Ok(false);
+        }
+        let op = if self.flag(id, "siblings") {
+            " ORDER SIBLINGS BY"
+        } else {
+            " ORDER BY"
+        };
+        out.push_str(op);
+        let before = out.len();
+        out.push(' ');
+        self.push_expressions(id, Expressions::default(), out)?;
+        if out.len() == before + 1 {
+            out.truncate(before);
+        }
+        Ok(true)
+    }
+
     pub(crate) fn order_entry(&mut self, id: NodeId) -> Sql {
         self.order_sql(id, false)
     }
@@ -1378,16 +1726,26 @@ impl Generator {
 
     // py: generator.py::Generator.limit_sql
     fn limit_sql_base(&mut self, id: NodeId, top: bool) -> Sql {
+        let mut out = String::with_capacity(10);
+        self.push_limit_sql(id, top, &mut out)?;
+        Ok(out)
+    }
+
+    pub(crate) fn push_limit_sql(
+        &mut self,
+        id: NodeId,
+        top: bool,
+        out: &mut String,
+    ) -> Result<(), SqlglotError> {
         self.text_operands(id, &["expression", "offset"])?;
         let kw = if top { "TOP" } else { "LIMIT" };
-        let mut out = String::with_capacity(10);
         if let Some(child) = self.ast.child(id, "this") {
-            self.push_sql(child, &mut out)?;
+            self.push_sql(child, out)?;
         } else {
             out.push_str(&self.sql_key(id, "this")?);
         }
         if self.is_limit_all(id) && !self.dialect.supports_limit_all {
-            return Ok(out);
+            return Ok(());
         }
         if self.options.pretty {
             out.push_str(&self.seg(kw, " "));
@@ -1427,22 +1785,35 @@ impl Generator {
             out.push('(');
         }
         if let Some(n) = offset {
-            self.push_sql(n, &mut out)?;
+            self.push_sql(n, out)?;
             if expr.is_some() {
                 out.push_str(", ");
             }
         }
         if let Some(n) = expr {
-            self.push_sql(n, &mut out)?;
+            self.push_sql(n, out)?;
         }
         if non_number {
             out.push(')');
         }
+        if !self.options.pretty {
+            let options = self.sql_key(id, "limit_options")?;
+            out.push_str(&options);
+            if !self.ast.get(id, "expressions").items().is_empty() {
+                let before = out.len();
+                out.push_str(" BY ");
+                self.push_expressions(id, Expressions::flat("expressions"), out)?;
+                if out.len() == before + 4 {
+                    out.truncate(before);
+                }
+            }
+            return Ok(());
+        }
         let by = self.expressions(id, Expressions::flat("expressions"))?;
         let options = self.sql_key(id, "limit_options")?;
         out.push_str(&options);
-        push_prefixed(&mut out, " BY ", &by);
-        Ok(out)
+        push_prefixed(out, " BY ", &by);
+        Ok(())
     }
 
     pub(crate) fn limit_entry(&mut self, id: NodeId) -> Sql {

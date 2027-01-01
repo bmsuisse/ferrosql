@@ -5,7 +5,7 @@
 use crate::ast::{Kind, NodeId, Value};
 use crate::errors::SqlglotError;
 
-use super::{DispatchMethod, DispatchTransform, Generator, MAX_DEPTH, SqlFn, expr};
+use super::{DispatchMethod, Generator, MAX_DEPTH, PushKind};
 
 impl Generator {
     pub(crate) fn push_sql(&mut self, id: NodeId, out: &mut String) -> Result<(), SqlglotError> {
@@ -15,8 +15,33 @@ impl Generator {
         self.push_sql_inner(id, out)
     }
 
+    pub(crate) fn push_key(
+        &mut self,
+        id: NodeId,
+        key: &str,
+        out: &mut String,
+    ) -> Result<(), SqlglotError> {
+        match self.ast.get(id, key) {
+            Value::None => Ok(()),
+            Value::Node(child) => self.push_sql(*child, out),
+            Value::Str(text) => {
+                out.push_str(text);
+                Ok(())
+            }
+            other => {
+                let value = other.clone();
+                out.push_str(&self.sql_value(&value)?);
+                Ok(())
+            }
+        }
+    }
+
     fn push_sql_inner(&mut self, id: NodeId, out: &mut String) -> Result<(), SqlglotError> {
-        if self.user.is_some() || self.depth >= MAX_DEPTH || self.ast.over_limit() {
+        if self.options.pretty
+            || self.user.is_some()
+            || self.depth >= MAX_DEPTH
+            || self.ast.over_limit()
+        {
             out.push_str(&self.sql(id)?);
             return Ok(());
         }
@@ -31,74 +56,274 @@ impl Generator {
             out.push_str(&self.sql(id)?);
             return Ok(());
         }
-        let (transform, method) = self.table.kinds[kind as usize];
-        if !matches!(transform, DispatchTransform::None) {
-            out.push_str(&self.sql(id)?);
-            return Ok(());
-        }
-        match method {
-            DispatchMethod::Constant(text) => {
-                out.push_str(text);
+        let push_kind = self.table.push_kinds[kind as usize];
+        if !matches!(push_kind, PushKind::Fallback) {
+            self.depth += 1;
+            let handled = self.push_kind(push_kind, kind, id, out);
+            self.depth -= 1;
+            if handled? {
                 return Ok(());
             }
-            DispatchMethod::Prefixed(prefix) if !self.options.pretty => {
-                if let Some(child) = self.ast.child(id, "this") {
-                    self.depth += 1;
-                    let res = self.push_prefixed_sql(child, prefix, out);
-                    self.depth -= 1;
-                    return res;
-                }
-            }
-            DispatchMethod::Binary(op) if !self.options.pretty && !op.is_empty() => {
-                if self.push_binary_fast(id, kind, op, out)? {
-                    return Ok(());
-                }
-            }
-            DispatchMethod::Fn(fun) => {
-                if std::ptr::fn_addr_eq(fun, Generator::identifier_sql as SqlFn) {
-                    self.depth += 1;
-                    self.push_identifier_sql(id, out);
-                    self.depth -= 1;
-                    return Ok(());
-                }
-                if std::ptr::fn_addr_eq(fun, Generator::literal_sql as SqlFn) {
-                    self.depth += 1;
-                    self.push_literal_sql(id, out);
-                    self.depth -= 1;
-                    return Ok(());
-                }
-                if std::ptr::fn_addr_eq(fun, Generator::column_sql as SqlFn)
-                    && std::ptr::fn_addr_eq(self.hooks.expr.column_parts, expr::HOOKS.column_parts)
-                    && !self.flag(id, "join_mark")
-                    && !(!self.ast[id].meta.is_empty()
-                        && self.marked(id, crate::ast::UNREACHED_TABLE))
-                {
-                    self.depth += 1;
-                    let res = self.push_column_sql(id, out);
-                    self.depth -= 1;
-                    return res;
-                }
-                if std::ptr::fn_addr_eq(fun, Generator::null_sql as SqlFn) {
-                    out.push_str("NULL");
-                    return Ok(());
-                }
-                if std::ptr::fn_addr_eq(fun, Generator::boolean_sql as SqlFn) {
-                    self.reach("boolean_sql");
-                    out.push_str(if self.flag(id, "this") {
-                        "TRUE"
-                    } else {
-                        "FALSE"
-                    });
-                    return Ok(());
-                }
-                if !self.options.pretty && self.push_base_fn(fun, id, kind, out)? {
-                    return Ok(());
-                }
-            }
-            _ => {}
         }
         out.push_str(&self.sql(id)?);
         Ok(())
+    }
+
+    fn push_kind(
+        &mut self,
+        push_kind: PushKind,
+        kind: Kind,
+        id: NodeId,
+        out: &mut String,
+    ) -> Result<bool, SqlglotError> {
+        match push_kind {
+            PushKind::Constant => {
+                if let DispatchMethod::Constant(text) = self.table.kinds[kind as usize].1 {
+                    out.push_str(text);
+                    return Ok(true);
+                }
+            }
+            PushKind::Prefixed => {
+                if let DispatchMethod::Prefixed(prefix) = self.table.kinds[kind as usize].1
+                    && let Some(child) = self.ast.child(id, "this")
+                {
+                    self.push_prefixed_sql(child, prefix, out)?;
+                    return Ok(true);
+                }
+            }
+            PushKind::Binary => {
+                if let DispatchMethod::Binary(op) = self.table.kinds[kind as usize].1
+                    && !op.is_empty()
+                {
+                    self.push_binary_sql(id, op, out)?;
+                    return Ok(true);
+                }
+            }
+            PushKind::Identifier => {
+                self.push_identifier_sql(id, out);
+                return Ok(true);
+            }
+            PushKind::Literal => {
+                self.push_literal_sql(id, out);
+                return Ok(true);
+            }
+            PushKind::Column => {
+                if !self.flag(id, "join_mark")
+                    && !(!self.ast[id].meta.is_empty()
+                        && self.marked(id, crate::ast::UNREACHED_TABLE))
+                {
+                    self.push_column_sql(id, out)?;
+                    return Ok(true);
+                }
+            }
+            PushKind::Null => {
+                out.push_str("NULL");
+                return Ok(true);
+            }
+            PushKind::Boolean => {
+                self.reach("boolean_sql");
+                out.push_str(if self.flag(id, "this") {
+                    "TRUE"
+                } else {
+                    "FALSE"
+                });
+                return Ok(true);
+            }
+            PushKind::Connector => {
+                self.push_connector_sql(id, out)?;
+                return Ok(true);
+            }
+            PushKind::Paren => {
+                if let Some(this) = self.ast.child(id, "this") {
+                    out.push('(');
+                    self.push_sql(this, out)?;
+                    out.push(')');
+                    return Ok(true);
+                }
+            }
+            PushKind::Neg => {
+                if let Some(this) = self.ast.child(id, "this") {
+                    out.push('-');
+                    let start = out.len();
+                    self.push_sql(this, out)?;
+                    if out[start..].starts_with(['-', '~']) {
+                        out.insert(start, ' ');
+                    }
+                    return Ok(true);
+                }
+            }
+            PushKind::Dot => {
+                if let (Some(this), Some(expr)) =
+                    (self.ast.child(id, "this"), self.ast.child(id, "expression"))
+                {
+                    self.reach("dot_sql");
+                    self.push_sql(this, out)?;
+                    out.push('.');
+                    self.push_sql(expr, out)?;
+                    return Ok(true);
+                }
+            }
+            PushKind::Star => {
+                if self.ast.get(id, "ilike").is_none()
+                    && self.ast.get(id, "except_").items().is_empty()
+                    && self.ast.get(id, "replace").items().is_empty()
+                    && self.ast.get(id, "rename").items().is_empty()
+                {
+                    self.reach("star_sql");
+                    out.push('*');
+                    return Ok(true);
+                }
+            }
+            PushKind::Alias => return self.push_alias_fast(id, out),
+            PushKind::From => {
+                if let Some(this) = self.ast.child(id, "this") {
+                    out.push_str(" FROM ");
+                    self.push_sql(this, out)?;
+                    return Ok(true);
+                }
+            }
+            PushKind::Where => {
+                if let Some(this) = self.ast.child(id, "this") {
+                    return self.push_clause_fast("WHERE", this, out);
+                }
+            }
+            PushKind::Having => {
+                if let Some(this) = self.ast.child(id, "this") {
+                    return self.push_clause_fast("HAVING", this, out);
+                }
+            }
+            PushKind::Qualify => {
+                if let Some(this) = self.ast.child(id, "this") {
+                    return self.push_clause_fast("QUALIFY", this, out);
+                }
+            }
+            PushKind::Group => return self.push_group_fast(id, out),
+            PushKind::Ordered => return self.push_ordered_fast(id, out),
+            PushKind::Like => {
+                if self.flags.supports_like_quantifiers
+                    || !self
+                        .ast
+                        .child(id, "expression")
+                        .is_some_and(|rhs| self.ast.is_any(rhs, &[Kind::All, Kind::Any]))
+                {
+                    let op = match (self.ast.is(id, Kind::Like), self.flag(id, "negate")) {
+                        (true, false) => "LIKE",
+                        (true, true) => "NOT LIKE",
+                        (false, false) => "ILIKE",
+                        (false, true) => "NOT ILIKE",
+                    };
+                    self.push_binary_sql(id, op, out)?;
+                    return Ok(true);
+                }
+            }
+            PushKind::Is => {
+                if self.flags.is_bool_allowed
+                    || !self
+                        .ast
+                        .child(id, "expression")
+                        .is_some_and(|rhs| self.ast.is(rhs, Kind::Boolean))
+                {
+                    self.reach("is_sql");
+                    let op = if self.flag(id, "negate") {
+                        "IS NOT"
+                    } else {
+                        "IS"
+                    };
+                    self.push_binary_sql(id, op, out)?;
+                    return Ok(true);
+                }
+            }
+            PushKind::Select => return self.push_select_sql(id, out),
+            PushKind::DuckDbSelect => {
+                if self.ast.child(id, "connect").is_none()
+                    && !self
+                        .ast
+                        .child(id, "from_")
+                        .and_then(|f| self.ast.child(f, "this"))
+                        .is_some_and(|t| self.ast.is(t, Kind::TableFromRows))
+                {
+                    return self.push_select_sql(id, out);
+                }
+            }
+            PushKind::Table => return self.push_table_sql(id, out),
+            PushKind::HiveTable => {
+                if !self
+                    .ast
+                    .child(id, "this")
+                    .is_some_and(|this| self.ast.is(this, Kind::GenerateSeries))
+                {
+                    return self.push_table_sql(id, out);
+                }
+            }
+            PushKind::TableAlias => return self.push_tablealias_sql(id, out),
+            PushKind::Subquery => return self.push_subquery_sql(id, out),
+            PushKind::Join => return self.push_join_sql(id, out),
+            PushKind::DuckDbJoin => {
+                let kind_text = self.ast.text(id, "kind");
+                let side_text = self.ast.text(id, "side");
+                let semi_or_anti = kind_text.eq_ignore_ascii_case("SEMI")
+                    || kind_text.eq_ignore_ascii_case("ANTI");
+                let special = kind_text.eq_ignore_ascii_case("MARK")
+                    || kind_text.eq_ignore_ascii_case("SINGLE")
+                    || (side_text.eq_ignore_ascii_case("RIGHT") && semi_or_anti);
+                if !special {
+                    let bare = ["using", "on", "nearest", "method"]
+                        .into_iter()
+                        .all(|key| !self.flag(id, key));
+                    let strip = bare
+                        && (kind_text.is_empty()
+                            || kind_text.eq_ignore_ascii_case("INNER")
+                            || kind_text.eq_ignore_ascii_case("OUTER"));
+                    let is_unnest = strip
+                        && self
+                            .ast
+                            .child(id, "this")
+                            .is_some_and(|this| self.ast.is(this, Kind::Unnest));
+                    if !is_unnest {
+                        if strip {
+                            self.ast.set(id, "side", Value::None);
+                            self.ast.set(id, "kind", Value::None);
+                        }
+                        return self.push_join_sql(id, out);
+                    }
+                }
+            }
+            PushKind::Order => return self.push_order_sql(id, out),
+            PushKind::Limit => {
+                self.push_limit_sql(id, false, out)?;
+                return Ok(true);
+            }
+            PushKind::Between => {
+                self.push_between_sql(id, out)?;
+                return Ok(true);
+            }
+            PushKind::In => return self.push_in_sql(id, out),
+            PushKind::DuckDbIn => {
+                if self.ast.child(id, "unnest").is_none() {
+                    return self.push_in_sql(id, out);
+                }
+            }
+            PushKind::Case => {
+                self.push_case_sql(id, out)?;
+                return Ok(true);
+            }
+            PushKind::If => {
+                self.push_if_sql(id, out)?;
+                return Ok(true);
+            }
+            PushKind::Not => {
+                self.reach("not_sql");
+                out.push_str("NOT ");
+                self.push_key(id, "this", out)?;
+                return Ok(true);
+            }
+            PushKind::Func => {
+                self.push_function_fallback_sql(id, out)?;
+                return Ok(true);
+            }
+            PushKind::Fallback => {}
+        }
+        Ok(false)
     }
 
     fn push_prefixed_sql(
@@ -119,210 +344,6 @@ impl Generator {
         self.push_sql(child, out)
     }
 
-    fn push_binary_fast(
-        &mut self,
-        id: NodeId,
-        kind: Kind,
-        op: &str,
-        out: &mut String,
-    ) -> Result<bool, SqlglotError> {
-        if self.flag(id, "operator") {
-            return Ok(false);
-        }
-        let (Some(left), Some(right)) =
-            (self.ast.child(id, "this"), self.ast.child(id, "expression"))
-        else {
-            return Ok(false);
-        };
-        let left_chained = self.ast[left].kind == kind && !self.loses_grouping(left);
-        let right_chained = self.ast[right].kind == kind && !self.loses_grouping(right);
-        if left_chained || right_chained {
-            return Ok(false);
-        }
-        let wrap = self.loses_grouping(id);
-        self.depth += 1;
-        let res = (|| -> Result<(), SqlglotError> {
-            if wrap {
-                out.push('(');
-            }
-            self.push_sql(left, out)?;
-            out.push(' ');
-            out.push_str(op);
-            out.push(' ');
-            self.push_sql(right, out)?;
-            if wrap {
-                out.push(')');
-            }
-            Ok(())
-        })();
-        self.depth -= 1;
-        res?;
-        Ok(true)
-    }
-
-    fn push_base_fn(
-        &mut self,
-        fun: SqlFn,
-        id: NodeId,
-        kind: Kind,
-        out: &mut String,
-    ) -> Result<bool, SqlglotError> {
-        if std::ptr::fn_addr_eq(fun, Generator::connector_sql as SqlFn) {
-            return self.push_connector_fast(id, kind, out);
-        }
-        if std::ptr::fn_addr_eq(fun, Generator::paren_sql as SqlFn)
-            && let Some(this) = self.ast.child(id, "this")
-        {
-            out.push('(');
-            self.depth += 1;
-            let res = self.push_sql(this, out);
-            self.depth -= 1;
-            res?;
-            out.push(')');
-            return Ok(true);
-        }
-        if std::ptr::fn_addr_eq(fun, Generator::neg_sql as SqlFn)
-            && let Some(this) = self.ast.child(id, "this")
-        {
-            out.push('-');
-            let start = out.len();
-            self.depth += 1;
-            let res = self.push_sql(this, out);
-            self.depth -= 1;
-            res?;
-            if out[start..].starts_with(['-', '~']) {
-                out.insert(start, ' ');
-            }
-            return Ok(true);
-        }
-        if std::ptr::fn_addr_eq(fun, Generator::dot_sql as SqlFn)
-            && let (Some(this), Some(expr)) =
-                (self.ast.child(id, "this"), self.ast.child(id, "expression"))
-        {
-            self.reach("dot_sql");
-            self.depth += 1;
-            let res = self.push_sql(this, out).and_then(|()| {
-                out.push('.');
-                self.push_sql(expr, out)
-            });
-            self.depth -= 1;
-            res?;
-            return Ok(true);
-        }
-        if std::ptr::fn_addr_eq(fun, Generator::star_sql as SqlFn)
-            && self.ast.get(id, "ilike").is_none()
-            && self.ast.get(id, "except_").items().is_empty()
-            && self.ast.get(id, "replace").items().is_empty()
-            && self.ast.get(id, "rename").items().is_empty()
-        {
-            self.reach("star_sql");
-            out.push('*');
-            return Ok(true);
-        }
-        if std::ptr::fn_addr_eq(fun, Generator::alias_sql as SqlFn) {
-            return self.push_alias_fast(id, out);
-        }
-        if std::ptr::fn_addr_eq(fun, Generator::from_sql as SqlFn)
-            && let Some(this) = self.ast.child(id, "this")
-        {
-            out.push_str(" FROM ");
-            self.depth += 1;
-            let res = self.push_sql(this, out);
-            self.depth -= 1;
-            res?;
-            return Ok(true);
-        }
-        if std::ptr::fn_addr_eq(fun, Generator::where_sql as SqlFn)
-            && let Some(this) = self.ast.child(id, "this")
-        {
-            return self.push_clause_fast("WHERE", this, out);
-        }
-        if std::ptr::fn_addr_eq(fun, Generator::having_sql as SqlFn)
-            && let Some(this) = self.ast.child(id, "this")
-        {
-            return self.push_clause_fast("HAVING", this, out);
-        }
-        if std::ptr::fn_addr_eq(fun, Generator::qualify_sql as SqlFn)
-            && let Some(this) = self.ast.child(id, "this")
-        {
-            return self.push_clause_fast("QUALIFY", this, out);
-        }
-        if std::ptr::fn_addr_eq(fun, Generator::group_sql as SqlFn) {
-            return self.push_group_fast(id, out);
-        }
-        if std::ptr::fn_addr_eq(fun, Generator::ordered_sql as SqlFn) {
-            return self.push_ordered_fast(id, out);
-        }
-        if std::ptr::fn_addr_eq(fun, Generator::like_sql as SqlFn) {
-            if !self.flags.supports_like_quantifiers
-                && self
-                    .ast
-                    .child(id, "expression")
-                    .is_some_and(|rhs| self.ast.is_any(rhs, &[Kind::All, Kind::Any]))
-            {
-                return Ok(false);
-            }
-            let op = match (self.ast.is(id, Kind::Like), self.flag(id, "negate")) {
-                (true, false) => "LIKE",
-                (true, true) => "NOT LIKE",
-                (false, false) => "ILIKE",
-                (false, true) => "NOT ILIKE",
-            };
-            return self.push_binary_fast(id, kind, op, out);
-        }
-        if std::ptr::fn_addr_eq(fun, Generator::is_sql as SqlFn) {
-            if !self.flags.is_bool_allowed
-                && self
-                    .ast
-                    .child(id, "expression")
-                    .is_some_and(|rhs| self.ast.is(rhs, Kind::Boolean))
-            {
-                return Ok(false);
-            }
-            self.reach("is_sql");
-            let op = if self.flag(id, "negate") {
-                "IS NOT"
-            } else {
-                "IS"
-            };
-            return self.push_binary_fast(id, kind, op, out);
-        }
-        Ok(false)
-    }
-
-    fn push_connector_fast(
-        &mut self,
-        id: NodeId,
-        kind: Kind,
-        out: &mut String,
-    ) -> Result<bool, SqlglotError> {
-        let op = match kind {
-            Kind::And => "AND",
-            Kind::Or => "OR",
-            Kind::Xor => "XOR",
-            _ => return Ok(false),
-        };
-        let (Some(left), Some(right)) =
-            (self.ast.child(id, "this"), self.ast.child(id, "expression"))
-        else {
-            return Ok(false);
-        };
-        if self.ast.is(left, Kind::Connector) || self.ast.is(right, Kind::Connector) {
-            return Ok(false);
-        }
-        self.depth += 1;
-        let res = (|| -> Result<(), SqlglotError> {
-            self.push_sql(left, out)?;
-            out.push(' ');
-            out.push_str(op);
-            out.push(' ');
-            self.push_sql(right, out)
-        })();
-        self.depth -= 1;
-        res?;
-        Ok(true)
-    }
-
     fn push_alias_fast(&mut self, id: NodeId, out: &mut String) -> Result<bool, SqlglotError> {
         let (Some(this), Some(alias_node)) =
             (self.ast.child(id, "this"), self.ast.child(id, "alias"))
@@ -332,22 +353,13 @@ impl Generator {
         if !self.ast.is(alias_node, Kind::Identifier)
             || (self.options.comments && !self.ast[alias_node].comments.is_empty())
             || !matches!(
-                self.table.kinds[Kind::Identifier as usize].0,
-                DispatchTransform::None
+                self.table.push_kinds[Kind::Identifier as usize],
+                PushKind::Identifier
             )
         {
             return Ok(false);
         }
-        let DispatchMethod::Fn(ident_fn) = self.table.kinds[Kind::Identifier as usize].1 else {
-            return Ok(false);
-        };
-        if !std::ptr::fn_addr_eq(ident_fn, Generator::identifier_sql as SqlFn) {
-            return Ok(false);
-        }
-        self.depth += 1;
-        let res = self.push_sql(this, out);
-        self.depth -= 1;
-        res?;
+        self.push_sql(this, out)?;
         let start_len = out.len();
         out.reserve(4 + self.ast.name(alias_node).len());
         out.push_str(" AS ");
@@ -367,10 +379,7 @@ impl Generator {
         out.push(' ');
         out.push_str(keyword);
         out.push(' ');
-        self.depth += 1;
-        let res = self.push_sql(this, out);
-        self.depth -= 1;
-        res?;
+        self.push_sql(this, out)?;
         Ok(true)
     }
 
@@ -410,18 +419,12 @@ impl Generator {
         out.push_str(op);
         if count > 0 {
             out.push(' ');
-            self.depth += 1;
-            let res = (|| -> Result<(), SqlglotError> {
-                for (i, &node) in nodes[..count].iter().enumerate() {
-                    if i > 0 {
-                        out.push_str(", ");
-                    }
-                    self.push_sql(node, out)?;
+            for (i, &node) in nodes[..count].iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
                 }
-                Ok(())
-            })();
-            self.depth -= 1;
-            res?;
+                self.push_sql(node, out)?;
+            }
         }
         Ok(true)
     }
@@ -457,10 +460,7 @@ impl Generator {
             return Ok(false);
         }
         self.reach("ordered_sql");
-        self.depth += 1;
-        let res = self.push_sql(this, out);
-        self.depth -= 1;
-        res?;
+        self.push_sql(this, out)?;
         out.push_str(sort_order);
         out.push_str(change);
         Ok(true)

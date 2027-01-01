@@ -44,6 +44,7 @@ pub(crate) struct Plain {
     is_word_byte: [bool; 256],
     standard_word_bytes: bool,
     words: Words,
+    first_len_mask: [u32; 32],
     long_words: FastMap<String, Word>,
     long_lengths: u64,
     word_pairs: FastMap<(u128, u128), WordPair>,
@@ -94,6 +95,7 @@ impl Default for Plain {
             is_word_byte: [false; 256],
             standard_word_bytes: false,
             words: Words::default(),
+            first_len_mask: [0; 32],
             long_words: FastMap::default(),
             long_lengths: 0,
             word_pairs: FastMap::default(),
@@ -286,6 +288,7 @@ impl Plain {
             is_word_byte,
             standard_word_bytes,
             words: Words::default(),
+            first_len_mask: [0; 32],
             long_words: FastMap::default(),
             long_lengths: 0,
             word_pairs: FastMap::default(),
@@ -374,6 +377,15 @@ impl Plain {
             }
         }
         found.follow_words(&mut words_map, &core.keyword_trie, &mut String::new());
+        let mut first_len_mask = [0u32; 32];
+        for &key in words_map.keys() {
+            let key_bytes = key.to_le_bytes();
+            let len = key_bytes.iter().rposition(|&b| b != 0).map_or(0, |i| i + 1);
+            if (1..=16).contains(&len) {
+                first_len_mask[usize::from(key_bytes[0] & 0x1F)] |= 1u32 << len;
+            }
+        }
+        found.first_len_mask = first_len_mask;
         found.words = Words::from_map(words_map);
         found
     }
@@ -701,9 +713,21 @@ impl TokenizerCore {
                         break;
                     }
                     let word_bytes = &bytes[start..at];
-                    let word = match word_bytes.len() {
+                    let len = word_bytes.len();
+                    let mut p1 = 0u128;
+                    let word = match len {
                         len if len > plain.longest => None,
-                        len if len <= 16 => plain.words.get(pack(word_bytes)),
+                        len if len <= 16 => {
+                            if (plain.first_len_mask[usize::from(word_bytes[0] & 0x1F)]
+                                & (1u32 << len))
+                                == 0
+                            {
+                                None
+                            } else {
+                                p1 = pack(word_bytes);
+                                plain.words.get(p1)
+                            }
+                        }
                         len if len < 64 && (plain.long_lengths & (1u64 << len)) == 0 => None,
                         len if len < 64 => {
                             let mut buf = [0u8; 64];
@@ -722,11 +746,10 @@ impl TokenizerCore {
                     {
                         if !word.special
                             && next_bit == (1 << b' ')
-                            && word_bytes.len() <= 16
+                            && len <= 16
                             && !has_comment
                             && !prev_has_comment
                         {
-                            let p1 = pack(word_bytes);
                             let mut ws = at;
                             while let Some(&b) = bytes.get(ws) {
                                 match b {
@@ -806,7 +829,10 @@ impl TokenizerCore {
                             }
                             break;
                         }
-                        if at == dot + 1 {
+                        if at == dot + 1
+                            && (bytes.get(at) == Some(&b'.')
+                                || (!ends(at) && !matches!(bytes.get(at), Some(b'e' | b'E'))))
+                        {
                             break;
                         }
                     }

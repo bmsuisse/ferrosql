@@ -90,6 +90,9 @@ fn schema_rule<'py>(
 
 fn clone_node(node: &Bound<'_, Node>) -> PyResult<(Ast, NodeId)> {
     Ok(handle(node)?.with(&[], |tree, id, _| {
+        if let Some(ast) = tree.ast.clone_root(id) {
+            return (ast, id);
+        }
         let mut ast = Ast::new();
         let root = ast.copy_from(tree.ast, id);
         (ast, root)

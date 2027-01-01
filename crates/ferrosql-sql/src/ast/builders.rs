@@ -50,13 +50,11 @@ impl Ast {
                         self.set(copy, key.clone(), child);
                     }
                     Value::List(values) => {
-                        self.node_mut(copy)
-                            .args
-                            .insert(key.clone(), Value::List(Vec::new()));
-                        for value in values {
-                            let value = self.value_from(source, value);
-                            self.append(copy, key.clone(), value);
-                        }
+                        let copied: Vec<Value> = values
+                            .iter()
+                            .map(|value| self.value_from(source, value))
+                            .collect();
+                        self.set(copy, key.clone(), Value::List(copied));
                     }
                     value => {
                         let value = self.value_from(source, value);
