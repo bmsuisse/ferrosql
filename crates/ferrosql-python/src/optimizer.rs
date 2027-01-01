@@ -617,14 +617,15 @@ pub(crate) fn with_schema<R>(
 ) -> PyResult<R> {
     let py = schema.py();
     let own = schema.cast::<PySchema>().ok();
-    let overridden = |method: &str| -> PyResult<bool> {
-        let base = py.get_type::<PySchema>().getattr(method)?;
-        Ok(!schema.get_type().getattr(method)?.is(&base)
-            || schema.getattr("__dict__")?.contains(method)?)
-    };
     let (replaced, custom) = match own {
         None => (true, true),
+        Some(_) if super::schema_ingest::is_plain_mapping_schema(schema)? => (false, false),
         Some(_) => {
+            let overridden = |method: &str| -> PyResult<bool> {
+                let base = py.get_type::<PySchema>().getattr(method)?;
+                Ok(!schema.get_type().getattr(method)?.is(&base)
+                    || schema.getattr("__dict__")?.contains(method)?)
+            };
             let custom = overridden("get_column_type")?;
             (custom || overridden("column_names")?, custom)
         }
@@ -1873,20 +1874,52 @@ fn _optimize<'py>(
     opts.leave_tables_isolated = leave_tables_isolated;
 
     if let Ok(text) = expression.extract::<&str>() {
-        let result: Result<(Ast, NodeId), SqlglotError> = with_schema(schema, false, |schema| {
-            let parsed = (|| {
-                let (mut ast, root) = dialect.parse_one(text, ParserOptions::default())?;
-                let root = optimizer::optimize(&mut ast, root, &dialect, schema, opts)?;
-                Ok((ast, root))
-            })();
-            Ok(parsed)
-        })?;
+        let (mut ast, root) = dialect
+            .parse_one(text, ParserOptions::default())
+            .map_err(|error| to_py(py, &error))?;
+        let raw_schema = if db.is_none() && catalog.is_none() && schema.cast::<PySchema>().is_err()
+        {
+            super::schema_ingest::schema_from_pydict_for_ast(py, schema, &ast, root, &[], &dialect)?
+        } else {
+            None
+        };
+        let result: Result<(Ast, NodeId), SqlglotError> = match raw_schema {
+            Some(mut fast_schema) => {
+                optimizer::optimize(&mut ast, root, &dialect, &mut fast_schema, opts)
+                    .map(|root| (ast, root))
+            }
+            None if schema.cast::<PySchema>().is_ok() => with_schema(schema, false, |schema| {
+                Ok(optimizer::optimize(&mut ast, root, &dialect, schema, opts)
+                    .map(|root| (ast, root)))
+            })?,
+            None => return Ok(None),
+        };
         emit_logs(py)?;
         let (ast, root) = result.map_err(|error| to_py(py, &error))?;
         return Ok(Some(owned(py, ast, root)?));
     }
 
     let expr_node = node(expression)?;
+    if copy && db.is_none() && catalog.is_none() && schema.cast::<PySchema>().is_err() {
+        let (mut ast, root) = clone_node(expr_node)?;
+        let Some(mut fast_schema) = super::schema_ingest::schema_from_pydict_for_ast(
+            py,
+            schema,
+            &ast,
+            root,
+            &[],
+            &dialect,
+        )?
+        else {
+            return Ok(None);
+        };
+        let found = optimizer::optimize(&mut ast, root, &dialect, &mut fast_schema, opts)
+            .map(|root| Handle::new(ast, root));
+        return Ok(Some(finish(expression, found)?));
+    }
+    if schema.cast::<PySchema>().is_err() {
+        return Ok(None);
+    }
     let found: Result<Handle, SqlglotError> = with_schema(schema, false, |schema| {
         if copy {
             let (mut ast, root) = clone_node(expr_node)?;

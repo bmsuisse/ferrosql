@@ -50,6 +50,8 @@ pub(crate) use optimizer::with_schema;
 pub mod overrides;
 #[path = "redact.rs"]
 pub(crate) mod redact;
+#[path = "schema_ingest.rs"]
+pub(crate) mod schema_ingest;
 #[path = "template.rs"]
 mod template;
 #[path = "transforms.rs"]

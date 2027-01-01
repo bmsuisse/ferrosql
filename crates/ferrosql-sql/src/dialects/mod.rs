@@ -672,7 +672,7 @@ impl Dialect {
     }
 
     /// Whether it is as [`Dialect::get_or_raise`] makes it from its name alone.
-    pub(crate) fn is_stock(&self) -> bool {
+    pub fn is_stock(&self) -> bool {
         let flags = self.data.flags;
         self.user.is_none()
             && self.custom_tokenizer.is_none()

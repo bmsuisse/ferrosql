@@ -62,7 +62,7 @@ pub fn pushdown_predicates(ast: &mut Ast, expression: NodeId, dialect: &Dialect)
             continue;
         }
         if let Some(where_) = where_ {
-            let selected = scopes.selected_sources(ast, scope)?;
+            let selected = scopes.ensure_selected_sources(ast, scope)?;
             let mut positions: HashMap<String, isize> = HashMap::default();
             // A RIGHT or FULL join can supply unmatched rows for everything to its left.
             let last_null_extending = joins
@@ -112,7 +112,7 @@ pub fn pushdown_predicates(ast: &mut Ast, expression: NodeId, dialect: &Dialect)
             if ["RIGHT", "FULL"].contains(&ast.side(join).as_str()) {
                 continue;
             }
-            let selected = scopes.selected_sources(ast, scope)?;
+            let selected = scopes.ensure_selected_sources(ast, scope)?;
             let Some(&entry) = selected.get(&name) else {
                 continue;
             };

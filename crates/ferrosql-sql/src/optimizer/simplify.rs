@@ -1123,7 +1123,9 @@ impl<'a> Simplifier<'a> {
                             &mut pre,
                             &mut post,
                         )?;
-                        if start == ast.hash(simplified) {
+                        if ast.cached_hash(simplified) == Some(start)
+                            || start == ast.hash(simplified)
+                        {
                             break;
                         }
                     }

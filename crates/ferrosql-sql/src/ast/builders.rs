@@ -39,11 +39,9 @@ impl Ast {
             self.node_mut(copy).subclass = node.subclass;
             self.node_mut(copy).comments = node.comments.clone();
             self.node_mut(copy).dtype = node.dtype.map(|dtype| self.copy_from(source, dtype));
-            for (key, value) in node.meta.iter() {
+            for (key, value) in node.meta.entries() {
                 let value = self.value_from(source, value);
-                self.node_mut(copy)
-                    .meta
-                    .insert(key.to_owned().into(), value);
+                self.node_mut(copy).meta.insert(key.clone(), value);
             }
             for (key, value) in &node.args.0 {
                 match value {

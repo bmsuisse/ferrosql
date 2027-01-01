@@ -562,7 +562,7 @@ fn connect_sources(
             .semi_anti_join_tables
             .contains(&name)
             || scopes.collected(ast, scope).scans_all_subscope_columns
-            || !scopes.pivots(ast, scope).is_empty()
+            || !scopes.ensure_pivots(ast, scope).is_empty()
             || first.is_some_and(|first| ast.is(first, Kind::QueryTransform));
         if all {
             graph.depend(scope_node, &outputs);

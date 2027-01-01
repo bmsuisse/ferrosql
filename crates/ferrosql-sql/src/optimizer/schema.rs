@@ -323,6 +323,15 @@ impl MappingSchema {
     /// A column name given as SQL, as an identifier in `ast`.
     // py: expressions/builders.py::parse_identifier
     pub fn parse_column(&self, ast: &mut Ast, column: &str) -> Res<NodeId> {
+        if self.dialect.user.is_none()
+            && is_plain_ascii_ident(column)
+            && !matches!(
+                column.to_ascii_uppercase().as_str(),
+                "TRUE" | "FALSE" | "NULL" | "CURRENT_DATE" | "CURRENT_TIME" | "CURRENT_TIMESTAMP"
+            )
+        {
+            return Ok(ast.identifier(column, Some(false)));
+        }
         let options = ParserOptions {
             error_level: ErrorLevel::Immediate,
             ..Default::default()
@@ -857,6 +866,43 @@ impl MappingSchema {
         if let Some(&node) = self.type_cache.get(schema_type) {
             return Ok(node);
         }
+        let fast_eligible = self.dialect.is_stock() && schema_type.len() <= 32;
+        if fast_eligible {
+            use std::sync::{Mutex, OnceLock, PoisonError};
+            type BareTypeCache = HashMap<(&'static str, bool, String), Option<DType>>;
+            static BARE_TYPES: OnceLock<Mutex<BareTypeCache>> = OnceLock::new();
+            let udt = self.dialect.supports_user_defined_types;
+            let key = (self.dialect.data.name, udt, schema_type.to_owned());
+            let cached = {
+                let map = BARE_TYPES.get_or_init(Mutex::default);
+                map.lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .get(&key)
+                    .copied()
+            };
+            if let Some(Some(dt)) = cached {
+                let node = self.types.data_type(dt);
+                self.type_cache.insert(schema_type.to_owned(), node);
+                return Ok(node);
+            }
+            if cached.is_none() {
+                let (mut ast, root) = parse_data_type(&self.dialect, schema_type, udt)?;
+                let nodes: Vec<NodeId> = ast.walk(root, true).collect();
+                for node in nodes {
+                    normalize_identifier(&mut ast, node, &self.dialect);
+                }
+                let bare = bare_data_type(&ast, root);
+                {
+                    let map = BARE_TYPES.get_or_init(Mutex::default);
+                    map.lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .insert(key, bare);
+                }
+                let node = self.types.copy_from(&ast, root);
+                self.type_cache.insert(schema_type.to_owned(), node);
+                return Ok(node);
+            }
+        }
         let udt = self.dialect.supports_user_defined_types;
         let (mut ast, root) = parse_data_type(&self.dialect, schema_type, udt)?;
         let nodes: Vec<NodeId> = ast.walk(root, true).collect();
@@ -867,6 +913,27 @@ impl MappingSchema {
         self.type_cache.insert(schema_type.to_owned(), node);
         Ok(node)
     }
+}
+
+fn bare_data_type(ast: &Ast, root: NodeId) -> Option<DType> {
+    let node = &ast[root];
+    if node.kind != Kind::DataType
+        || !node.comments.is_empty()
+        || !node.meta.is_empty()
+        || node.dtype.is_some()
+        || node.subclass.is_some()
+    {
+        return None;
+    }
+    let mut found = None;
+    for (k, v) in node.args.iter() {
+        match (k, v) {
+            ("this", Value::DType(dt)) => found = Some(*dt),
+            ("nested", Value::Bool(false)) => {}
+            _ => return None,
+        }
+    }
+    found
 }
 
 impl Ast {
@@ -1046,5 +1113,52 @@ fn built_data_type(dialect: &Dialect, sql: &str, udt: bool) -> Res<Option<(Ast, 
             Ok(Some((ast, root)))
         }
         _ => Ok(None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fast_paths_match_parser() {
+        for dialect_name in ["", "duckdb", "databricks", "snowflake", "postgres"] {
+            let dialect = Dialect::get_or_raise(dialect_name).unwrap();
+            let mut schema = MappingSchema::empty(dialect.clone()).unwrap();
+            for col in ["col", "_id", "Foo_1", "ORDER", "select_x"] {
+                let mut fast_ast = Ast::new();
+                let fast_id = schema.parse_column(&mut fast_ast, col).unwrap();
+                let options = ParserOptions {
+                    error_level: ErrorLevel::Immediate,
+                    ..Default::default()
+                };
+                let (parsed_ast, stmts) =
+                    dialect.parse_into(Kind::Identifier, col, options).unwrap();
+                let parsed_id = stmts[0].unwrap();
+                assert_eq!(fast_ast[fast_id].kind, parsed_ast[parsed_id].kind);
+                assert_eq!(fast_ast.name(fast_id), parsed_ast.name(parsed_id));
+                assert_eq!(
+                    fast_ast.get(fast_id, "quoted").truthy(),
+                    parsed_ast.get(parsed_id, "quoted").truthy()
+                );
+            }
+            for ty in [
+                "bigint",
+                "double",
+                "string",
+                "int",
+                "date",
+                "decimal(10, 2)",
+            ] {
+                let first = schema.to_data_type(ty).unwrap();
+                let mut schema2 = MappingSchema::empty(dialect.clone()).unwrap();
+                let second = schema2.to_data_type(ty).unwrap();
+                assert_eq!(schema.types[first].kind, schema2.types[second].kind);
+                assert_eq!(
+                    schema.types.this(first).as_dtype(),
+                    schema2.types.this(second).as_dtype()
+                );
+            }
+        }
     }
 }

@@ -262,8 +262,8 @@ fn takes_tables_in_place(
     let select = scopes[outer].expression;
     Ok(ast.is(select, Kind::Select)
         && !ast.is_star(select)
-        && scopes.pivots(ast, outer).is_empty()
-        && !(isolated && scopes.selected_sources(ast, outer)?.0.len() > 1)
+        && scopes.ensure_pivots(ast, outer).is_empty()
+        && !(isolated && scopes.ensure_selected_sources(ast, outer)?.0.len() > 1)
         && !walk_in_scope(ast, select).into_iter().any(|node| {
             (node != select && ast.is(node, Kind::Query))
                 || (ast.is(node, Kind::Join)
@@ -441,7 +441,7 @@ fn mergeable(
         || joins
             .iter()
             .any(|&join| !sources.contains(ast.alias_or_name(join)))
-        || !scopes.pivots(ast, outer_scope).is_empty()
+        || !scopes.ensure_pivots(ast, outer_scope).is_empty()
     {
         return Ok(false);
     }
@@ -460,7 +460,7 @@ fn mergeable(
             return Ok(false);
         }
     }
-    if leave_tables_isolated && scopes.selected_sources(ast, outer_scope)?.0.len() > 1 {
+    if leave_tables_isolated && scopes.ensure_selected_sources(ast, outer_scope)?.0.len() > 1 {
         return Ok(false);
     }
     // merge_joins and merge_where's ON placement assume the outer SELECT's join list.
@@ -884,7 +884,7 @@ fn outer_join_blocks_merge(
     if let Some(where_) = ast.child(inner_select, "where")
         && (node == outer.source
             || ast.is(outer.from_or_join, Kind::From)
-            || !scopes.external_columns(ast, inner_scope)?.is_empty()
+            || !scopes.ensure_external_columns(ast, inner_scope)?.is_empty()
             || ast.find(where_, &[Kind::Query], true).is_some())
     {
         return Ok(true);
@@ -1281,7 +1281,7 @@ fn merge_order(
         || ["group", "distinct", "having", "order"]
             .iter()
             .any(|key| ast.get(select, key).truthy())
-        || scopes.selected_sources(ast, outer)?.0.len() != 1
+        || scopes.ensure_selected_sources(ast, outer)?.0.len() != 1
         || nodes(ast, select, "expressions")
             .into_iter()
             .any(|expression| projection_has_aggregate(ast, expression, &windows, None))

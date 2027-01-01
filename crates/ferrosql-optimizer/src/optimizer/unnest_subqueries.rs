@@ -63,8 +63,9 @@ pub fn unnest_subqueries(ast: &mut Ast, expression: NodeId) -> Res<NodeId> {
                 continue;
             }
         }
-        let external = scopes.external_columns(ast, scope)?;
+        let external = scopes.ensure_external_columns(ast, scope)?;
         if !external.is_empty() {
+            let external = external.to_vec();
             // A correlated set operation branch can't be hoisted out on its own
             if scopes[scope].scope_type != ScopeType::SetOperation {
                 decorrelate(ast, select, parent, &external, &mut next_alias)?;

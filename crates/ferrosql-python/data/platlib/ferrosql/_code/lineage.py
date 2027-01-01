@@ -61,7 +61,7 @@ def lineage(
     on_node=None,
     **kwargs,
 ):
-    if not isinstance(schema, _Schema):
+    if not isinstance(schema, _Schema) and not (schema is None or type(schema) is dict):
         schema = _ensure_schema(schema, dialect=dialect)
     if column is not None and not isinstance(column, str):
         column = column.sql(dialect=dialect)

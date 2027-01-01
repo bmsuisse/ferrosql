@@ -349,7 +349,7 @@ impl Scopes {
             .get_or_insert_with(|| collect(ast, expression))
     }
 
-    pub(crate) fn ensure_columns(&mut self, ast: &mut Ast, id: ScopeId) -> Res<&[NodeId]> {
+    pub fn ensure_columns(&mut self, ast: &mut Ast, id: ScopeId) -> Res<&[NodeId]> {
         if self.list[id.0].columns.is_some() {
             return Ok(self.list[id.0].columns.as_deref().unwrap_or(&[]));
         }
@@ -394,7 +394,7 @@ impl Scopes {
         Ok(self.ensure_columns(ast, id)?.to_vec())
     }
 
-    pub(crate) fn ensure_selected_sources(
+    pub fn ensure_selected_sources(
         &mut self,
         ast: &mut Ast,
         id: ScopeId,
@@ -520,7 +520,7 @@ impl Scopes {
     }
 
     // py: optimizer/scope.py::Scope.external_columns
-    pub(crate) fn ensure_external_columns(&mut self, ast: &mut Ast, id: ScopeId) -> Res<&[NodeId]> {
+    pub fn ensure_external_columns(&mut self, ast: &mut Ast, id: ScopeId) -> Res<&[NodeId]> {
         ferrosql_base::helper::maybe_grow(|| {
             if self.list[id.0].external_columns.is_some() {
                 return Ok(self.list[id.0].external_columns.as_deref().unwrap_or(&[]));
@@ -622,7 +622,7 @@ impl Scopes {
             .collect())
     }
 
-    pub(crate) fn ensure_pivots(&mut self, ast: &Ast, id: ScopeId) -> &[NodeId] {
+    pub fn ensure_pivots(&mut self, ast: &Ast, id: ScopeId) -> &[NodeId] {
         self.ensure_references(ast, id);
         let scope = &mut self.list[id.0];
         let references = scope.references.as_deref().unwrap_or(&[]);
