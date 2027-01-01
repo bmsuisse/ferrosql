@@ -50,7 +50,10 @@ pub(crate) enum Origin {
     /// `struct_column.*`, whose field names the types would tell.
     Struct(NodeId),
     /// A qualified `*` matching multiple distinct relations with the same qualifier.
-    Ambiguous(Vec<String>),
+    Ambiguous {
+        sources: Vec<NodeId>,
+        candidates: Vec<String>,
+    },
     Unsupported(String),
 }
 
@@ -59,7 +62,10 @@ impl Output {
     fn size(&self) -> usize {
         let source = match &self.origin {
             Origin::Star { .. } => 1 + size(&self.name),
-            Origin::Ambiguous(candidates) => candidates.iter().map(|c| size(c)).sum(),
+            Origin::Ambiguous {
+                sources,
+                candidates,
+            } => sources.len() + candidates.iter().map(|c| size(c)).sum::<usize>(),
             _ => 0,
         };
         2 + size(&self.name) + source
@@ -72,7 +78,7 @@ impl Output {
             Origin::Star { column: None, .. }
                 | Origin::Position { open: true, .. }
                 | Origin::Struct(_)
-                | Origin::Ambiguous(_)
+                | Origin::Ambiguous { .. }
                 | Origin::Unsupported(_)
         )
     }
@@ -2327,7 +2333,9 @@ impl<'a, 'l> Analysis<'a, 'l> {
                         }
                     }
                 }
-                Origin::Ambiguous(candidates) => format!("?ambiguous:{}", candidates.join(",")),
+                Origin::Ambiguous { candidates, .. } => {
+                    format!("?ambiguous:{}", candidates.join(","))
+                }
                 _ => continue,
             };
             self.work += size(&token);
@@ -2478,10 +2486,14 @@ impl<'a, 'l> Analysis<'a, 'l> {
                 .skip(1)
                 .any(|r| !self.same_table(r, &filtered[0]))
             {
+                let sources = filtered.iter().map(|r| r.node).collect();
                 let candidates = filtered.iter().map(|r| self.describe(r)).collect();
                 outputs.push(Output {
                     name: "*".to_owned(),
-                    origin: Origin::Ambiguous(candidates),
+                    origin: Origin::Ambiguous {
+                        sources,
+                        candidates,
+                    },
                 });
                 return;
             }

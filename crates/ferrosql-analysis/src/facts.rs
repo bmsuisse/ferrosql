@@ -1478,7 +1478,7 @@ impl<'a, 'l, 't> Reader<'a, 'l, 't> {
                     }
                 }
             }
-            Origin::Struct(_) | Origin::Ambiguous(_) | Origin::Unsupported(_) => {
+            Origin::Struct(_) | Origin::Ambiguous { .. } | Origin::Unsupported(_) => {
                 let found = self.reads(query);
                 self.add(&mut read, &found);
                 read.complete = false;

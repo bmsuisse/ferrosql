@@ -1156,7 +1156,16 @@ impl<'a, 'l> Graph<'a, 'l> {
                 }
             }
             Origin::Struct(column) => self.struct_star(node, scope, Some(column), column),
-            Origin::Ambiguous(candidates) => {
+            Origin::Ambiguous {
+                sources,
+                candidates,
+            } => {
+                let relations = self.analysis.relations(scope).unwrap_or_default();
+                for source in sources {
+                    if let Some(relation) = relations.iter().find(|r| r.node == source) {
+                        self.relation(node, scope, relation, "*", fields);
+                    }
+                }
                 let gap = Unresolved::Ambiguous {
                     column: "*".to_owned(),
                     candidates,
@@ -1353,6 +1362,9 @@ impl<'a, 'l> Graph<'a, 'l> {
                 .skip(1)
                 .any(|relation| !self.analysis.same_table(relation, first))
             {
+                for relation in &matching {
+                    self.relation_star(node, scope, relation, star);
+                }
                 let candidates = matching
                     .iter()
                     .map(|relation| self.analysis.describe(relation))
@@ -1880,7 +1892,9 @@ impl<'a, 'l> Graph<'a, 'l> {
                                 }
                             }
                         }
-                        Origin::Ambiguous(amb) => {
+                        Origin::Ambiguous {
+                            candidates: amb, ..
+                        } => {
                             for name in amb {
                                 if !candidates.contains(name) {
                                     candidates.push(name.clone());

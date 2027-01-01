@@ -177,14 +177,41 @@ fn ambiguous_qualified_star_reports_ambiguity_without_picking_a_side() {
         );
     }
 
-    for sql in [
-        "SELECT sal.* FROM hr.sal JOIN sal ON true",
-        "SELECT sal.* FROM s.sal JOIN hr.sal ON true",
+    for (sql, expected) in [
+        (
+            "SELECT sal.* FROM hr.sal JOIN sal ON true",
+            ["hr.sal.*", "sal.*"],
+        ),
+        (
+            "SELECT sal.* FROM s.sal JOIN hr.sal ON true",
+            ["hr.sal.*", "s.sal.*"],
+        ),
     ] {
         let found = partial_lineage(sql, &d, |_, _, _| None).unwrap();
         assert_eq!(found.columns.len(), 1, "{sql}: {found:?}");
         assert_eq!(found.columns[0].name, "*", "{sql}: {found:?}");
-        assert!(found.columns[0].sources.is_empty(), "{sql}: {found:?}");
+        assert!(!found.columns[0].is_complete(), "{sql}: {found:?}");
+        assert_eq!(source_names(&found.columns[0].sources), expected, "{sql}");
+        assert!(
+            found.columns[0]
+                .unresolved
+                .iter()
+                .any(|u| matches!(u, Unresolved::Ambiguous { .. })),
+            "{sql}: {found:?}"
+        );
+    }
+
+    for sql in [
+        "SELECT x.* FROM s1.x, s2.x",
+        "SELECT struct(x.*) FROM s1.x, s2.x",
+    ] {
+        let found = partial_lineage(sql, &d, |_, _, _| None).unwrap();
+        assert!(!found.columns[0].is_complete(), "{sql}: {found:?}");
+        assert_eq!(
+            source_names(&found.columns[0].sources),
+            ["s1.x.*", "s2.x.*"],
+            "{sql}"
+        );
         assert!(
             found.columns[0]
                 .unresolved
@@ -211,7 +238,12 @@ fn ambiguous_qualified_star_reports_ambiguity_without_picking_a_side() {
     ] {
         let found = partial_lineage(sql, &d, |_, _, _| None).unwrap();
         assert_eq!(found.columns.len(), 1, "{sql}: {found:?}");
-        assert!(found.columns[0].sources.is_empty(), "{sql}: {found:?}");
+        assert!(!found.columns[0].is_complete(), "{sql}: {found:?}");
+        assert_eq!(
+            source_names(&found.columns[0].sources),
+            ["hr.sal.*", "sal.*"],
+            "{sql}"
+        );
         assert!(
             found.columns[0]
                 .unresolved
