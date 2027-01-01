@@ -2532,3 +2532,42 @@ fn notebook_parameterized_sql_and_is_delta_table() {
         dedup_graph.notebook_gaps()
     );
 }
+
+#[test]
+fn unqualified_view_does_not_match_qualified_or_system_tables() {
+    let (_dir, graph) = scan(
+        "write-gaps-system-table-56",
+        &[
+            (
+                "gold/transf/dim/supplier_catalog_relations.sql",
+                "CREATE VIEW tables AS SELECT 1 AS id",
+            ),
+            (
+                "gold/meta/all_tables.sql",
+                "CREATE VIEW core.all_tables AS SELECT table_name FROM information_schema.tables",
+            ),
+            (
+                "gold/orders.sql",
+                "CREATE VIEW orders AS SELECT id FROM raw.orders",
+            ),
+        ],
+    );
+    let summary = graph.codebase_summary();
+    assert!(
+        summary.write_gaps.is_empty(),
+        "unexpected write_gaps count: {}",
+        summary.write_gaps.len()
+    );
+    let info_impact = graph
+        .impact("information_schema.tables", None, 4)
+        .expect("information_schema.tables exists");
+    assert!(
+        info_impact.used_by_unknown.is_empty(),
+        "unexpected used_by_unknown on information_schema.tables"
+    );
+    let view_impact = graph.impact("tables", None, 4).expect("tables exists");
+    assert!(
+        view_impact.used_by_unknown.is_empty(),
+        "unexpected used_by_unknown on tables"
+    );
+}

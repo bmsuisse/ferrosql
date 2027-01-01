@@ -273,6 +273,21 @@ pub(super) fn fixed_kinds(dialect: FixDialect) -> &'static [bool; KIND_INFO.len(
                                 | Kind::Elt
                                 | Kind::SubstringIndex
                                 | Kind::StrToMap
+                                | Kind::DateFromUnixDate
+                                | Kind::TimestampFromParts
+                                | Kind::CurrentTimezone
+                                | Kind::Dayname
+                                | Kind::Monthname
+                                | Kind::DateDiff
+                                | Kind::TimestampDiff
+                                | Kind::TimestampAdd
+                                | Kind::ConvertTimezone
+                                | Kind::AddMonths
+                                | Kind::DateBin
+                                | Kind::NextDay
+                                | Kind::UnixToStr
+                                | Kind::UnixSeconds
+                                | Kind::TimeTrunc
                         )
                 }
                 FixDialect::Spark | FixDialect::Databricks => {
@@ -352,12 +367,14 @@ impl Generator {
             return self.like_escape_sql(id).transpose();
         }
         match (self.dialect.data.name, self.ast[id].kind) {
-            // a time window of Spark's, which buckets rows: the parser marks those calls
+            // a time window of Spark's, which buckets rows (not DATE_PART / DATEPART / WEEKDAY)
             (name, Kind::Anonymous)
                 if !name.is_empty()
                     && !self.class.lineage().contains(&GeneratorClass::Spark2)
                     && self.marked(id, FROM_SPARK)
-                    && !super::fixes_duckdb::is_known_spark_fn(self.ast.name(id)) =>
+                    && ["WINDOW", "SESSION_WINDOW", "WINDOW_TIME"]
+                        .iter()
+                        .any(|w| self.ast.name(id).eq_ignore_ascii_case(w)) =>
             {
                 if let Err(error) = self.unsupported("Spark's time windows are not supported") {
                     return Some(Err(error));
@@ -2772,6 +2789,8 @@ impl Generator {
         Ok(Some(match field.as_str() {
             "dow" | "dayofweek" => format!("(DAYOFWEEK({}) + 1)", self.sql(date)?),
             "dow_iso" | "dayofweek_iso" | "dayofweekiso" => format!("ISODOW({})", self.sql(date)?),
+            "yearofweek" => format!("CAST(STRFTIME({}, '%G') AS INT)", self.sql(date)?),
+            "qtr" => format!("QUARTER({})", self.sql(date)?),
             field if SECONDS.contains(&field) && self.exact_fraction(id, true) => {
                 let date = self.sql(date)?;
                 format!("CAST(DATE_PART('MICROSECOND', {date}) / 1000000 AS DECIMAL(8, 6))")

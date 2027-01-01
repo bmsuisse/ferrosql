@@ -607,7 +607,10 @@ fn analyze_usage(graph: &LineageGraph, id: &str) -> Result<FileUsage, String> {
                     ));
                     continue;
                 }
-                if temporary.iter().any(|t| writes::same_table(t, &table)) {
+                if temporary
+                    .iter()
+                    .any(|t| writes::same_write_target(t, &table))
+                {
                     usage.whole.push((
                         table,
                         read.expression.clone(),

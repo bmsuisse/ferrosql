@@ -1769,11 +1769,15 @@ pub(crate) fn build_mapping_schema(
             continue;
         }
         parts.reverse();
-        let cols: Vec<String> = schema
-            .columns
-            .iter()
-            .map(|(name, _)| fold_ident(name, false, false, &dialect))
-            .collect();
+        let cols: Vec<String> = if schema.complete {
+            schema
+                .columns
+                .iter()
+                .map(|(name, _)| fold_ident(name, false, false, &dialect))
+                .collect()
+        } else {
+            Vec::new()
+        };
         let entries = by_table.entry(parts[0].clone()).or_default();
         if let Some((_, existing)) = entries.iter_mut().find(|(p, _)| p == &parts) {
             *existing = cols;
@@ -1821,7 +1825,7 @@ impl Optimizer {
             let mut schema = match found {
                 Some(found) => found,
                 None => {
-                    let schemas = self.schemas.get_or_init(|| graph.schemas());
+                    let schemas = self.schemas.get_or_init(|| graph.check_schemas());
                     let built = build_mapping_schema(schemas, dialect.clone())?;
                     let mut map = cache();
                     if map.len() >= 16 && !map.contains_key(&key) {
@@ -1833,12 +1837,14 @@ impl Optimizer {
             let (mut ast, root) = dialect.parse_one(sql, ParserOptions::default())?;
             let mut qualify_opts = OptimizerOptions::default();
             qualify_opts.rules = &[Rule::Qualify];
+            qualify_opts.validate_qualify_columns = false;
             let root = run_optimize(&mut ast, root, &dialect, &mut schema, qualify_opts)?;
-            let has_star = ast
-                .walk(root, true)
-                .any(|n| ast.is(n, Kind::Select) && ast.is_star(n));
+            let skip_pushdown = ast.walk(root, true).any(|n| {
+                (ast.is(n, Kind::Select) && ast.is_star(n))
+                    || (ast.is(n, Kind::Column) && !ast.get(n, "table").truthy())
+            });
             let mut rest_opts = OptimizerOptions::default();
-            rest_opts.rules = if has_star {
+            rest_opts.rules = if skip_pushdown {
                 &STAR_SAFE_RULES
             } else {
                 &RULES[1..]

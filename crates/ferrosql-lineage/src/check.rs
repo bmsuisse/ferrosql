@@ -162,11 +162,13 @@ fn check_script(
             let written = piece.get(finding.span.clone()).unwrap_or_default();
             let name = written.trim_matches(['`', '"', '[', ']']).to_lowercase();
             // `__` marks the columns a framework adds to the tables it loads
+            let is_framework_col =
+                finding.kind == DiagnosticKind::UnknownColumn && name.starts_with("__");
             if graph.is_some()
                 && finding.is_error()
                 && script.names
                 && *proven
-                && !name.starts_with("__")
+                && !is_framework_col
                 && !script.variables.contains(&name)
             {
                 errors.push((offset + finding.span.start, finding.message));

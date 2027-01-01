@@ -994,3 +994,114 @@ fn mcp_optimize_mixed_depths_dotted_uri_and_star() {
     let _ = std::fs::remove_dir_all(&dir);
     assert!(output.status.success());
 }
+
+#[test]
+fn mcp_optimize_open_source_schemas_and_framework_check() {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("ferrosql-mcp-53-55-{stamp}"));
+    std::fs::create_dir_all(dir.join("core")).unwrap();
+    std::fs::create_dir_all(dir.join("transf")).unwrap();
+    std::fs::write(
+        dir.join("core/dim_article.sql"),
+        "CREATE VIEW core.dim_article AS SELECT o.id FROM raw.onetrade_stordr o",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("transf/scd2_article.sql"),
+        "CREATE VIEW transf.scd2_article AS SELECT 1 AS id",
+    )
+    .unwrap();
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ferrosql-lineage"))
+        .arg("mcp")
+        .arg(&dir)
+        .args(["--dialect", "databricks"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    send_recv(
+        &mut stdin,
+        &mut stdout,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-11-25",
+                "capabilities": {},
+                "clientInfo": { "name": "test", "version": "0.1.0" }
+            }
+        }),
+    );
+
+    // #53: External source table `raw.onetrade_stordr` only has observed column `id`;
+    // optimize must treat it as an open schema so new/unobserved columns and SELECT * work.
+    for (id, sql) in [
+        (2, "SELECT some_new_col FROM raw.onetrade_stordr"),
+        (
+            3,
+            "SELECT a.id FROM core.dim_article a JOIN raw.onetrade_stordr b ON a.id = b.some_new_col",
+        ),
+        (4, "SELECT * FROM raw.onetrade_stordr"),
+    ] {
+        let resp = call_tool(
+            &mut stdin,
+            &mut stdout,
+            id,
+            "optimize",
+            json!({ "sql": sql, "dialect": "databricks" }),
+        );
+        let parsed = parse_tool_json(&resp);
+        let out = parsed["sql"].as_str().unwrap();
+        assert!(
+            out.to_lowercase().contains("onetrade_stordr"),
+            "{sql} -> {parsed}"
+        );
+        if id == 4 {
+            assert!(out.contains('*'), "expected SELECT * preserved: {out}");
+        } else {
+            assert!(out.contains("some_new_col"), "{sql} -> {out}");
+        }
+    }
+
+    // #55: MCP check ignores `__*` framework columns by default like CLI `check --names`,
+    // while still reporting normal unknown columns.
+    let ok_check = parse_tool_json(&call_tool(
+        &mut stdin,
+        &mut stdout,
+        5,
+        "check",
+        json!({
+            "sql": "SELECT art.id FROM transf.scd2_article art WHERE art.__is_current",
+            "read": "databricks"
+        }),
+    ));
+    assert_eq!(ok_check["ok"], true, "{ok_check}");
+    assert_eq!(ok_check["diagnostics"], json!([]), "{ok_check}");
+
+    let bad_check = parse_tool_json(&call_tool(
+        &mut stdin,
+        &mut stdout,
+        6,
+        "check",
+        json!({
+            "sql": "SELECT art.nope FROM transf.scd2_article art",
+            "read": "databricks"
+        }),
+    ));
+    assert_eq!(bad_check["ok"], false, "{bad_check}");
+    assert_eq!(bad_check["diagnostics"][0]["kind"], "unknown_column");
+
+    drop(stdin);
+    drop(stdout);
+    let output = child.wait_with_output().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(output.status.success());
+}

@@ -8,7 +8,7 @@ use std::thread;
 use std::time::Instant;
 
 use ferrosql::ast::{Ast, Kind, NodeId, nodes};
-use ferrosql::check::{Diagnostic, check as run_check};
+use ferrosql::check::{Diagnostic, DiagnosticKind, check as run_check};
 use ferrosql::dialects::Dialect;
 use ferrosql::parser::ParserOptions;
 use ferrosql::partial_lineage::{OutputColumn, TableSchema, partial_lineage_of, select_of_pivots};
@@ -20,7 +20,7 @@ use crate::meta::{self, MetaValue};
 use crate::notebook::{self, NotebookPlace};
 use crate::shapes::{Shape, shapes};
 use crate::usage::{FileUsage, cte_of};
-use crate::writes::{self, Effect, same_table, table_name};
+use crate::writes::{self, Effect, is_system_table, same_table, same_write_target, table_name};
 
 #[derive(Clone, Serialize)]
 pub struct ColumnSource {
@@ -386,7 +386,14 @@ impl LineageGraph {
             .iter()
             .filter_map(|&idx| {
                 let (file, words) = &self.hook_words[idx];
-                words.iter().any(|w| same_table(w, id)).then_some(file)
+                words
+                    .iter()
+                    .any(|w| {
+                        same_table(w, id)
+                            && (w.eq_ignore_ascii_case(id)
+                                || (!is_system_table(w) && !is_system_table(id)))
+                    })
+                    .then_some(file)
             })
             .collect()
     }
@@ -399,7 +406,12 @@ impl LineageGraph {
         };
         let mut found: Vec<(&String, &String)> = candidates
             .iter()
-            .filter(|name| name.as_str() != id && same_table(name, id))
+            .filter(|name| {
+                name.as_str() != id
+                    && same_table(name, id)
+                    && !is_system_table(name)
+                    && !is_system_table(id)
+            })
             .flat_map(|name| {
                 self.mentions
                     .get(name)
@@ -502,7 +514,7 @@ impl LineageGraph {
             }
             CheckIndex { names, known }
         });
-        run_check(sql, dialect, &index.names, |catalog, db, name| {
+        let mut diagnostics = run_check(sql, dialect, &index.names, |catalog, db, name| {
             let parts = [catalog, db, Some(name)];
             let written = parts.into_iter().flatten().collect::<Vec<_>>().join(".");
             let written = written.to_lowercase();
@@ -525,12 +537,24 @@ impl LineageGraph {
                 let exists = local.last.contains(&last) || index.known.last.contains(&last);
                 exists.then(TableSchema::default)
             })
-        })
+        });
+        // Match CLI `ferrosql check --names` on `__*` framework columns when no explicit
+        // `[_columns]` override is configured in `lineage.meta.*`.
+        if self.extra_columns.is_empty() {
+            diagnostics.retain(|d| {
+                if d.kind != DiagnosticKind::UnknownColumn {
+                    return true;
+                }
+                let written = sql.get(d.span.clone()).unwrap_or_default();
+                !written.trim_matches(['`', '"', '[', ']']).starts_with("__")
+            });
+        }
+        diagnostics
     }
 
     /// [`Self::schemas`] with only the columns which are certain: those a `CREATE` declares or
     /// gets from a query, or a file of one query without one.
-    fn check_schemas(&self) -> Vec<(String, TableSchema)> {
+    pub(crate) fn check_schemas(&self) -> Vec<(String, TableSchema)> {
         let mut tables: BTreeMap<String, TableSchema> = BTreeMap::new();
         let mut suffixed = Vec::new();
         for (id, schema) in self.schemas() {
@@ -1216,13 +1240,23 @@ pub(crate) fn analyze_capped(
         }
         let name = id.split(" (").next().unwrap_or(id);
         let name = name.split(" #").next().unwrap_or(name);
+        if is_system_table(name) {
+            continue;
+        }
         let own = id_to_idx.get(id).copied();
         let last = last_part(name);
         let others: BTreeSet<usize> = written
             .get(last)
             .into_iter()
             .flatten()
-            .filter(|(to, idx, defines)| same_table(to, name) && !(*defines && Some(*idx) == own))
+            .filter(|(to, idx, defines)| {
+                let matches = if Some(*idx) == own {
+                    same_table(to, name)
+                } else {
+                    same_write_target(to, name)
+                };
+                matches && !(*defines && Some(*idx) == own)
+            })
             .map(|&(_, idx, _)| idx)
             .collect();
         if others.is_empty() {
@@ -1864,7 +1898,9 @@ fn match_notebooks(
     let mut found: HashMap<String, Vec<NotebookPlace>> = HashMap::new();
     for (name, place) in names {
         for &id in by_last.get(&last(&name)).into_iter().flatten() {
-            if *id != name && !same_table(&name, id) {
+            if *id != name
+                && (!same_table(&name, id) || is_system_table(&name) || is_system_table(id))
+            {
                 continue;
             }
             let mut place = place.clone();
