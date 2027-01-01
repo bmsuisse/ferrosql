@@ -55,6 +55,9 @@ pub(crate) struct Plain {
     dash_comment: bool,
     dash_comment_requires_boundary: bool,
     comments_terminate_at_newline_only: bool,
+    /// Follow-char bitmask after `/*` when `/* ... */` is a block comment (e.g. `+` for `/*+` hints).
+    block_comment_follow: Option<u128>,
+    nested_comments: bool,
 }
 
 /// A word of up to 16 letters, digits and underscores, whatever the case of its letters.
@@ -95,6 +98,8 @@ impl Default for Plain {
             dash_comment: false,
             dash_comment_requires_boundary: false,
             comments_terminate_at_newline_only: false,
+            block_comment_follow: None,
+            nested_comments: false,
         }
     }
 }
@@ -204,6 +209,23 @@ impl Plain {
                 .and_then(|t| t.children.get(&'-'))
                 .is_some_and(|t| t.terminal && t.children.is_empty());
 
+        let block_comment_follow = (core.comments.get("/*").and_then(Option::as_deref)
+            == Some("*/")
+            && core.hint_start != "/*"
+            && !core.quotes.contains_key("/")
+            && !core.identifiers.contains_key("/")
+            && !core.comments.contains_key("/")
+            && !core.format_strings.contains_key("/"))
+        .then(|| {
+            core.keyword_trie
+                .children
+                .get(&'/')
+                .and_then(|t| t.children.get(&'*'))
+                .filter(|t| t.terminal && t.children.keys().all(char::is_ascii))
+                .map(next_bits)
+        })
+        .flatten();
+
         let mut is_word_byte = [false; 256];
         for (slot, &c) in is_word_byte.iter_mut().zip(&class) {
             *slot = matches!(c, Class::Word | Class::Digit);
@@ -222,6 +244,8 @@ impl Plain {
             dash_comment,
             dash_comment_requires_boundary: core.dash_comment_requires_boundary,
             comments_terminate_at_newline_only: core.comments_terminate_at_newline_only,
+            block_comment_follow,
+            nested_comments: core.nested_comments,
         };
         for (keyword, &token_type) in &core.keywords {
             if found.is_word(keyword) && *keyword == keyword.to_uppercase() {
@@ -425,6 +449,44 @@ impl TokenizerCore {
                                 has_comment = true;
                             }
                             at = end;
+                            done = Some((at, line, at.wrapping_sub(line_start)));
+                            continue;
+                        }
+                        if b0 == b'/'
+                            && bytes.get(at) == Some(&b'*')
+                            && let Some(bc_follow) = plain.block_comment_follow
+                            && bc_follow & bit(bytes, start + 2) == 0
+                        {
+                            let mut end = start + 2;
+                            let found_close = loop {
+                                let Some(&b) = bytes.get(end) else {
+                                    break 'scan;
+                                };
+                                if b >= 128 || b == b'\n' || b == b'\r' {
+                                    break 'scan;
+                                }
+                                if b == b'*' && bytes.get(end + 1) == Some(&b'/') {
+                                    break end;
+                                }
+                                if plain.nested_comments
+                                    && b == b'/'
+                                    && bytes.get(end + 1) == Some(&b'*')
+                                {
+                                    break 'scan;
+                                }
+                                end += 1;
+                            };
+                            let comment = sql[start + 2..found_close].to_owned();
+                            if prev_token_line == Some(line) {
+                                if let Some(last) = self.tokens.last_mut() {
+                                    last.comments.push(comment);
+                                    prev_has_comment = true;
+                                }
+                            } else {
+                                self._comments.push(comment);
+                                has_comment = true;
+                            }
+                            at = found_close + 2;
                             done = Some((at, line, at.wrapping_sub(line_start)));
                             continue;
                         }
@@ -702,6 +764,20 @@ mod tests {
         sqls.extend([
             "END WHILE; -- t;\n/* only */; -- t\n;\n".to_owned(),
             "SELECT a FROM t GROUP -- c\n BY a ORDER -- d\n BY a".to_owned(),
+            "/* c */ SELECT 1".to_owned(),
+            "SELECT 1 /* c */".to_owned(),
+            "SELECT 1 /* a */ /* b */".to_owned(),
+            "/* only */".to_owned(),
+            "/**/ SELECT 1".to_owned(),
+            "/*/".to_owned(),
+            "/* unterminated".to_owned(),
+            "/* a /* b */ c */ SELECT 1".to_owned(),
+            "/*/**/ SELECT 1".to_owned(),
+            "SELECT /*+ hint */ 1".to_owned(),
+            "SELECT /* line1\nline2 */ 1".to_owned(),
+            "SELECT /* café */ 1".to_owned(),
+            "SELECT (/* c */ SELECT (/* c */ 1))".to_owned(),
+            "SELECT a /* c */ FROM t GROUP /* d */ BY a".to_owned(),
         ]);
         check(&sqls);
     }

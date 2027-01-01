@@ -120,7 +120,7 @@ pub struct TokenizerTables {
     byte_string_escapes: Escapes,
     pub(crate) commands: Vec<TokenType>,
     command_prefix_tokens: Vec<TokenType>,
-    nested_comments: bool,
+    pub(crate) nested_comments: bool,
     pub(crate) dash_comment_requires_boundary: bool,
     pub(crate) comments_terminate_at_newline_only: bool,
     pub(crate) hint_start: String,
