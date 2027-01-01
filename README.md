@@ -350,8 +350,8 @@ password.
 ### Use it from a coding agent
 
 The repository includes a plugin with a read-only MCP server (`tables`, `lineage`, `trace`, `impact`,
-`search`, `summary`, `sql`, `duplicates`, `check`, `optimize`, `reload`, `transpile`) and an
-`optimize-sql` skill. It needs [uv](https://docs.astral.sh/uv/). The server resolves the workspace
+`search`, `summary`, `sql`, `duplicates`, `check`, `optimize`, `reload`, `transpile`) and five skills
+(`optimize-sql`, `impact-analysis`, `sql-audit`, `transpile-sql`, `setup-lineage-meta`). It needs [uv](https://docs.astral.sh/uv/). The server resolves the workspace
 folder from MCP `roots/list` (and refreshes on `notifications/roots/list_changed`), falling back to
 the working directory it is started in.
 

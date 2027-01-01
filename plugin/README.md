@@ -25,4 +25,8 @@ The MCP server resolves the active workspace folder from MCP `roots/list` (and r
 
 ## Skills
 
-- `optimize-sql` — workflow for lineage, impact analysis, duplicate detection, and verified SQL rewrites
+- `optimize-sql` — simplify, rewrite, and optimize SQL queries with schema-aware rewrites and `check`
+- `impact-analysis` — safe drops, renames, and refactors with full pagination and blind-spot disclosure
+- `sql-audit` — warehouse bottlenecks, duplicate CTEs/subqueries, layer violations, and ROI cleanup audit
+- `transpile-sql` — cross-dialect SQL translation, target validation, and engine-semantic checks
+- `setup-lineage-meta` — bootstrap `lineage.meta.toml` (`_columns` globs) and sync catalog stats
