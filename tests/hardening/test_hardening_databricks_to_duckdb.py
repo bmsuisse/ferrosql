@@ -192,6 +192,10 @@ def test_issue_54_temporal_fixes_and_types() -> None:
     assert _run_dbx("SELECT TIME_TRUNC('HOUR', TIME '12:34:56')") == [(datetime.time(12, 0),)]
 
     # 3-arg DATEDIFF whole units (no date truncation on Spark/Databricks), SQL_TSI_*, TIMEDIFF.
+    assert _run_dbx("SELECT DATEDIFF('2009-07-31', '2009-07-30')") == [(1,)]
+    assert _run_dbx("SELECT DATEDIFF('2009-07-30', '2009-07-31')") == [(-1,)]
+    assert _run_dbx("SELECT DATEDIFF(WEEK, '2020-01-01', '2020-12-31')") == [(52,)]
+    assert _run_dbx("SELECT TIMEDIFF(HOUR, '2025-03-15 10:00:00', '2025-03-15 15:00:00')") == [(5,)]
     assert _run_dbx("SELECT DATEDIFF(MONTH, DATE '2025-01-31', DATE '2025-02-01')") == [(0,)]
     assert _run_dbx("SELECT DATEDIFF(HOUR, TIMESTAMP '2025-03-15 23:30:00', TIMESTAMP '2025-03-16 00:10:00')") == [(0,)]
     assert _run_dbx("SELECT TIMESTAMPDIFF(SQL_TSI_DAY, DATE '2025-03-15', DATE '2025-03-20')") == [(5,)]

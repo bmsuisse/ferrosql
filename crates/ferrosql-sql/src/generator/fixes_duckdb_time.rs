@@ -214,7 +214,10 @@ impl Generator {
             }
             ("TIMEDIFF", &[unit, start, end]) => {
                 let cleaned = clean_sql_tsi(self.ast.name(unit));
-                let (s_sql, e_sql) = (self.sql(start)?, self.sql(end)?);
+                let (s_sql, e_sql) = (
+                    self.spark_datediff_arg(start, &cleaned)?,
+                    self.spark_datediff_arg(end, &cleaned)?,
+                );
                 Ok(Some(format!("DATE_SUB('{cleaned}', {s_sql}, {e_sql})")))
             }
             ("TIME_BUCKET", &[stride, ts]) => self.spark_time_bucket(stride, ts).map(Some),
@@ -402,6 +405,10 @@ impl Generator {
     }
 
     fn spark_datediff_arg(&mut self, node: NodeId, unit_name: &str) -> Sql {
+        let subday = matches!(
+            unit_name,
+            "HOUR" | "MINUTE" | "SECOND" | "MILLISECOND" | "MICROSECOND"
+        );
         if self.ast[node].kind == Kind::TsOrDsToDate
             && let Some(inner) = self.ast.child(node, "this")
         {
@@ -417,10 +424,6 @@ impl Generator {
                         ],
                     )
                 });
-            let subday = matches!(
-                unit_name,
-                "HOUR" | "MINUTE" | "SECOND" | "MILLISECOND" | "MICROSECOND"
-            );
             if is_ts_cast {
                 return self.sql(inner);
             }
@@ -430,6 +433,11 @@ impl Generator {
                 }
                 return self.sql(inner);
             }
+            return self.sql(node);
+        }
+        if self.ast.is_string(node) {
+            let ty = if subday { "TIMESTAMP" } else { "DATE" };
+            return Ok(format!("CAST({} AS {ty})", self.sql(node)?));
         }
         self.sql(node)
     }
