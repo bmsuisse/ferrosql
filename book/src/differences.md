@@ -9,6 +9,7 @@ ferrosql ports sqlglot v30.41.0 (commit `e43ff35`).
   follows Python's set order.
 - `ferrosql-core` has no global `sqlglot.pretty` setting.
 - Some of sqlglot's open bugs are [fixed](https://github.com/bmsuisse/ferrosql/blob/main/docs/fixes.md), so their output differs.
+- Beyond sqlglot's dialects, ferrosql ships a first-class Apache DataFusion dialect (`datafusion`, released in `1.1.0`), inheriting from PostgreSQL with types, operators, functions, and `STORED AS` DDL verified live against DataFusion `56.0.0` in `semantics/postgres-diff`.
 - New: [batches, awaitables and caches](batch.md).
 
 ```python

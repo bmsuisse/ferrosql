@@ -5,3 +5,5 @@
 ```python
 {{#include ../../examples/python/transpile.py}}
 ```
+
+Built-in dialects include `databricks`, `duckdb`, `postgres`, `datafusion`, `snowflake`, `bigquery`, and `tsql`.
