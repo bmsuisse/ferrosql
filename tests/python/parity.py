@@ -32,6 +32,10 @@ FIXED = {
     "clauses": ("duckdb", ("WITH (x=1) (a INT)", "PARTITIONED BY (BUCKET(a, 16))")),
     # test_hardening_web.py
     "column-unit": ("duckdb", ("SELECT DATE_TRUNC(x, y)",)),
+    # docs/fixes.md: spark2 inherits Spark->DuckDB FROM_UTC_TIMESTAMP and short DATE_TRUNC unit fixes
+    "spark2-temporal": ("spark2", ("from_utc_timestamp(x, 'UTC')", "DATE_TRUNC('mm', x")),
+    # docs/fixes.md: DuckDB emits INTERVAL (<expr>) <UNIT> sums for non-literal MAKE_INTERVAL args
+    "make-interval": ("postgres", ("SELECT MAKE_INTERVAL(a",)),
 }
 
 # test_hardening_transpile.py: PostgreSQL's reserved words are quoted as names, and what it cannot express raises.
@@ -181,6 +185,8 @@ CHANGED_SQL = {
     ("redshift", "SELECT a IN UNNEST(x), b NOT IN (SELECT 1)"),
     ("redshift", "SELECT x NOT IN UNNEST(y"),
     ("redshift", "SELECT * FROM t LATERAL VIEW EXPLODE(x) y AS z"),
+    # docs/fixes.md: ANSI INTERVAL '...' YEAR TO MONTH spans translate to DuckDB multi-part intervals
+    ("duckdb", "SELECT INTERVAL '1' DAY TO SECOND, INTERVAL '1-2' YEAR TO MONTH, INTERVAL 1 + 1 DAY"),
 }
 # (read, write, SQL), without `unsupported` raising
 CHANGED_TRANSPILE = {
@@ -205,6 +211,7 @@ CHANGED_SCRIPTS = (
     'H("SELECT FILTER(x, (a, i)',
     "e.Bracket(this=e.Concat(",
     "e.ArrayFilter(this=col(",
+    "e.MakeInterval(year=v,",
 )
 
 # test_hardening_tsql_blocks.py: no T-SQL. A statement's word ends the statement before it, and what cannot

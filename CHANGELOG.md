@@ -24,7 +24,7 @@ Bugfix release resolving issues `#38`–`#41` and `#43`–`#48` (also supersedes
 - **CLI ergonomics (`#40`):** Added `-V` / `--version` to `ferrosql` and stdin (`-`) support to `ferrosql check` (including `--names --schema`, UTF-8 checks, and 10 MiB cap).
 - **sqlglot drop-in compatibility (`#47`, `#48`):**
   - Accepted case-insensitive string values for `error_level` and `unsupported_level` alongside `ErrorLevel` enum members (and widened type stubs).
-  - Ported `Generator.EXPRESSIONS_WITHOUT_NESTED_CTES` for custom dialects so subclasses such as `Fabricks(Databricks)` hoist nested CTEs out of `UNION` / `INSERT`.
+  - Ported `Generator.EXPRESSIONS_WITHOUT_NESTED_CTES` for custom dialects so subclasses such as `CustomDialect(Databricks)` hoist nested CTEs out of `UNION` / `INSERT`.
 - **Databricks → DuckDB transpilation (`#43`–`#46`):**
   - Fixed `MAP_CONTAINS_KEY` swapped args, `UNIX_TIMESTAMP` on temporal values, 2-arg `REPLACE`, 3-arg `SPLIT` with `limit <= 0` (and unsupported warning otherwise), `SIZE(map)` via `CARDINALITY`, and unsupported warnings for `TRY_ADD`/`TRY_MULTIPLY`/`TRY_SUBTRACT` and Spark DDL `FROM_JSON` (`#46`).
   - Fixed session-TZ shifts in `FROM_UTC_TIMESTAMP` / `TO_UTC_TIMESTAMP`, Java ISO day-of-week `'u'` in `DATE_FORMAT`, and `ARRAY_POSITION` returning `0` instead of `NULL` when absent (`#45`).

@@ -9,6 +9,7 @@ on:
       - "tools/semantic*.py"
       - "tools/semantics.py"
       - "tests/semantics/**"
+      - "tests/hardening/test_hardening_engine_diff.py"
       - ".github/workflows/semantics.yml"
       # an engine update
       - "pyproject.toml"
@@ -59,3 +60,35 @@ jobs:
         if: ${{ !cancelled() && steps.full.outputs.yes }}
       - run: uv run --no-sync python tools/semantic_harvest.py
         if: ${{ !cancelled() && steps.full.outputs.yes }}
+
+  postgres-diff:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/python
+      - run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: rm -rf target/upstream target/venv-*
+      - name: Build release package
+        run: python -c 'import sys; sys.path.insert(0, "tools"); from build import build; build(release=True)'
+      - name: Install psycopg
+        run: target/venv-3.13/bin/python -m pip install -q "psycopg[binary]"
+      - name: Multi-engine differential tests (Postgres + DuckDB + SQLite)
+        env:
+          PG_DSN: postgresql://postgres:postgres@127.0.0.1:5432/postgres
+        run: target/venv-3.13/bin/python -m pytest tests/hardening/test_hardening_engine_diff.py

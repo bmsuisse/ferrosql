@@ -2322,13 +2322,13 @@ fn table_reading_udf_taints_only_calling_columns() {
         &[
             (
                 "udfs/get_pg.sql",
-                "CREATE FUNCTION fabricks.get_pg(id INT) RETURNS INT \
+                "CREATE FUNCTION analytics.get_pg(id INT) RETURNS INT \
                  RETURN (SELECT MAX(product_group_id) FROM core.dim_article)",
             ),
             (
                 "core/fact_sales.sql",
                 "CREATE VIEW core.fact_sales AS \
-                 SELECT fact.order_id, fabricks.get_pg(fact.article_id) AS pg_id \
+                 SELECT fact.order_id, analytics.get_pg(fact.article_id) AS pg_id \
                  FROM transf.fact_sales fact",
             ),
             (
@@ -2340,13 +2340,13 @@ fn table_reading_udf_taints_only_calling_columns() {
                 "core/filtered_sales.sql",
                 "CREATE VIEW core.filtered_sales AS \
                  SELECT order_id, amount FROM transf.fact_sales \
-                 WHERE fabricks.get_pg(article_id) = 1",
+                 WHERE analytics.get_pg(article_id) = 1",
             ),
             (
                 "core/cte_sales.sql",
                 "CREATE VIEW core.cte_sales AS \
                  WITH enriched AS ( \
-                   SELECT order_id, fabricks.get_pg(article_id) AS pg_id FROM transf.fact_sales \
+                   SELECT order_id, analytics.get_pg(article_id) AS pg_id FROM transf.fact_sales \
                  ) \
                  SELECT order_id, pg_id FROM enriched",
             ),

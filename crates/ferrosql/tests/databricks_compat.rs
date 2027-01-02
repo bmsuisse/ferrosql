@@ -1,5 +1,5 @@
-//! Compatibility checks against OneHub `dev` SQL extraction and Databricks query scenarios,
-//! exercised directly on `ferrosql` without `doubtful.rs` or `unwrap_brackets()`.
+//! Compatibility checks for Databricks SQL extraction and query scenarios,
+//! exercised directly on `ferrosql` without custom parser workarounds.
 
 use ferrosql::ast::Kind;
 use ferrosql::blocks::{NotPhysical, query_blocks, render_physical};
@@ -329,7 +329,7 @@ fn databricks_syntax_and_comments() {
     assert_eq!(ast.expressions(select).len(), 2);
 
     // Documented difference vs Spark runtime: `-- comment \` ends at `\n` in ferrosql (as in sqlglot),
-    // NOT continuing onto the next line; OneHub's unattended_sql.rs backslash-comment guard stays.
+    // NOT continuing onto the next line.
     let tokens = d.tokenize("SELECT 1 -- comment \\\nSELECT 2").unwrap();
     let second_select = tokens
         .iter()

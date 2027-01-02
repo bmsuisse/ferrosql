@@ -347,3 +347,73 @@ def test_count_if_databricks_to_duckdb_zero_on_all_null_or_empty() -> None:
     assert ferrosql.transpile("SELECT COUNT_IF(x) FROM t", read="duckdb", write="duckdb") == [
         "SELECT COUNT_IF(x) FROM t"
     ]
+
+
+def test_spark2_and_temporal_semantic_fixes() -> None:
+    # spark2 carries FROM_SPARK metadata just like spark / databricks.
+    tx_spark2 = ferrosql.transpile(
+        "SELECT COUNT_IF(x > 0) FROM (VALUES (NULL::INT)) v(x)",
+        read="spark2",
+        write="duckdb",
+        unsupported_level="raise",
+    )[0]
+    assert "COUNT(*) FILTER" in tx_spark2
+    con = duckdb.connect(":memory:")
+    try:
+        assert con.execute(tx_spark2).fetchall() == [(0,)]
+
+        # MAKE_INTERVAL kwargs preserve unit names (years => 1, days => 2).
+        mk_kw = ferrosql.transpile(
+            "SELECT MAKE_INTERVAL(years => 1, days => 2)",
+            read="databricks",
+            write="duckdb",
+            unsupported_level="raise",
+        )[0]
+        assert mk_kw == "SELECT INTERVAL '1 year 2 day'", mk_kw
+        assert con.execute(mk_kw).fetchall() == con.execute("SELECT INTERVAL '1 year 2 day'").fetchall()
+
+        # MAKE_INTERVAL with a non-literal column expression.
+        con.execute("CREATE TABLE durations (d INT); INSERT INTO durations VALUES (3), (0);")
+        mk_dyn = ferrosql.transpile(
+            "SELECT MAKE_INTERVAL(0, 0, 0, d) FROM durations ORDER BY d",
+            read="databricks",
+            write="duckdb",
+            unsupported_level="raise",
+        )[0]
+        assert con.execute(mk_dyn).fetchall() == [
+            (datetime.timedelta(days=0),),
+            (datetime.timedelta(days=3),),
+        ]
+
+        # MONTHS_BETWEEN default roundOff=True (8 decimals) vs FALSE (full precision).
+        mb_default = ferrosql.transpile(
+            "SELECT MONTHS_BETWEEN(DATE '2025-03-31', DATE '2025-01-15')",
+            read="databricks",
+            write="duckdb",
+            unsupported_level="raise",
+        )[0]
+        mb_false = ferrosql.transpile(
+            "SELECT MONTHS_BETWEEN(DATE '2025-03-31', DATE '2025-01-15', FALSE)",
+            read="databricks",
+            write="duckdb",
+            unsupported_level="raise",
+        )[0]
+        assert con.execute(mb_default).fetchall() == [(round(2 + 16 / 31.0, 8),)]
+        assert con.execute(mb_false).fetchall() == [(2 + 16 / 31.0,)]
+
+        # ANSI INTERVAL spans execute cleanly on DuckDB.
+        for sql in (
+            "SELECT INTERVAL '1-2' YEAR TO MONTH",
+            "SELECT INTERVAL '-1-2' YEAR TO MONTH",
+            "SELECT INTERVAL '2 05' DAY TO HOUR",
+            "SELECT INTERVAL '2 05:30' DAY TO MINUTE",
+            "SELECT INTERVAL '1 02:03:04' DAY TO SECOND",
+            "SELECT INTERVAL '1 02:03:04.5' DAY TO SECOND",
+            "SELECT INTERVAL '03:15' HOUR TO MINUTE",
+            "SELECT INTERVAL '03:15:20' HOUR TO SECOND",
+            "SELECT INTERVAL '12:30.25' MINUTE TO SECOND",
+        ):
+            tx = ferrosql.transpile(sql, read="databricks", write="duckdb", unsupported_level="raise")[0]
+            assert con.execute(tx).fetchall(), f"{sql} -> {tx}"
+    finally:
+        con.close()

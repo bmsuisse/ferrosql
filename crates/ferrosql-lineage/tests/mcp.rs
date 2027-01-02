@@ -1006,7 +1006,7 @@ fn mcp_optimize_open_source_schemas_and_framework_check() {
     std::fs::create_dir_all(dir.join("transf")).unwrap();
     std::fs::write(
         dir.join("core/dim_article.sql"),
-        "CREATE VIEW core.dim_article AS SELECT o.id FROM raw.onetrade_stordr o",
+        "CREATE VIEW core.dim_article AS SELECT o.id FROM raw.ext_orders o",
     )
     .unwrap();
     std::fs::write(
@@ -1041,15 +1041,15 @@ fn mcp_optimize_open_source_schemas_and_framework_check() {
         }),
     );
 
-    // #53: External source table `raw.onetrade_stordr` only has observed column `id`;
+    // #53: External source table `raw.ext_orders` only has observed column `id`;
     // optimize must treat it as an open schema so new/unobserved columns and SELECT * work.
     for (id, sql) in [
-        (2, "SELECT some_new_col FROM raw.onetrade_stordr"),
+        (2, "SELECT some_new_col FROM raw.ext_orders"),
         (
             3,
-            "SELECT a.id FROM core.dim_article a JOIN raw.onetrade_stordr b ON a.id = b.some_new_col",
+            "SELECT a.id FROM core.dim_article a JOIN raw.ext_orders b ON a.id = b.some_new_col",
         ),
-        (4, "SELECT * FROM raw.onetrade_stordr"),
+        (4, "SELECT * FROM raw.ext_orders"),
     ] {
         let resp = call_tool(
             &mut stdin,
@@ -1061,7 +1061,7 @@ fn mcp_optimize_open_source_schemas_and_framework_check() {
         let parsed = parse_tool_json(&resp);
         let out = parsed["sql"].as_str().unwrap();
         assert!(
-            out.to_lowercase().contains("onetrade_stordr"),
+            out.to_lowercase().contains("ext_orders"),
             "{sql} -> {parsed}"
         );
         if id == 4 {

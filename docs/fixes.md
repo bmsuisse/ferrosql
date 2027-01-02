@@ -621,3 +621,10 @@ when writing `duckdb` (gated on Databricks/Spark input where DuckDB or Snowflake
 - **#61**: `LATERAL VIEW [OUTER] STACK(n, ...)` transpiles to DuckDB `CROSS JOIN LATERAL (VALUES ...) AS alias(col0, ...)` / `LEFT JOIN LATERAL ... ON TRUE` (padding short trailing rows with `NULL`, defaulting column names to `col0`, `col1`, ...; reporting unsupported for non-constant `n` or empty args).
 - **#62**: Spark/Databricks `COUNT_IF(cond)` transpiles to DuckDB `COUNT(*) FILTER(WHERE cond)` (combining any outer `FILTER(WHERE ...)` with `AND`) so all-`NULL` and empty inputs return `0` instead of `NULL`. Snowflake and DuckDB `COUNT_IF` keep their existing output.
 
+## Temporal & semantic parity (`spark2`, `MAKE_INTERVAL`, `MONTHS_BETWEEN`, ANSI `IntervalSpan`)
+
+- `Parser::note_spark` now tags `spark2` alongside `spark` and `databricks` so `spark2 -> duckdb` inherits the same semantic fixes.
+- `MAKE_INTERVAL` preserves keyword-argument unit names (`years => 1, days => 2` -> `INTERVAL '1 year 2 day'`), and DuckDB emits `INTERVAL (<expr>) <UNIT>` sums when arguments are non-literal expressions.
+- `MONTHS_BETWEEN` honors Spark/Databricks `roundOff` (default `TRUE` rounds to 8 decimals via `ROUND(..., 8)`, `FALSE` keeps full precision, dynamic flag uses `CASE WHEN`).
+- ANSI `INTERVAL '...' <UNIT1> TO <UNIT2>` literals (`YEAR TO MONTH`, `DAY TO HOUR`, `DAY TO MINUTE`, `DAY TO SECOND`, `HOUR TO MINUTE`, `HOUR TO SECOND`, `MINUTE TO SECOND`, including signed values and fractional seconds) translate to DuckDB multi-part `INTERVAL` literals (reporting unsupported for non-literal or malformed spans).
+

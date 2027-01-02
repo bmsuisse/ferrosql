@@ -7,7 +7,7 @@ description: Use when onboarding a SQL repository to ferrosql lineage, resolving
 
 Bootstrap metadata and framework-injected column rules in the scanned SQL root folder.
 
-1. Run `summary()` (paginate `offset=next_offset`) and `check` on noisy queries (or `ferrosql check --names --dialect <dialect> <folder>`) to spot recurring false-positive `unknown_column` diagnostics for runtime-injected columns (e.g., Fabricks SCD2 `__is_current`, `__valid_from`, `__valid_to`, or dbt/audit columns).
+1. Run `summary()` (paginate `offset=next_offset`) and `check` on noisy queries (or `ferrosql check --names --dialect <dialect> <folder>`) to spot recurring false-positive `unknown_column` diagnostics for runtime-injected columns (e.g., SCD2 `__is_current`, `__valid_from`, `__valid_to`, or dbt/audit columns).
 2. Create or update `lineage.meta.toml` (or `lineage.meta.json`) in the scanned root:
    - Declare extra columns under `[_columns]` using exact table IDs or case-insensitive globs (`*`, `?`):
      ```toml
