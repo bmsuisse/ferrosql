@@ -272,3 +272,78 @@ def test_issue_54_temporal_fixes_and_types() -> None:
     ):
         with pytest.raises(UnsupportedError, match="not supported in DuckDB"):
             ferrosql.transpile(f"SELECT {fn}", read="databricks", write="duckdb", unsupported_level="raise")
+
+
+def test_identifier_brace_param_in_databricks_ddl() -> None:
+    # Issue #60: Spark/Databricks IDENTIFIER({param}) alongside IDENTIFIER(:param).
+    for sql in (
+        "CREATE TABLE IF NOT EXISTS IDENTIFIER({tbl}) (id STRING)",
+        "CREATE OR REPLACE TABLE IDENTIFIER({tbl}) AS SELECT 1",
+        "SELECT * FROM IDENTIFIER({tbl})",
+        "CREATE TABLE IF NOT EXISTS IDENTIFIER(:tbl) (id STRING)",
+    ):
+        parsed = ferrosql.parse_one(sql, read="databricks")
+        assert parsed.sql("databricks") == sql
+        assert ferrosql.parse_one(sql, read="spark").sql("spark") == sql
+
+
+def test_lateral_view_stack_to_duckdb() -> None:
+    # Issue #61: LATERAL VIEW [OUTER] STACK(n, ...) -> DuckDB VALUES lateral join.
+    con = duckdb.connect(":memory:")
+    try:
+        con.execute("CREATE TABLE t (id INT, m_0 INT, m_1 INT); INSERT INTO t VALUES (1, 10, 20), (2, NULL, 30);")
+        q1 = "SELECT t.id, s.c1, s.c2 FROM t LATERAL VIEW STACK(2, 'k1', m_0, 'k2', m_1) s AS c1, c2 ORDER BY t.id, s.c1"
+        tx1 = ferrosql.transpile(q1, read="databricks", write="duckdb", unsupported_level="raise")[0]
+        assert con.execute(tx1).fetchall() == [(1, "k1", 10), (1, "k2", 20), (2, "k1", None), (2, "k2", 30)]
+
+        q2 = "SELECT t.id, s.c1, s.c2 FROM t LATERAL VIEW OUTER STACK(2, 'k1', m_0, 'k2', m_1) s AS c1, c2 ORDER BY t.id, s.c1"
+        tx2 = ferrosql.transpile(q2, read="databricks", write="duckdb", unsupported_level="raise")[0]
+        assert "LEFT JOIN LATERAL" in tx2
+        assert con.execute(tx2).fetchall() == [(1, "k1", 10), (1, "k2", 20), (2, "k1", None), (2, "k2", 30)]
+
+        q3 = "SELECT t.id, s.col0, s.col1 FROM t LATERAL VIEW STACK(2, 'k1', m_0, 'k2') s ORDER BY t.id, s.col0"
+        tx3 = ferrosql.transpile(q3, read="databricks", write="duckdb", unsupported_level="raise")[0]
+        assert con.execute(tx3).fetchall() == [(1, "k1", 10), (1, "k2", None), (2, "k1", None), (2, "k2", None)]
+    finally:
+        con.close()
+
+    with pytest.raises(UnsupportedError, match="STACK"):
+        ferrosql.transpile(
+            "SELECT * FROM t LATERAL VIEW STACK(n, 'k1', m_0) s AS c1, c2",
+            read="databricks",
+            write="duckdb",
+            unsupported_level="raise",
+        )
+
+
+def test_count_if_databricks_to_duckdb_zero_on_all_null_or_empty() -> None:
+    # Issue #62: Databricks COUNT_IF returns 0 on all-NULL / empty input in DuckDB.
+    con = duckdb.connect(":memory:")
+    try:
+        cases = (
+            ("SELECT COUNT_IF(x > 0) FROM (VALUES (NULL::INT)) v(x)", [(0,)]),
+            ("SELECT COUNT_IF(x > 0) FROM (SELECT 1::INT AS x WHERE FALSE) v", [(0,)]),
+            ("SELECT COUNT_IF(x > 0) FROM (VALUES (1), (2), (-1), (NULL::INT)) v(x)", [(2,)]),
+            (
+                "SELECT COUNT_IF(x > 0) FILTER (WHERE y = 1) FROM (VALUES (1, 1), (2, 0), (NULL::INT, 1)) v(x, y)",
+                [(1,)],
+            ),
+            (
+                "SELECT g, COUNT_IF(x > 0) OVER (PARTITION BY g) FROM (VALUES ('a', NULL::INT), ('b', 1)) v(g, x) ORDER BY g",
+                [("a", 0), ("b", 1)],
+            ),
+        )
+        for sql, expected in cases:
+            tx = ferrosql.transpile(sql, read="databricks", write="duckdb", unsupported_level="raise")[0]
+            assert "COUNT(*) FILTER" in tx, tx
+            assert con.execute(tx).fetchall() == expected, f"{sql} -> {tx}"
+    finally:
+        con.close()
+
+    # Snowflake and DuckDB native COUNT_IF remain unchanged.
+    assert ferrosql.transpile("SELECT COUNT_IF(b > 0) FROM t", read="snowflake", write="duckdb") == [
+        "SELECT COUNT_IF((b > 0) IS TRUE) FROM t"
+    ]
+    assert ferrosql.transpile("SELECT COUNT_IF(x) FROM t", read="duckdb", write="duckdb") == [
+        "SELECT COUNT_IF(x) FROM t"
+    ]

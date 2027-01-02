@@ -387,6 +387,7 @@ impl Parser {
                 Kind::UnixSeconds,
                 Kind::StrToUnix,
                 Kind::TimeTrunc,
+                Kind::CountIf,
             ];
             crate::ast::KIND_INFO
                 .iter()

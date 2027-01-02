@@ -39,7 +39,7 @@ fn parse_table_part(p: &mut Parser, schema: bool) -> Res {
         && p.next_type() == TokenType::L_PAREN
         && (matches!(
             p.token(p.index + 2).token_type,
-            TokenType::STRING | TokenType::COLON | TokenType::PLACEHOLDER
+            TokenType::STRING | TokenType::COLON | TokenType::PLACEHOLDER | TokenType::L_BRACE
         ) || matches!(
             p.token(p.index + 3).token_type,
             TokenType::R_PAREN | TokenType::DPIPE

@@ -1105,3 +1105,95 @@ fn mcp_optimize_open_source_schemas_and_framework_check() {
     let _ = std::fs::remove_dir_all(&dir);
     assert!(output.status.success());
 }
+
+#[test]
+fn mcp_optimize_tolerates_framework_columns_and_check_reports_line_col() {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("ferrosql-mcp-59-{stamp}"));
+    std::fs::create_dir_all(dir.join("staging")).unwrap();
+    std::fs::write(
+        dir.join("staging/dim_orders.sql"),
+        "CREATE VIEW staging.dim_orders AS SELECT id, amount FROM raw.orders",
+    )
+    .unwrap();
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ferrosql-lineage"))
+        .arg("mcp")
+        .arg(&dir)
+        .args(["--dialect", "databricks"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    send_recv(
+        &mut stdin,
+        &mut stdout,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-11-25",
+                "capabilities": {},
+                "clientInfo": { "name": "test", "version": "0.1.0" }
+            }
+        }),
+    );
+
+    // #59: Unresolved `__*` framework columns on an internal SQL-defined table succeed in optimize.
+    let ok_opt = parse_tool_json(&call_tool(
+        &mut stdin,
+        &mut stdout,
+        2,
+        "optimize",
+        json!({
+            "sql": "SELECT o.id FROM staging.dim_orders o WHERE o.__is_current AND o.__valid_to IS NULL",
+            "dialect": "databricks"
+        }),
+    ));
+    let out_sql = ok_opt["sql"].as_str().unwrap_or_default();
+    assert!(out_sql.contains("__is_current"), "{ok_opt}");
+    assert!(out_sql.contains("__valid_to"), "{ok_opt}");
+
+    // Genuine typos must still fail even when paired with a framework column.
+    let bad_opt = call_tool(
+        &mut stdin,
+        &mut stdout,
+        3,
+        "optimize",
+        json!({
+            "sql": "SELECT o.nonexistent_col FROM staging.dim_orders o WHERE o.__is_current",
+            "dialect": "databricks"
+        }),
+    );
+    assert_eq!(bad_opt["isError"], true, "{bad_opt}");
+
+    // Companion UX note: check diagnostics include 1-indexed line and col alongside start/end.
+    let check = parse_tool_json(&call_tool(
+        &mut stdin,
+        &mut stdout,
+        4,
+        "check",
+        json!({
+            "sql": "SELECT\n  o.id,\n  o.missing_col\nFROM staging.dim_orders o",
+            "read": "databricks"
+        }),
+    ));
+    assert_eq!(check["ok"], false, "{check}");
+    let diag = &check["diagnostics"][0];
+    assert_eq!(diag["kind"], "unknown_column", "{diag}");
+    assert_eq!(diag["line"], 3, "{diag}");
+    assert_eq!(diag["col"], 5, "{diag}");
+
+    drop(stdin);
+    drop(stdout);
+    let output = child.wait_with_output().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(output.status.success());
+}

@@ -482,10 +482,17 @@ pub(super) fn respect_nulls(g: &mut Generator, id: NodeId) -> Sql {
 
 // py: generators/duckdb.py::DuckDBGenerator.countif_sql
 pub(super) fn count_if(g: &mut Generator, id: NodeId) -> Sql {
+    let this = required(&mut g.ast, id, "this")?;
+    if g.ast[id].meta.get(crate::ast::FROM_SPARK).truthy() && !g.ast.is(this, Kind::Distinct) {
+        let star = make!(g.ast, Kind::Star);
+        let count = make!(g.ast, Kind::Count, this = star);
+        let where_ = make!(g.ast, Kind::Where, this);
+        let filter = make!(g.ast, Kind::Filter, this = count, expression = where_);
+        return g.filter_sql(filter);
+    }
     if g.dialect.version < (1, 2, 0) {
         return helpers::count_if_to_sum(g, id);
     }
-    let this = required(&mut g.ast, id, "this")?;
     let mut node = id;
     if g.flag(id, "zero_on_all_null") && !g.ast.is(this, Kind::Distinct) {
         given(&g.ast, [this])?;

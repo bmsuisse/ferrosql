@@ -615,3 +615,9 @@ when writing `duckdb` (gated on Databricks/Spark input where DuckDB or Snowflake
     `ADD_MONTHS` preserves end-of-month and casts to `DATE`, `TIME_BUCKET` defaults origin to `1970-01-01`,
     invalid literal `NEXT_DAY` weekdays return `CAST(NULL AS DATE)`, and Spark Java format strings unwrap `'...'` literals and map `uuuu`, `u`, `DDD`, `w`, `ww`.
 
+## Issues #60–#62: Spark/Databricks `IDENTIFIER({param})`, `LATERAL VIEW STACK`, and `COUNT_IF`
+
+- **#60**: Spark/Databricks DDL accepts `{name}` parameter placeholders inside `IDENTIFIER({name})` alongside `:name`.
+- **#61**: `LATERAL VIEW [OUTER] STACK(n, ...)` transpiles to DuckDB `CROSS JOIN LATERAL (VALUES ...) AS alias(col0, ...)` / `LEFT JOIN LATERAL ... ON TRUE` (padding short trailing rows with `NULL`, defaulting column names to `col0`, `col1`, ...; reporting unsupported for non-constant `n` or empty args).
+- **#62**: Spark/Databricks `COUNT_IF(cond)` transpiles to DuckDB `COUNT(*) FILTER(WHERE cond)` (combining any outer `FILTER(WHERE ...)` with `AND`) so all-`NULL` and empty inputs return `0` instead of `NULL`. Snowflake and DuckDB `COUNT_IF` keep their existing output.
+
