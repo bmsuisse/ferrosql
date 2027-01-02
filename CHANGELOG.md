@@ -2,6 +2,7 @@
 
 ## 1.1.0
 
+- **Apache DataFusion dialect (`#68`):** Added first-class `datafusion` dialect support (inheriting from PostgreSQL with DataFusion 56-verified Arrow-aligned types, `^` bitwise XOR / `POWER`, `STRUCT<...>` / `NAMED_STRUCT`, `MAKE_ARRAY`, `LIST_PREPEND`, `ARRAY_*` / `ARRAY_REMOVE_ALL`, `APPROX_DISTINCT`, `MEDIAN`, `TRY_CAST`, `ARROW_TYPEOF`, `UUID()`, `LIMIT`, `QUALIFY`, `COUNT(*) FILTER (WHERE ...)`, `SELECT * EXCEPT (...)`, `STORED AS` for `CREATE EXTERNAL TABLE`, chrono `strftime` formatting, `TO_TIMESTAMP_{SECONDS,MILLIS,MICROS,NANOS}`, `FROM_UNIXTIME`/`TO_UNIXTIME`, and `DATE_DIFF`/`TS_OR_DS_DIFF` with rounded millisecond/microsecond diffs), Rust tests, typing stubs, and live DataFusion `56.0.0` vs DuckDB differential tests in CI.
 - **Performance (`#64`):** Reached **20x+ vs `sqlglot[c]`** across all six operations (Tokenize 20x, Parse 28x, Generate 20x, Transpile 37x, Optimize 20x, Lineage 20x — 33x–144x vs pure-Python `sqlglot` on Apple M2 PGO release builds) via SWAR tokenization, `TokenTable`/flag fast paths, streaming `PushKind` generation, lazy `CompactTree`/schema/scope indexing, bare `DType` caching, expanded PGO training, and dropping the `recursive` crate (down to 4 external dependencies). Refreshed benchmarks in `README.md` and `book/src/performance.md`.
 - **Lineage, analysis & MCP (`#58`, `#59`, `#63`, PR `#65`):**
   - Reported ambiguous qualified stars (`Ambiguous` gap with candidate sources preserved) instead of silently picking one side (`#58`).
