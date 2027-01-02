@@ -16,7 +16,7 @@ const WORDS: &str = "f array struct object union variant jsonb json date timesta
     filter over window current_date current_timestamp current_time localtime session_user \
     primary key default collate at lateral pivot match glob like between in is x";
 
-const DIALECTS: &str = "base athena bigquery clickhouse databricks dax doris dremio drill druid \
+const DIALECTS: &str = "base athena bigquery clickhouse databricks datafusion dax doris dremio drill druid \
     duckdb dune exasol fabric hive materialize mysql oracle postgres presto prql redshift \
     risingwave singlestore snowflake solr spark spark2 sqlite starrocks tableau teradata trino tsql";
 

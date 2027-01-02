@@ -1607,7 +1607,7 @@ impl Generator {
         // Those that give NULL for a missing element too; Spark and Presto give 0.
         if !matches!(
             self.dialect.data.name,
-            "duckdb" | "postgres" | "materialize" | "risingwave"
+            "duckdb" | "postgres" | "datafusion" | "materialize" | "risingwave"
         ) {
             position = format!("NULLIF({position}, 0)");
         }

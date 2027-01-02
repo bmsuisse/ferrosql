@@ -227,7 +227,7 @@ fn to_json_path(p: &mut Parser, path: Option<NodeId>) -> Option<NodeId> {
 }
 
 // py: parsers/hive.py::_build_named_struct
-fn build_named_struct(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
+pub(super) fn build_named_struct(p: &mut Parser, args: Vec<NodeId>) -> Res<NodeId> {
     let mut expressions = Vec::new();
     for pair in args.as_chunks::<2>().0 {
         let name = p.ast.name(pair[0]).to_owned();

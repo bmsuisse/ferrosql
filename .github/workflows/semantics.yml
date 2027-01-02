@@ -10,6 +10,7 @@ on:
       - "tools/semantics.py"
       - "tests/semantics/**"
       - "tests/hardening/test_hardening_engine_diff.py"
+      - "tests/hardening/test_hardening_datafusion.py"
       - ".github/workflows/semantics.yml"
       # an engine update
       - "pyproject.toml"
@@ -86,9 +87,9 @@ jobs:
       - run: rm -rf target/upstream target/venv-*
       - name: Build release package
         run: python -c 'import sys; sys.path.insert(0, "tools"); from build import build; build(release=True)'
-      - name: Install psycopg
-        run: target/venv-3.13/bin/python -m pip install -q "psycopg[binary]"
-      - name: Multi-engine differential tests (Postgres + DuckDB + SQLite)
+      - name: Install psycopg and datafusion
+        run: target/venv-3.13/bin/python -m pip install -q "psycopg[binary]" "datafusion==56.0.0"
+      - name: Multi-engine differential tests (Postgres + DuckDB + SQLite + DataFusion)
         env:
           PG_DSN: postgresql://postgres:postgres@127.0.0.1:5432/postgres
-        run: target/venv-3.13/bin/python -m pytest tests/hardening/test_hardening_engine_diff.py
+        run: target/venv-3.13/bin/python -m pytest tests/hardening/test_hardening_engine_diff.py tests/hardening/test_hardening_datafusion.py

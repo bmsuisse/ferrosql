@@ -404,7 +404,8 @@ def struct(name, classes, root, suffix, values_of):
             rows.append(f"    {ordered.lower()}: &[{items}],")
         if parent is not None:
             rows.append(f"    ..{constant(variant(parent, suffix))}_{constant(name)}")
-        out.append(f"const {constant(variant(cls, suffix))}_{constant(name)}: {name} = {name} {{")
+        vis = "pub(super) " if variant(cls, suffix) == "Postgres" else ""
+        out.append(f"{vis}const {constant(variant(cls, suffix))}_{constant(name)}: {name} = {name} {{")
         out += rows + ["};", ""]
     print(f"{name}: {len(fields)} fields, {len(tables)} tables; skipped: {skipped}", file=sys.stderr)
     return out
@@ -474,6 +475,7 @@ def overrides_impl(suffix, classes, root):
     for cls in classes:
         body = ", ".join(map(text, overrides(cls, root) if cls is not root else []))
         out.append(f"            Self::{variant(cls, suffix)} => {POOL.ref('O', '&[&str]', f'&[{body}]')},")
+    out.append(f"            Self::DataFusion => super::datafusion::DATAFUSION_{suffix.upper()}_OVERRIDES,")
     return out + ["        }", "    }", "}", ""]
 
 
@@ -482,7 +484,7 @@ def class_enum(suffix, classes, root):
     assert len(set(names)) == len(names), names
     out = [f"/// One per sqlglot `{suffix}` class; each has its own Rust file.",
            "#[derive(Clone, Copy, Debug, Eq, PartialEq)]", f"pub enum {suffix}Class {{"]
-    out += [f"    {n}," for n in names] + ["}", ""]
+    out += [f"    {n}," for n in names] + ["    DataFusion,", "}", ""]
     out += [f"impl {suffix}Class {{",
             "    /// The class and its bases, the root first.",
             "    pub fn lineage(self) -> &'static [Self] {",
@@ -490,12 +492,14 @@ def class_enum(suffix, classes, root):
     for cls in classes:
         chain = ", ".join(f"Self::{variant(c, suffix)}" for c in reversed(lineage(cls, root)))
         out.append(f"            Self::{variant(cls, suffix)} => &[{chain}],")
+    out.append("            Self::DataFusion => &[Self::Root, Self::Postgres, Self::DataFusion],")
     out += ["        }", "    }", "",
             f"    pub fn flags(self) -> &'static {suffix}Flags {{",
             "        match self {"]
     for cls in classes:
         name = variant(cls, suffix)
         out.append(f"            Self::{name} => &{constant(name)}_{constant(suffix + "Flags")},")
+    out.append(f"            Self::DataFusion => &super::datafusion::DATAFUSION_{constant(suffix + 'Flags')},")
     out += ["        }", "    }", "}", ""]
     return out
 
@@ -555,22 +559,33 @@ def generate():
         )
         ref = POOL.ref("G", "&[(Kind, GeneratorClass)]", f"&[{rows}]")
         body.append(f"            Self::{variant(cls, 'Generator')} => {ref},")
+    body.append("            Self::DataFusion => super::datafusion::DATAFUSION_METHODS,")
     body += ["        }", "    }", "}", ""]
 
     body += overrides_impl("Parser", parsers, Parser)
     body += overrides_impl("Generator", generators, Generator)
 
     names = {Dialect.get_or_raise(name).__class__: name for name in dialect_names()}
-    body += ["/// Every dialect by its sqlglot name, sorted.",
-             f"pub static DIALECTS: [DialectData; {len(dialects)}] = ["]
-    for cls in sorted(dialects, key=lambda c: names[c]):
-        flags = constant(variant(cls, "Dialect"))
-        body.append(
+    entries = [
+        (
+            names[cls],
             f"    DialectData {{ name: {text(names[cls])}, class_name: {text(cls.__name__)}, "
             f"parser: ParserClass::{variant(cls.parser_class, 'Parser')}, "
             f"generator: GeneratorClass::{variant(cls.generator_class, 'Generator')}, "
-            f"flags: &{flags}_DIALECTFLAGS }},"
+            f"flags: &{constant(variant(cls, 'Dialect'))}_DIALECTFLAGS }},",
         )
+        for cls in dialects
+    ]
+    entries.append((
+        "datafusion",
+        '    DialectData { name: "datafusion", class_name: "DataFusion", '
+        "parser: ParserClass::DataFusion, generator: GeneratorClass::DataFusion, "
+        "flags: &super::datafusion::DATAFUSION_DIALECTFLAGS },",
+    ))
+    entries.sort(key=lambda item: item[0])
+    body += ["/// Every dialect by its sqlglot name, sorted.",
+             f"pub static DIALECTS: [DialectData; {len(entries)}] = ["]
+    body += [line for _, line in entries]
     body += ["];", ""]
 
     enums = sorted({type(v) for c in dialects for v in [c.NORMALIZATION_STRATEGY]}, key=str)

@@ -9,6 +9,7 @@ pub mod athena;
 pub mod bigquery;
 pub mod clickhouse;
 pub mod databricks;
+pub mod datafusion;
 pub mod dax;
 pub mod doris;
 pub mod dremio;
@@ -79,6 +80,7 @@ classes! {
     bigquery: BigQuery => PORT;
     clickhouse: ClickHouse => PORT;
     databricks: Databricks => PORT;
+    datafusion: DataFusion => PORT;
     dax: DAX => PORT;
     doris: Doris => PORT;
     dremio: Dremio => PORT;

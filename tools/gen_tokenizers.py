@@ -207,6 +207,17 @@ for name in ["", *names, "athena_trino"]:
     if dialect.JSON_PATH_SINGLE_DOT_IS_WILDCARD:
         wildcard.append(name)
 
+# DataFusion is not in upstream sqlglot; it matches Postgres except FLOAT is Float32 (T::FLOAT).
+pg_tok = next(inits for inits, group in tables["tokenizer_config"].items() if "postgres" in group)
+df_tok = tuple(
+    line.replace('("FLOAT", T::DOUBLE), ', "").replace(', ("FLOAT", T::DOUBLE)', "")
+    for line in pg_tok
+)
+assert df_tok != pg_tok, "expected ('FLOAT', T::DOUBLE) in postgres tokenizer keywords"
+add("tokenizer_config", "datafusion", df_tok)
+pg_jp = next(inits for inits, group in tables["jsonpath_tokenizer_config"].items() if "postgres" in group)
+add("jsonpath_tokenizer_config", "datafusion", pg_jp)
+
 
 def pattern(items):
     return " | ".join(f'"{n}"' for n in items)

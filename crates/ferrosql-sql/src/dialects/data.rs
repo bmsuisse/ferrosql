@@ -2751,6 +2751,7 @@ const O2740: &[&str] = &["clusterproperty_sql", "create_sql", "ignorenulls_sql",
 const O2741: &[&str] = &["if_sql"];
 const O2742: &[&str] = &["cast_sql", "createable_sql", "execute_sql", "extract_sql", "hexstring_sql", "interval_sql", "lockingstatement_sql", "tablesample_sql", "teradataconversion_sql", "teradatanamed_sql", "teradatatitle_sql", "trycast_sql", "update_sql", "window_sql"];
 
+/// One per sqlglot `Parser` class; each has its own Rust file.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ParserClass {
     Root,
@@ -2789,6 +2790,7 @@ pub enum ParserClass {
     StarRocks,
     Tableau,
     Teradata,
+    DataFusion,
 }
 
 impl ParserClass {
@@ -2831,6 +2833,7 @@ impl ParserClass {
             Self::StarRocks => &[Self::Root, Self::MySQL, Self::StarRocks],
             Self::Tableau => &[Self::Root, Self::Tableau],
             Self::Teradata => &[Self::Root, Self::Teradata],
+            Self::DataFusion => &[Self::Root, Self::Postgres, Self::DataFusion],
         }
     }
 
@@ -2872,10 +2875,12 @@ impl ParserClass {
             Self::StarRocks => &STARROCKS_PARSERFLAGS,
             Self::Tableau => &TABLEAU_PARSERFLAGS,
             Self::Teradata => &TERADATA_PARSERFLAGS,
+            Self::DataFusion => &super::datafusion::DATAFUSION_PARSERFLAGS,
         }
     }
 }
 
+/// One per sqlglot `Generator` class; each has its own Rust file.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum GeneratorClass {
     Root,
@@ -2913,6 +2918,7 @@ pub enum GeneratorClass {
     StarRocks,
     Tableau,
     Teradata,
+    DataFusion,
 }
 
 impl GeneratorClass {
@@ -2954,6 +2960,7 @@ impl GeneratorClass {
             Self::StarRocks => &[Self::Root, Self::MySQL, Self::StarRocks],
             Self::Tableau => &[Self::Root, Self::Tableau],
             Self::Teradata => &[Self::Root, Self::Teradata],
+            Self::DataFusion => &[Self::Root, Self::Postgres, Self::DataFusion],
         }
     }
 
@@ -2994,10 +3001,12 @@ impl GeneratorClass {
             Self::StarRocks => &STARROCKS_GENERATORFLAGS,
             Self::Tableau => &TABLEAU_GENERATORFLAGS,
             Self::Teradata => &TERADATA_GENERATORFLAGS,
+            Self::DataFusion => &super::datafusion::DATAFUSION_GENERATORFLAGS,
         }
     }
 }
 
+/// Data attributes of sqlglot's `Parser` classes.
 #[derive(Debug)]
 pub struct ParserFlags {
     pub add_constraint_keywords: &'static [&'static str],
@@ -4350,7 +4359,7 @@ const FABRIC_PARSERFLAGS: ParserFlags = ParserFlags {
     ..TSQL_PARSERFLAGS
 };
 
-const POSTGRES_PARSERFLAGS: ParserFlags = ParserFlags {
+pub(super) const POSTGRES_PARSERFLAGS: ParserFlags = ParserFlags {
     alter_column_type_requires_keyword: true,
     alter_drop_requires_column: false,
     alter_rename_requires_column: false,
@@ -4881,6 +4890,7 @@ const TERADATA_PARSERFLAGS: ParserFlags = ParserFlags {
     ..ROOT_PARSERFLAGS
 };
 
+/// Data attributes of sqlglot's `Generator` classes.
 #[derive(Clone, Debug)]
 pub struct GeneratorFlags {
     pub alter_partition_options: &'static [Kind],
@@ -5878,7 +5888,7 @@ const FABRIC_GENERATORFLAGS: GeneratorFlags = GeneratorFlags {
     ..TSQL_GENERATORFLAGS
 };
 
-const POSTGRES_GENERATORFLAGS: GeneratorFlags = GeneratorFlags {
+pub(super) const POSTGRES_GENERATORFLAGS: GeneratorFlags = GeneratorFlags {
     array_concat_is_var_len: false,
     array_size_dim_required: Some(true),
     bare_operators: S2334,
@@ -6164,6 +6174,7 @@ const TERADATA_GENERATORFLAGS: GeneratorFlags = GeneratorFlags {
     ..ROOT_GENERATORFLAGS
 };
 
+/// Data attributes of sqlglot's `Dialect` classes.
 #[derive(Clone, Debug)]
 pub struct DialectFlags {
     pub alias_post_tablesample: bool,
@@ -6792,7 +6803,7 @@ const ORACLE_DIALECTFLAGS: DialectFlags = DialectFlags {
     ..ROOT_DIALECTFLAGS
 };
 
-const POSTGRES_DIALECTFLAGS: DialectFlags = DialectFlags {
+pub(super) const POSTGRES_DIALECTFLAGS: DialectFlags = DialectFlags {
     ascii_only_normalization: true,
     bit_end: Some("'"),
     bit_start: Some("b'"),
@@ -7088,6 +7099,7 @@ const TSQL_DIALECTFLAGS: DialectFlags = DialectFlags {
 };
 
 impl GeneratorClass {
+    /// `<key>_sql` methods whose definition differs from the base class's, by kind.
     pub fn methods(self) -> &'static [(Kind, GeneratorClass)] {
         match self {
             Self::Root => G2653,
@@ -7125,11 +7137,14 @@ impl GeneratorClass {
             Self::StarRocks => G2681,
             Self::Tableau => G2682,
             Self::Teradata => G2683,
+            Self::DataFusion => super::datafusion::DATAFUSION_METHODS,
         }
     }
 }
 
 impl ParserClass {
+    /// The methods the class defines over its bases, sorted. The port of the class has to
+    /// provide them: see `unported`.
     pub fn overrides(self) -> &'static [&'static str] {
         match self {
             Self::Root => O2684,
@@ -7168,11 +7183,14 @@ impl ParserClass {
             Self::StarRocks => O2711,
             Self::Tableau => O2684,
             Self::Teradata => O2712,
+            Self::DataFusion => super::datafusion::DATAFUSION_PARSER_OVERRIDES,
         }
     }
 }
 
 impl GeneratorClass {
+    /// The methods the class defines over its bases, sorted. The port of the class has to
+    /// provide them: see `unported`.
     pub fn overrides(self) -> &'static [&'static str] {
         match self {
             Self::Root => O2684,
@@ -7210,16 +7228,19 @@ impl GeneratorClass {
             Self::StarRocks => O2740,
             Self::Tableau => O2741,
             Self::Teradata => O2742,
+            Self::DataFusion => super::datafusion::DATAFUSION_GENERATOR_OVERRIDES,
         }
     }
 }
 
-pub static DIALECTS: [DialectData; 34] = [
+/// Every dialect by its sqlglot name, sorted.
+pub static DIALECTS: [DialectData; 35] = [
     DialectData { name: "", class_name: "Dialect", parser: ParserClass::Base, generator: GeneratorClass::Root, flags: &ROOT_DIALECTFLAGS },
     DialectData { name: "athena", class_name: "Athena", parser: ParserClass::Athena, generator: GeneratorClass::Athena, flags: &ATHENA_DIALECTFLAGS },
     DialectData { name: "bigquery", class_name: "BigQuery", parser: ParserClass::BigQuery, generator: GeneratorClass::BigQuery, flags: &BIGQUERY_DIALECTFLAGS },
     DialectData { name: "clickhouse", class_name: "ClickHouse", parser: ParserClass::ClickHouse, generator: GeneratorClass::ClickHouse, flags: &CLICKHOUSE_DIALECTFLAGS },
     DialectData { name: "databricks", class_name: "Databricks", parser: ParserClass::Databricks, generator: GeneratorClass::Databricks, flags: &DATABRICKS_DIALECTFLAGS },
+    DialectData { name: "datafusion", class_name: "DataFusion", parser: ParserClass::DataFusion, generator: GeneratorClass::DataFusion, flags: &super::datafusion::DATAFUSION_DIALECTFLAGS },
     DialectData { name: "dax", class_name: "DAX", parser: ParserClass::DAX, generator: GeneratorClass::DAX, flags: &DAX_DIALECTFLAGS },
     DialectData { name: "doris", class_name: "Doris", parser: ParserClass::Doris, generator: GeneratorClass::Doris, flags: &DORIS_DIALECTFLAGS },
     DialectData { name: "dremio", class_name: "Dremio", parser: ParserClass::Dremio, generator: GeneratorClass::Dremio, flags: &DREMIO_DIALECTFLAGS },
