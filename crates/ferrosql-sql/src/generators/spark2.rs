@@ -18,6 +18,13 @@ fn hooks(hooks: &mut GeneratorHooks) {
     hooks.expr.cast_sql = cast_sql;
 }
 
+pub(crate) fn is_cast_hook(fun: fn(&mut Generator, NodeId, Option<&str>) -> Sql) -> bool {
+    std::ptr::fn_addr_eq(
+        fun,
+        cast_sql as fn(&mut Generator, NodeId, Option<&str>) -> Sql,
+    )
+}
+
 // py: generators/spark2.py::_array_sort_sql
 fn array_sort_sql(g: &mut Generator, id: NodeId) -> Sql {
     if g.flag(id, "expression") {
@@ -244,6 +251,14 @@ fn unhex(g: &mut Generator, sql: String) -> Sql {
     g.func("UNHEX", &[sql.into()])
 }
 
+fn from_transform(g: &mut Generator, id: NodeId) -> Sql {
+    transforms::preprocess(g, id, &[unalias_pivot], None)
+}
+
+pub(crate) fn is_from_transform(fun: SqlFn) -> bool {
+    std::ptr::fn_addr_eq(fun, from_transform as SqlFn)
+}
+
 // py: generators/spark2.py::Spark2Generator.TRANSFORMS
 fn transform(kind: Kind) -> Option<SqlFn> {
     Some(match kind {
@@ -276,7 +291,7 @@ fn transform(kind: Kind) -> Option<SqlFn> {
             let day = func_of(g, id, "DAYOFWEEK", &["this"])?;
             Ok(format!("(({day} + 5) % 7 + 1)"))
         },
-        Kind::From => |g, id| transforms::preprocess(g, id, &[unalias_pivot], None),
+        Kind::From => from_transform,
         Kind::FromTimeZone => |g, id| func_of(g, id, "TO_UTC_TIMESTAMP", &["this", "zone"]),
         Kind::JSONFormat => json_format_sql,
         Kind::Map => map_sql,

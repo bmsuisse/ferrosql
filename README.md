@@ -82,20 +82,20 @@ that may be wrong about rare statements, so it is not for a blocking hook. Both 
 
 ## Performance
 
-How many times faster ferrosql 1.0.0 is than sqlglot 30.41.0, on one core with nothing cached.
+How many times faster ferrosql is than sqlglot 30.41.0, on one core with nothing cached.
 `sqlglot[c]` is sqlglot's compiled version.
 
 | Operation | vs `sqlglot[c]` | vs `sqlglot` |
 |---|--:|--:|
-| Tokenize | 13x | 72x |
-| Parse | 8x | 39x |
-| Generate | 12x | 32x |
-| Transpile | 32x | 128x |
-| Optimize | 15x | 25x |
-| Lineage | 12x | 23x |
+| Tokenize | 20x | 114x |
+| Parse | 28x | 141x |
+| Generate | 20x | 52x |
+| Transpile | 37x | 144x |
+| Optimize | 20x | 33x |
+| Lineage | 20x | 37x |
 
-Averages over the 121 queries of TPC-H and TPC-DS, measured 2026-12-31 on an Apple M2 (8 cores,
-Python 3.13.1, PGO release build under host load ~14). See
+Averages over the 121 queries of TPC-H and TPC-DS, measured 2027-01-02 on an Apple M2 (8 cores,
+Python 3.13.1, PGO release build). See
 [the performance page](https://bmsuisse.github.io/ferrosql/performance.html) for the method, batches on many
 cores and caching.
 

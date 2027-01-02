@@ -469,15 +469,16 @@ fn oncluster_sql(g: &mut Generator, id: NodeId) -> Sql {
 }
 
 // py: generators/clickhouse.py::ClickHouseGenerator._refresh_interval_sql
-#[recursive::recursive]
 fn refresh_interval_sql(g: &mut Generator, id: NodeId) -> Sql {
-    if g.ast.is(id, Kind::Add) {
-        let this = refresh_interval_sql(g, required(g, id, "this")?)?;
-        let expression = refresh_interval_sql(g, required(g, id, "expression")?)?;
-        return Ok(format!("{this} {expression}"));
-    }
-    let interval = g.ast.assert_is(id, Kind::Interval)?;
-    g.sql(interval)
+    ferrosql_base::helper::maybe_grow(|| {
+        if g.ast.is(id, Kind::Add) {
+            let this = refresh_interval_sql(g, required(g, id, "this")?)?;
+            let expression = refresh_interval_sql(g, required(g, id, "expression")?)?;
+            return Ok(format!("{this} {expression}"));
+        }
+        let interval = g.ast.assert_is(id, Kind::Interval)?;
+        g.sql(interval)
+    })
 }
 
 fn refresh_part(g: &mut Generator, id: NodeId, prefix: &str, key: &str) -> Sql {

@@ -157,17 +157,18 @@ pub(crate) enum ExprChain {
 /// O(1) lookup table for a `TokenType`-keyed parser table, pre-merged per `ParserClass`.
 pub(crate) struct TokenTable<V> {
     pub(crate) set: TokenSet,
-    entries: FastMap<TokenType, V>,
+    entries: Box<[Option<V>]>,
 }
 
 impl<V: Copy> TokenTable<V> {
     fn from_entries(iter: impl ExactSizeIterator<Item = (TokenType, V)>) -> Self {
         let mut set = TokenSet::new(&[]);
-        let mut entries = FastMap::default();
-        entries.reserve(iter.len());
+        let mut entries = vec![None; TokenType::VARIANTS.len()].into_boxed_slice();
         for (key, val) in iter {
             set.insert(key);
-            entries.insert(key, val);
+            if let Some(slot) = entries.get_mut(key as usize) {
+                *slot = Some(val);
+            }
         }
         Self { set, entries }
     }
@@ -207,7 +208,7 @@ impl<V: Copy> TokenTable<V> {
         if !self.set.contains(token) {
             return None;
         }
-        self.entries.get(&token).copied()
+        self.entries.get(token as usize).copied().flatten()
     }
 }
 
@@ -434,11 +435,11 @@ fn parser_tables(class: ParserClass) -> &'static ParserTables {
         );
         let base_number_primary = matches!(
             primary_parsers.get(TokenType::NUMBER),
-            Some((Entry::Ported(ParserClass::Base), _))
+            Some((Entry::Ported(ParserClass::Root | ParserClass::Base), _))
         );
         let base_string_primary = matches!(
             primary_parsers.get(TokenType::STRING),
-            Some((Entry::Ported(ParserClass::Base), _))
+            Some((Entry::Ported(ParserClass::Root | ParserClass::Base), _))
         );
         let default_batch_statements = std::ptr::fn_addr_eq(
             hooks.statement.parse_batch_statements,
@@ -575,6 +576,7 @@ pub struct Parser {
     steps: usize,
     /// See [`BASE_BUDGET`].
     budget: usize,
+    pub(crate) token_flags: u8,
     pub schema: Option<MappingSchema>,
     pub user: Option<Arc<dyn Overrides>>,
     unported: Unported<ParserClass>,
@@ -720,6 +722,7 @@ impl Parser {
             last_then: OnceCell::new(),
             steps: 0,
             budget: BASE_BUDGET,
+            token_flags: 0,
             unported: unported(class),
         })
     }
@@ -1130,9 +1133,18 @@ impl Parser {
     pub fn expression<const N: usize>(
         &mut self,
         kind: Kind,
-        args: [(&'static str, Value); N],
+        mut args: [(&'static str, Value); N],
     ) -> Res<NodeId> {
-        let id = self.ast.create(kind, args);
+        self.expression_from_slice(kind, &mut args)
+    }
+
+    #[inline(never)]
+    pub(crate) fn expression_from_slice(
+        &mut self,
+        kind: Kind,
+        args: &mut [(&'static str, Value)],
+    ) -> Res<NodeId> {
+        let id = self.ast.create_from_slice(kind, args);
         self.finish(id, Vec::new())
     }
 
@@ -1191,12 +1203,13 @@ impl Parser {
     }
 
     #[cold]
-    #[recursive::recursive]
     fn nested_grow<T>(&mut self, parse: impl FnOnce(&mut Self) -> Res<T>) -> Res<T> {
-        self.depth += 1;
-        let result = parse(self);
-        self.depth -= 1;
-        result
+        ferrosql_base::helper::maybe_grow(|| {
+            self.depth += 1;
+            let result = parse(self);
+            self.depth -= 1;
+            result
+        })
     }
 
     // py: parser.py::Parser._parse
@@ -1223,7 +1236,17 @@ impl Parser {
         raw_tokens: Vec<Token>,
         sql: &str,
     ) -> Result<(Ast, Vec<Option<NodeId>>), SqlglotError> {
+        self.parse_with_flags(raw_tokens, sql, 0)
+    }
+
+    pub(crate) fn parse_with_flags(
+        mut self,
+        raw_tokens: Vec<Token>,
+        sql: &str,
+        token_flags: u8,
+    ) -> Result<(Ast, Vec<Option<NodeId>>), SqlglotError> {
         self.reach("parse");
+        self.token_flags = token_flags;
         self.run(Self::parse_statement, raw_tokens, sql)
     }
 
@@ -1234,7 +1257,18 @@ impl Parser {
         raw_tokens: Vec<Token>,
         sql: &str,
     ) -> Result<(Ast, Vec<Option<NodeId>>), SqlglotError> {
+        self.parse_into_with_flags(kind, raw_tokens, sql, 0)
+    }
+
+    pub(crate) fn parse_into_with_flags(
+        mut self,
+        kind: Kind,
+        raw_tokens: Vec<Token>,
+        sql: &str,
+        token_flags: u8,
+    ) -> Result<(Ast, Vec<Option<NodeId>>), SqlglotError> {
         self.reach("parse_into");
+        self.token_flags = token_flags;
         let key = Key::Kind(kind);
         let entry = self.class.entry(|flags| flags.expression_parsers, &kind);
         let Some(parse) = self.parser_entry(entry, Table::Expression, key)? else {
@@ -1476,7 +1510,10 @@ impl Parser {
             true => crate::parsers::tsql::modules(&raw_tokens),
             false => Default::default(),
         };
-        keep_query_comments(&mut raw_tokens);
+        let flags_valid = self.token_flags & crate::tokenizer_core::TOKEN_FLAG_VALID != 0;
+        if !flags_valid || self.token_flags & crate::tokenizer_core::TOKEN_FLAG_HAS_COMMENTS != 0 {
+            keep_query_comments(&mut raw_tokens);
+        }
         // PostgreSQL and its kin read these words as they wrote them
         let value_words = !matches!(
             self.dialect.data.name,
@@ -1492,11 +1529,17 @@ impl Parser {
                     .any(|word| text.eq_ignore_ascii_case(word.as_bytes()))
         });
         // Most inputs are a single statement (optionally ending in a bare `;`), so reuse `raw_tokens` in place.
-        let trailing_bare_semi = raw_tokens
-            .last()
-            .is_some_and(|t| t.token_type == TokenType::SEMICOLON && t.comments.is_empty());
-        let prefix = &raw_tokens[..raw_tokens.len() - usize::from(trailing_bare_semi)];
-        let single_stmt = !self.script && !prefix.iter().any(splits);
+        let has_semi_or_uescape = !flags_valid
+            || self.token_flags & crate::tokenizer_core::TOKEN_FLAG_HAS_SEMI_OR_UESCAPE != 0;
+        let trailing_bare_semi = has_semi_or_uescape
+            && raw_tokens
+                .last()
+                .is_some_and(|t| t.token_type == TokenType::SEMICOLON && t.comments.is_empty());
+        let single_stmt = !self.script
+            && (!has_semi_or_uescape
+                || !raw_tokens[..raw_tokens.len() - usize::from(trailing_bare_semi)]
+                    .iter()
+                    .any(splits));
         let statements = if single_stmt && self.tables.default_batch_statements {
             if trailing_bare_semi {
                 raw_tokens.pop();

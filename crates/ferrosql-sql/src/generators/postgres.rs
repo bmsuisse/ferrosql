@@ -689,7 +689,9 @@ fn with_properties(g: &mut Generator, id: NodeId) -> Sql {
             false => with.push(property),
         }
     }
-    post.sort_by_key(|&property| g.ast.is(property, Kind::TableSpaceProperty));
+    crate::helper::stable_partition(&mut post, |&property| {
+        !g.ast.is(property, Kind::TableSpaceProperty)
+    });
     let with = make!(g.ast, Kind::Properties, expressions = with);
     let sql = g.with_properties_base(with)?;
     let post = make!(g.ast, Kind::Properties, expressions = post);

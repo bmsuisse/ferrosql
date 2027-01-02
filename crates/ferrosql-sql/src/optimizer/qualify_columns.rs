@@ -9,7 +9,7 @@ use super::annotate_types::{Memory, TypeAnnotator};
 use super::resolver::{Context, Resolver, SourceColumns, node_sql};
 use super::schema::MappingSchema;
 use super::scope::{
-    Dict, ScopeId, ScopeType, Source, build_scope, find_all_in_scope, find_in_scope,
+    Dict, ScopeId, ScopeType, Scopes, Source, build_scope, find_all_in_scope, find_in_scope,
     traverse_scope, walk_in_scope, walk_in_scope_pruned,
 };
 use super::simplify::unwrap_parens;
@@ -91,9 +91,33 @@ pub fn qualify_columns(
     schema: &mut MappingSchema,
     options: Options<'_>,
 ) -> Res<NodeId> {
+    Ok(qualify_columns_with_scopes(ast, expression, schema, options)?.0)
+}
+
+pub(crate) type QualifiedScopes = (Scopes, Vec<ScopeId>);
+
+pub(crate) fn qualify_columns_with_scopes(
+    ast: &mut Ast,
+    expression: NodeId,
+    schema: &mut MappingSchema,
+    options: Options<'_>,
+) -> Res<(NodeId, Option<QualifiedScopes>)> {
+    qualify_columns_with_prebuilt(ast, expression, schema, options, None)
+}
+
+pub(crate) fn qualify_columns_with_prebuilt(
+    ast: &mut Ast,
+    expression: NodeId,
+    schema: &mut MappingSchema,
+    options: Options<'_>,
+    prebuilt: Option<QualifiedScopes>,
+) -> Res<(NodeId, Option<QualifiedScopes>)> {
     let dialect = schema.dialect.clone();
     let dialect_flags = dialect.data.flags;
-    let (scopes, order) = traverse_scope(ast, expression)?;
+    let (scopes, order) = match prebuilt {
+        Some(pair) => pair,
+        None => traverse_scope(ast, expression)?,
+    };
     let mut c = Context {
         ast,
         schema,
@@ -117,9 +141,13 @@ pub fn qualify_columns(
     let budget = c.ast.node_count() * 4 + MAX_ALIAS_NODES;
     // Qualified scopes that still lack types, sources before dependents
     let mut unannotated: Vec<ScopeId> = Vec::new();
+    let mut topology_changed = false;
+    let initial_expr = expression;
 
-    for scope in order {
+    for &scope in &order {
         check_limit(c.ast)?;
+        let scope_before_nodes = c.ast.node_count();
+        let scope_expr_before = c.scopes[scope].expression;
         let mut copies = budget;
         if c.dialect.prefer_cte_alias_column {
             let ctes = &c.scopes.collected(c.ast, scope).ctes;
@@ -135,8 +163,8 @@ pub fn qualify_columns(
         qualify_comprehensions(&mut c, &mut resolver)?;
 
         let found = c.scopes.collected(c.ast, scope);
-        pop_table_column_aliases(c.ast, &found.ctes);
-        pop_table_column_aliases(c.ast, &found.derived_tables);
+        topology_changed |= pop_table_column_aliases(c.ast, &found.ctes)
+            | pop_table_column_aliases(c.ast, &found.derived_tables);
 
         let using = expand_using(&mut c, &mut resolver)?;
 
@@ -190,8 +218,45 @@ pub fn qualify_columns(
         } else if c.dialect.supports_struct_star_expansion {
             unannotated.push(scope);
         }
+
+        if c.scopes[scope].expression != scope_expr_before || !using.tables.0.is_empty() {
+            topology_changed = true;
+        }
+        if !topology_changed {
+            let mut added_column = false;
+            for idx in scope_before_nodes..c.ast.node_count() {
+                let kind = c.ast.kind_at(idx);
+                if kind.is_subclass(Kind::Query)
+                    || kind.is_subclass(Kind::Subquery)
+                    || kind.is_subclass(Kind::Table)
+                    || kind.is_subclass(Kind::UDTF)
+                    || kind.is_subclass(Kind::Pivot)
+                    || kind.is_subclass(Kind::CTE)
+                    || kind.is_subclass(Kind::Join)
+                    || kind.is_subclass(Kind::SetOperation)
+                    || kind.is_subclass(Kind::Lateral)
+                    || kind.is_subclass(Kind::TableColumn)
+                    || kind.is_subclass(Kind::Values)
+                    || kind.is_subclass(Kind::Unnest)
+                {
+                    topology_changed = true;
+                    break;
+                }
+                if kind.is_subclass(Kind::Column) || kind.is_subclass(Kind::Dot) {
+                    added_column = true;
+                }
+            }
+            if added_column {
+                c.scopes[scope].clear_cache();
+                for i in 0..c.scopes[scope].udtf_scopes.len() {
+                    let udtf = c.scopes[scope].udtf_scopes[i];
+                    c.scopes[udtf].clear_cache();
+                }
+            }
+        }
     }
-    Ok(expression)
+    let reused = (!topology_changed && expression == initial_expr).then_some((c.scopes, order));
+    Ok((expression, reused))
 }
 
 /// Runs `expand`, which may add `left` more nodes to the arena and takes what it added from it.
@@ -232,8 +297,18 @@ pub fn validate_qualify_columns(
     sql: Option<&str>,
 ) -> Res<NodeId> {
     let (mut scopes, order) = traverse_scope(ast, expression)?;
+    validate_qualify_columns_with_scopes(ast, expression, &mut scopes, &order, sql)
+}
+
+pub(crate) fn validate_qualify_columns_with_scopes(
+    ast: &mut Ast,
+    expression: NodeId,
+    scopes: &mut Scopes,
+    order: &[ScopeId],
+    sql: Option<&str>,
+) -> Res<NodeId> {
     let mut all_unqualified = Vec::new();
-    for scope in order {
+    for &scope in order {
         if !ast.is(scopes[scope].expression, Kind::Select) {
             continue;
         }
@@ -411,7 +486,8 @@ fn separate_pseudocolumns(c: &mut Context<'_>, scope: ScopeId) -> Res<()> {
 
 /// Drops the column aliases of `AS foo(col1, col2)`.
 // py: optimizer/qualify_columns.py::_pop_table_column_aliases
-fn pop_table_column_aliases(ast: &mut Ast, derived_tables: &[NodeId]) {
+fn pop_table_column_aliases(ast: &mut Ast, derived_tables: &[NodeId]) -> bool {
+    let mut changed = false;
     for &derived in derived_tables {
         if ast[derived]
             .parent
@@ -419,10 +495,14 @@ fn pop_table_column_aliases(ast: &mut Ast, derived_tables: &[NodeId]) {
         {
             continue;
         }
-        if let Some(alias) = ast.child(derived, "alias") {
+        if let Some(alias) = ast.child(derived, "alias")
+            && !ast.get(alias, "columns").items().is_empty()
+        {
             ast.set(alias, "columns", Value::None);
+            changed = true;
         }
     }
+    changed
 }
 
 // py: optimizer/qualify_columns.py::_expand_using
@@ -433,6 +513,15 @@ fn expand_using(c: &mut Context<'_>, resolver: &mut Resolver) -> Res<Using> {
     };
     let scope = resolver.scope;
     let expression = c.scopes[scope].expression;
+    if c.ast.is(expression, Kind::Select)
+        && c.ast.get(expression, "joins").items().is_empty()
+        && c.ast
+            .child(expression, "from_")
+            .and_then(|f| c.ast.child(f, "this"))
+            .is_none_or(|t| c.ast.is(t, Kind::Table) && c.ast.get(t, "joins").items().is_empty())
+    {
+        return Ok(using);
+    }
     let joins = find_all_in_scope(c.ast, expression, Kind::Join);
     if joins.is_empty() {
         return Ok(using);
@@ -1401,7 +1490,14 @@ fn expand_order_by_and_distinct_on(
                     let tables = using.tables.get(&name).filter(|tables| !tables.is_empty());
                     if prefer_column && let Some(tables) = tables {
                         if matches!(precedence, AliasPrecedence::Source) {
-                            for (source, _) in c.scopes.selected_sources(c.ast, scope)?.0 {
+                            let names: Vec<String> = c
+                                .scopes
+                                .ensure_selected_sources(c.ast, scope)?
+                                .0
+                                .iter()
+                                .map(|(source, _)| source.clone())
+                                .collect();
+                            for source in names {
                                 if !tables.contains(&source)
                                     && resolver
                                         .shared_source_columns(c, &source, false)?
@@ -1532,8 +1628,8 @@ fn expand_positional_references(
         if c.dialect.projection_aliases_shadow_source_names {
             // BigQuery cannot tell what a projection name which is also a source name means
             if ambiguous_projections.is_none() {
-                let sources = c.scopes.selected_sources(c.ast, scope)?;
                 let selects = c.selects(expression)?;
+                let sources = c.scopes.ensure_selected_sources(c.ast, scope)?;
                 ambiguous_projections = Some(
                     selects
                         .iter()
@@ -1619,7 +1715,9 @@ fn qualify_comprehensions(c: &mut Context<'_>, resolver: &mut Resolver) -> Res<(
                 }
                 // Local table qualified columns go before lambda struct fields
                 if let Some(&second) = parts.get(1)
-                    && c.scopes.selected_sources(c.ast, scope)?.contains(&first)
+                    && c.scopes
+                        .ensure_selected_sources(c.ast, scope)?
+                        .contains(&first)
                     && resolver
                         .shared_source_columns(c, &first, false)?
                         .iter()
@@ -1674,8 +1772,8 @@ fn convert_columns_to_dots(
             .map(|r| r.scope)
             .collect();
         for outer in outers {
-            for (name, _) in c.scopes.selected_sources(c.ast, outer)?.0 {
-                alias_roots.remove(&name);
+            for (name, _) in &c.scopes.ensure_selected_sources(c.ast, outer)?.0 {
+                alias_roots.remove(name);
             }
         }
     }
@@ -1711,7 +1809,7 @@ fn convert_columns_to_dots(
             && !is_star
             && alias_roots.contains(root_part)
             // scope.columns includes the correlated references of child scopes
-            && c.scopes.collected(c.ast, scope).column_index.contains(&column)
+            && c.scopes.collected_has_column(c.ast, scope, column)
         {
             // The root stays unqualified, so alias expansion can resolve it
             let parts = c.parts(column)?;
@@ -1794,7 +1892,7 @@ fn convert_columns_to_dots(
             for (i, candidate) in chain.enumerate() {
                 if !c
                     .scopes
-                    .selected_sources(c.ast, candidate.scope)?
+                    .ensure_selected_sources(c.ast, candidate.scope)?
                     .contains(&root)
                 {
                     continue;
@@ -1837,24 +1935,30 @@ fn convert_columns_to_dots(
             chain = vec![only];
         }
         for source_resolver in chain {
-            let selected = c.scopes.selected_sources(c.ast, source_resolver.scope)?;
-            if c.ast.text(column, "db").is_empty() && selected.contains(c.ast.text(column, "table"))
-            {
-                // A star over a table is expanded as it is
-                table = None;
-                break;
-            }
-            if c.ast.is(root, Kind::Identifier)
-                && (root_resolver.is_some() || selected.contains(c.ast.name(root)))
-            {
-                // Already qualified, but the tree still changes
-                table = Some(root);
-                if !rest.is_empty() {
-                    root = rest.remove(0);
+            let selected_len = {
+                let selected = c
+                    .scopes
+                    .ensure_selected_sources(c.ast, source_resolver.scope)?;
+                if c.ast.text(column, "db").is_empty()
+                    && selected.contains(c.ast.text(column, "table"))
+                {
+                    // A star over a table is expanded as it is
+                    table = None;
+                    break;
                 }
-                was_qualified = true;
-                break;
-            }
+                if c.ast.is(root, Kind::Identifier)
+                    && (root_resolver.is_some() || selected.contains(c.ast.name(root)))
+                {
+                    // Already qualified, but the tree still changes
+                    table = Some(root);
+                    if !rest.is_empty() {
+                        root = rest.remove(0);
+                    }
+                    was_qualified = true;
+                    break;
+                }
+                selected.0.len()
+            };
             let name = c.ast.name(root).to_owned();
             if is_star
                 && !source_resolver.all_columns(c)?.contains(&name)
@@ -1870,15 +1974,19 @@ fn convert_columns_to_dots(
                 .map_err(super::scope::expr_error)?;
             // A PIVOT sees only its input
             let mut pivoted: Option<String> = None;
-            if selected.0.len() > 1
-                && !c.scopes.pivots(c.ast, scope).is_empty()
+            if selected_len > 1
+                && !c.scopes.ensure_pivots(c.ast, scope).is_empty()
                 && let Some(pivot) = c.ast.find_ancestor(column, &[Kind::Pivot, Kind::Select])
                 && c.ast.is(pivot, Kind::Pivot)
                 && !c.ast.unpivot(pivot)
                 && let Some(parent) = c.ast[pivot].parent
             {
-                let name = c.ast.alias_or_name(parent);
-                pivoted = selected.contains(name).then(|| name.to_owned());
+                let name = c.ast.alias_or_name(parent).to_owned();
+                let contains = c
+                    .scopes
+                    .ensure_selected_sources(c.ast, source_resolver.scope)?
+                    .contains(&name);
+                pivoted = contains.then_some(name);
             }
             table = match pivoted {
                 Some(name) => {
@@ -2037,21 +2145,16 @@ fn outer_column_table(
     let column_name = c.ast.name(column).to_owned();
     let scope = resolver.scope;
     let selected_names = |c: &mut Context<'_>, scope| -> Res<Vec<String>> {
-        let sources = c.scopes.selected_sources(c.ast, scope)?;
-        Ok(sources.0.into_iter().map(|(name, _)| name).collect())
+        let sources = c.scopes.ensure_selected_sources(c.ast, scope)?;
+        Ok(sources.0.iter().map(|(name, _)| name.clone()).collect())
     };
     let mut shadowing: HashSet<String> = selected_names(c, scope)?.into_iter().collect();
 
     // Correlated columns can come from a descendant with shadowing aliases
-    if !c
-        .scopes
-        .collected(c.ast, scope)
-        .column_index
-        .contains(&column)
-    {
+    if !c.scopes.collected_has_column(c.ast, scope, column) {
         let mut inner = None;
         for id in c.scopes.traverse(scope) {
-            if c.scopes.collected(c.ast, id).column_index.contains(&column) {
+            if c.scopes.collected_has_column(c.ast, id, column) {
                 inner = Some(id);
                 break;
             }
@@ -2112,71 +2215,108 @@ fn qualify_scope_columns(
 ) -> Res<()> {
     let scope = resolver.scope;
     let pseudocolumns = c.dialect.table_pseudocolumns;
+    let has_pivots = c.ast.may_hold(Kind::Pivot);
     for column in c.scopes.columns(c.ast, scope)? {
-        let column_table = c.ast.text(column, "table").to_owned();
-        let source = c.scopes[scope].sources.get(&column_table).copied();
-
-        if !column_table.is_empty()
-            && let Some(source) = source
-        {
-            let mut source_columns = resolver.shared_source_columns(c, &column_table, false)?;
-            let pivots = match source {
-                Source::Table(table) => c.nodes(table, "pivots"),
-                Source::Scope(_) => Vec::new(),
-            };
-            if !pivots.is_empty()
-                && !source_columns.is_empty()
-                && !source_columns.iter().any(|name| name == "*")
-            {
-                // Each operator's input is the output of the one before it
-                for &pivot in &pivots {
-                    source_columns = Arc::new(output_columns(c.ast, pivot, &source_columns));
+        let is_qualified = !c.ast.text(column, "table").is_empty();
+        if is_qualified {
+            let column_table = c.ast.text(column, "table").to_owned();
+            let source = c.scopes[scope].sources.get(&column_table).copied();
+            if let Some(source) = source {
+                let pivots = match (has_pivots, source) {
+                    (true, Source::Table(table)) => c.nodes(table, "pivots"),
+                    _ => Vec::new(),
+                };
+                if pivots.is_empty() {
+                    let source_columns = resolver.shared_source_columns(c, &column_table, false)?;
+                    if qualify_positional_column(
+                        c,
+                        resolver,
+                        column,
+                        source,
+                        &source_columns,
+                        &pivots,
+                        allow_partial,
+                    )? {
+                        continue;
+                    }
+                    let name = c.ast.name(column);
+                    if !allow_partial || !pseudocolumns.is_empty() {
+                        let is_empty = source_columns.is_empty();
+                        let found = if is_empty {
+                            false
+                        } else if source_columns.len() <= 8 {
+                            source_columns.iter().any(|n| n == name || n == "*")
+                        } else {
+                            resolver.source_contains_in_set(&column_table, &source_columns, name)
+                        };
+                        if !found {
+                            if matches!(source, Source::Table(_))
+                                && is_table_pseudocolumn(c.ast, column, pseudocolumns)
+                            {
+                                replace_table_pseudocolumn(c, scope, column);
+                            } else if !is_empty && !allow_partial {
+                                return Err(SqlglotError::Optimize(format!(
+                                    "Unknown column: {name}"
+                                )));
+                            }
+                        }
+                    }
+                } else {
+                    let mut source_columns =
+                        resolver.shared_source_columns(c, &column_table, false)?;
+                    if !source_columns.is_empty() && !source_columns.iter().any(|name| name == "*")
+                    {
+                        // Each operator's input is the output of the one before it
+                        for &pivot in &pivots {
+                            source_columns =
+                                Arc::new(output_columns(c.ast, pivot, &source_columns));
+                        }
+                    }
+                    if qualify_positional_column(
+                        c,
+                        resolver,
+                        column,
+                        source,
+                        &source_columns,
+                        &pivots,
+                        allow_partial,
+                    )? {
+                        continue;
+                    }
+                    let name = c.ast.name(column);
+                    if (!allow_partial || !pseudocolumns.is_empty())
+                        && !source_columns.iter().any(|n| n == name || n == "*")
+                    {
+                        if matches!(source, Source::Table(_))
+                            && is_table_pseudocolumn(c.ast, column, pseudocolumns)
+                        {
+                            replace_table_pseudocolumn(c, scope, column);
+                        } else if !source_columns.is_empty() && !allow_partial {
+                            return Err(SqlglotError::Optimize(format!("Unknown column: {name}")));
+                        }
+                    }
                 }
             }
-            if qualify_positional_column(
-                c,
-                resolver,
-                column,
-                source,
-                &source_columns,
-                &pivots,
-                allow_partial,
-            )? {
-                continue;
-            }
-            let name = c.ast.name(column);
-            if (!allow_partial || !pseudocolumns.is_empty())
-                && !source_columns.iter().any(|n| n == name || n == "*")
+            continue;
+        }
+        if has_pivots {
+            let scope_pivots = c.scopes.ensure_pivots(c.ast, scope);
+            if let Some(&last) = scope_pivots.last()
+                && c.ast.find_ancestor(column, &[Kind::Pivot]).is_none()
             {
-                if matches!(source, Source::Table(_))
-                    && is_table_pseudocolumn(c.ast, column, pseudocolumns)
+                let name = c.ast.name(column);
+                if c.dialect.table_aliases_shadow_column_names
+                    && scope_pivots.iter().any(|&p| c.ast.alias(p) == name)
                 {
-                    replace_table_pseudocolumn(c, scope, column);
-                } else if !source_columns.is_empty() && !allow_partial {
-                    return Err(SqlglotError::Optimize(format!("Unknown column: {name}")));
+                    table_column(c, scope, column);
+                    continue;
                 }
-            }
-        }
-
-        if !column_table.is_empty() {
-            continue;
-        }
-        let scope_pivots = c.scopes.ensure_pivots(c.ast, scope);
-        if let Some(&last) = scope_pivots.last()
-            && c.ast.find_ancestor(column, &[Kind::Pivot]).is_none()
-        {
-            let name = c.ast.name(column);
-            if c.dialect.table_aliases_shadow_column_names
-                && scope_pivots.iter().any(|&p| c.ast.alias(p) == name)
-            {
-                table_column(c, scope, column);
+                // A column under the pivot is named after the pivot's alias
+                let alias = c.ast.alias(last).to_owned();
+                let identifier = c.ast.identifier(&alias, None);
+                c.ast.set(column, "table", identifier);
                 continue;
             }
-            // A column under the pivot is named after the pivot's alias
-            let alias = c.ast.alias(last).to_owned();
-            let identifier = c.ast.identifier(&alias, None);
-            c.ast.set(column, "table", identifier);
-            continue;
         }
         let name = c.ast.name(column).to_owned();
 
@@ -2187,10 +2327,7 @@ fn qualify_scope_columns(
         }
         if let Some(table) = table
             && let Some(&Source::Scope(child)) = c.scopes[scope].sources.get(c.ast.name(table))
-            && c.scopes
-                .collected(c.ast, child)
-                .column_index
-                .contains(&column)
+            && c.scopes.collected_has_column(c.ast, child, column)
         {
             continue;
         }
@@ -2203,19 +2340,22 @@ fn qualify_scope_columns(
             if resolver.all_columns(c)?.contains(&name) {
                 return Err(SqlglotError::Optimize(format!("Ambiguous column '{name}'")));
             }
-            let selected = c.scopes.selected_sources(c.ast, scope)?;
-            for &(_, (_, source)) in &selected.0 {
-                let Source::Table(source) = source else {
-                    continue;
-                };
+            let (selected_len, first_table) = {
+                let selected = c.scopes.ensure_selected_sources(c.ast, scope)?;
+                let first = selected
+                    .0
+                    .iter()
+                    .find_map(|(_, (_, source))| match *source {
+                        Source::Table(table) => Some(table),
+                        Source::Scope(_) => None,
+                    });
+                (selected.0.len(), first)
+            };
+            if let Some(source) = first_table {
                 // Keeps the binding if joins or subqueries are later merged or reordered
                 if c.scopes[scope].scope_type != ScopeType::Root
-                    || selected.0.len() > 1
-                    || !c
-                        .scopes
-                        .collected(c.ast, scope)
-                        .column_index
-                        .contains(&column)
+                    || selected_len > 1
+                    || !c.scopes.collected_has_column(c.ast, scope, column)
                 {
                     let from = match c.ast.child(source, "alias") {
                         Some(alias) => c.ast.child(alias, "this"),
@@ -2227,7 +2367,6 @@ fn qualify_scope_columns(
                     }
                 }
                 replace_table_pseudocolumn(c, scope, column);
-                break;
             }
         } else if c.scopes[scope].can_be_correlated && resolver.has_unknown_sources(c)? {
             return Err(SqlglotError::Optimize(format!(
@@ -2235,7 +2374,9 @@ fn qualify_scope_columns(
             )));
         } else if c.dialect.tables_referenceable_as_columns
             && c.parts(column)?.len() == 1
-            && c.scopes.selected_sources(c.ast, scope)?.contains(&name)
+            && c.scopes
+                .ensure_selected_sources(c.ast, scope)?
+                .contains(&name)
             && !resolver.has_unknown_sources(c)?
         {
             let outer = match c.dialect.outer_columns_shadow_table_aliases {
@@ -2250,6 +2391,9 @@ fn qualify_scope_columns(
         }
     }
 
+    if c.scopes.ensure_pivots(c.ast, scope).is_empty() {
+        return Ok(());
+    }
     let pivots = c.scopes.pivots(c.ast, scope);
     // A chain's IN list may name columns which earlier operators produced; that is unambiguous
     // only with one pivoted source
@@ -2484,6 +2628,9 @@ fn expand_stars(
     unannotated: &mut Vec<ScopeId>,
 ) -> Res<()> {
     let scope = resolver.scope;
+    if !c.ast.may_hold(Kind::Star) && c.scopes.collected(c.ast, scope).table_columns.is_empty() {
+        return Ok(());
+    }
     let mut selections = Vec::new();
 
     if c.dialect.supports_struct_star_expansion {
@@ -2542,8 +2689,8 @@ fn expand_stars(
                 selections.push(projection);
                 continue;
             }
-            let sources = c.scopes.selected_sources(c.ast, scope)?;
-            star.tables = sources.0.into_iter().map(|(name, _)| name).collect();
+            let sources = c.scopes.ensure_selected_sources(c.ast, scope)?;
+            star.tables = sources.0.iter().map(|(name, _)| name.clone()).collect();
             star.add_modifiers(c, projection);
             star.add_ilike(c, projection);
         } else if c.ast.is_star(projection) {
@@ -2704,7 +2851,7 @@ fn expand_stars(
 
             // The operators belong to one source
             if pivots.is_none() {
-                let selected = c.scopes.selected_sources(c.ast, scope)?;
+                let selected = c.scopes.ensure_selected_sources(c.ast, scope)?;
                 let mut node = selected.get(table).map(|&(node, _)| node);
                 if node.is_none()
                     && let Source::Table(found) = source

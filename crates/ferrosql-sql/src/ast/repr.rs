@@ -23,40 +23,41 @@ impl Ast {
     }
 
     // py: expressions/core.py::_to_s
-    #[recursive::recursive]
     fn to_s(&self, value: &Value, level: usize, repr_str: bool, verbose: bool) -> String {
-        let mut indent = format!("\n{}", "  ".repeat(level + 1));
-        let text = match value {
-            Value::Node(id) => return self.node_to_s(*id, level, indent, verbose),
-            Value::List(values) => {
-                let items: Vec<_> = values
-                    .iter()
-                    .map(|value| self.to_s(value, level + 1, false, verbose))
-                    .collect();
-                let items = items.join(&format!(",{indent}"));
-                if items.is_empty() {
-                    indent.clear();
+        ferrosql_base::helper::maybe_grow(|| {
+            let mut indent = format!("\n{}", "  ".repeat(level + 1));
+            let text = match value {
+                Value::Node(id) => return self.node_to_s(*id, level, indent, verbose),
+                Value::List(values) => {
+                    let items: Vec<_> = values
+                        .iter()
+                        .map(|value| self.to_s(value, level + 1, false, verbose))
+                        .collect();
+                    let items = items.join(&format!(",{indent}"));
+                    if items.is_empty() {
+                        indent.clear();
+                    }
+                    return format!("[{indent}{items}]");
                 }
-                return format!("[{indent}{items}]");
-            }
-            // `str(tuple)`: its items by their `repr`
-            Value::Tuple(values) => {
-                let item = |value| self.to_s(value, 0, true, verbose);
-                let items: Vec<_> = values.iter().map(item).collect();
-                let comma = if items.len() == 1 { "," } else { "" };
-                format!("({}{comma})", items.join(", "))
-            }
-            Value::Str(value) if repr_str => str_repr(value),
-            Value::Str(value) => value.to_string(),
-            Value::BigInt(value) => value.clone(),
-            Value::None => "None".to_owned(),
-            Value::Bool(true) => "True".to_owned(),
-            Value::Bool(false) => "False".to_owned(),
-            Value::Int(value) => value.to_string(),
-            Value::DType(value) => format!("DType.{}", value.name()),
-            Value::Host(host) => host.text.clone(),
-        };
-        splitlines(&dedent(text.trim_matches('\n'))).join(&indent)
+                // `str(tuple)`: its items by their `repr`
+                Value::Tuple(values) => {
+                    let item = |value| self.to_s(value, 0, true, verbose);
+                    let items: Vec<_> = values.iter().map(item).collect();
+                    let comma = if items.len() == 1 { "," } else { "" };
+                    format!("({}{comma})", items.join(", "))
+                }
+                Value::Str(value) if repr_str => str_repr(value),
+                Value::Str(value) => value.to_string(),
+                Value::BigInt(value) => value.clone(),
+                Value::None => "None".to_owned(),
+                Value::Bool(true) => "True".to_owned(),
+                Value::Bool(false) => "False".to_owned(),
+                Value::Int(value) => value.to_string(),
+                Value::DType(value) => format!("DType.{}", value.name()),
+                Value::Host(host) => host.text.clone(),
+            };
+            splitlines(&dedent(text.trim_matches('\n'))).join(&indent)
+        })
     }
 
     fn node_to_s(&self, id: NodeId, level: usize, mut indent: String, verbose: bool) -> String {

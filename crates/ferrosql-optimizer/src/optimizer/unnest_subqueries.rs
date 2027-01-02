@@ -63,8 +63,9 @@ pub fn unnest_subqueries(ast: &mut Ast, expression: NodeId) -> Res<NodeId> {
                 continue;
             }
         }
-        let external = scopes.external_columns(ast, scope)?;
+        let external = scopes.ensure_external_columns(ast, scope)?;
         if !external.is_empty() {
+            let external = external.to_vec();
             // A correlated set operation branch can't be hoisted out on its own
             if scopes[scope].scope_type != ScopeType::SetOperation {
                 decorrelate(ast, select, parent, &external, &mut next_alias)?;
@@ -1086,35 +1087,37 @@ fn is_post_aggregation(ast: &Ast, expression: NodeId, select: NodeId) -> bool {
 }
 
 // py: optimizer/unnest_subqueries.py::_is_supported_scalar_aggregate
-#[recursive::recursive]
 fn is_supported_scalar_aggregate(ast: &Ast, expression: NodeId) -> bool {
-    let expression = ast.unnest(expression);
-    if ast.is_any(expression, &SCALAR_AGGREGATES) {
-        return true;
-    }
-    if ast.is(expression, Kind::Literal) {
-        return ast.is_number(expression);
-    }
-    let arithmetic = [
-        Kind::Add,
-        Kind::Sub,
-        Kind::Mul,
-        Kind::Div,
-        Kind::IntDiv,
-        Kind::Mod,
-        Kind::Pow,
-    ];
-    let keys: &[&str] = if ast.is(expression, Kind::Neg) {
-        &["this"]
-    } else if ast.is_any(expression, &arithmetic) {
-        &["this", "expression"]
-    } else {
-        return false;
-    };
-    // COUNT inside arithmetic would need a non-NULL default for missing keys
-    keys.iter().all(|key| {
-        ast.child(expression, key).is_some_and(|operand| {
-            !ast.is(ast.unnest(operand), Kind::Count) && is_supported_scalar_aggregate(ast, operand)
+    ferrosql_sql::helper::maybe_grow(|| {
+        let expression = ast.unnest(expression);
+        if ast.is_any(expression, &SCALAR_AGGREGATES) {
+            return true;
+        }
+        if ast.is(expression, Kind::Literal) {
+            return ast.is_number(expression);
+        }
+        let arithmetic = [
+            Kind::Add,
+            Kind::Sub,
+            Kind::Mul,
+            Kind::Div,
+            Kind::IntDiv,
+            Kind::Mod,
+            Kind::Pow,
+        ];
+        let keys: &[&str] = if ast.is(expression, Kind::Neg) {
+            &["this"]
+        } else if ast.is_any(expression, &arithmetic) {
+            &["this", "expression"]
+        } else {
+            return false;
+        };
+        // COUNT inside arithmetic would need a non-NULL default for missing keys
+        keys.iter().all(|key| {
+            ast.child(expression, key).is_some_and(|operand| {
+                !ast.is(ast.unnest(operand), Kind::Count)
+                    && is_supported_scalar_aggregate(ast, operand)
+            })
         })
     })
 }

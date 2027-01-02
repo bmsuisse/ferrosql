@@ -300,7 +300,23 @@ impl Dialect {
         } else {
             (dialect.trim(), Vec::new())
         };
-        let Some(data) = DIALECTS.iter().find(|data| data.name == name) else {
+        static BY_NAME: OnceLock<Box<[(&'static str, &'static DialectData)]>> = OnceLock::new();
+        let by_name = BY_NAME.get_or_init(|| {
+            let mut entries: Vec<(&'static str, &'static DialectData)> =
+                Vec::with_capacity(DIALECTS.len());
+            for data in DIALECTS.iter() {
+                let idx = entries
+                    .binary_search_by_key(&data.name, |&(k, _)| k)
+                    .unwrap_or_else(|i| i);
+                entries.insert(idx, (data.name, data));
+            }
+            entries.into_boxed_slice()
+        });
+        let Some(data) = by_name
+            .binary_search_by_key(&name, |&(k, _)| k)
+            .ok()
+            .map(|i| by_name[i].1)
+        else {
             let names: Vec<_> = DIALECTS.iter().map(|data| data.name).skip(1).collect();
             let Err(error) = crate::helper::suggest_closest_match_and_fail("dialect", name, &names);
             let message = error.to_string();
@@ -457,7 +473,7 @@ impl Dialect {
             [const { OnceLock::new() }; DIALECTS.len()];
         let at = DIALECTS
             .iter()
-            .position(|data| data.name == self.data.name)
+            .position(|data| std::ptr::eq(data, self.data))
             .unwrap_or(0);
         CONFIGS[at]
             .get_or_init(|| tokenizer_config(self.data.name))
@@ -478,23 +494,32 @@ impl Dialect {
 
     // py: dialects/dialect.py::Dialect.tokenize
     pub fn tokenize(&self, sql: &str) -> Result<Vec<Token>, Error> {
+        Ok(self.tokenize_with_flags(sql)?.0)
+    }
+
+    pub(crate) fn tokenize_with_flags(&self, sql: &str) -> Result<(Vec<Token>, u8), Error> {
         let athena = self.data.name == "athena";
         if let Some(config) = &self.custom_tokenizer {
             let mut core = TokenizerCore::_init_core(config);
-            return match athena {
+            let res = match athena {
                 true => athena_tokenize(&mut core, sql, self.user.as_deref()),
                 false => core.tokenize_once(sql).map_err(Error::from),
             };
+            return Ok((res?, core.token_flags()));
         }
         let config = self.class_tokenizer_config()?;
-        cached(
+        let (res, flags) = cached(
             self.data.name,
             || config,
-            |core| match athena {
-                true => athena_tokenize(core, sql, self.user.as_deref()),
-                false => core.tokenize_once(sql).map_err(Error::from),
+            |core| {
+                let res = match athena {
+                    true => athena_tokenize(core, sql, self.user.as_deref()),
+                    false => core.tokenize_once(sql).map_err(Error::from),
+                };
+                (res, core.token_flags())
             },
-        )
+        );
+        Ok((res?, flags))
     }
 
     // py: dialects/dialect.py::Dialect.parse
@@ -527,16 +552,17 @@ impl Dialect {
         if self.data.parser == ParserClass::Athena {
             return crate::parsers::athena::parse(kind, self.tokenize(sql)?, sql, options);
         }
+        let (tokens, token_flags) = self.script_tokens_with_flags(sql)?;
         let run = |mut parser: Parser, tokens| {
             if self.data.parser == ParserClass::DAX {
                 parser.schema = schema.cloned();
             }
             match kind {
-                Some(kind) => parser.parse_into(kind, tokens, sql),
-                None => parser.parse(tokens, sql),
+                Some(kind) => parser.parse_into_with_flags(kind, tokens, sql, token_flags),
+                None => parser.parse_with_flags(tokens, sql, token_flags),
             }
         };
-        self.read_script(sql, options, self.script_tokens(sql)?, run)
+        self.read_script(sql, options, tokens, run)
     }
 
     /// [`Self::parse`] of `tokens`, which [`Self::script_tokens`] gave for `sql`.
@@ -609,20 +635,25 @@ impl Dialect {
     /// The tokens which the parser reads: T-SQL's without a command's text kept as one string,
     /// as its statements end where their grammar ends.
     pub fn script_tokens(&self, sql: &str) -> Result<Vec<Token>, Error> {
+        Ok(self.script_tokens_with_flags(sql)?.0)
+    }
+
+    pub(crate) fn script_tokens_with_flags(&self, sql: &str) -> Result<(Vec<Token>, u8), Error> {
         if !self.is_tsql() || self.custom_tokenizer.is_some() {
-            return self.tokenize(sql);
+            return self.tokenize_with_flags(sql);
         }
         let key = ["tsql script", "fabric script"][usize::from(self.data.name == "fabric")];
         let config = self.class_tokenizer_config()?;
-        Ok(cached(
+        let (tokens, flags) = cached(
             key,
             || {
                 let mut config = config.clone();
                 config.commands.clear();
                 config
             },
-            |core| core.tokenize_once(sql),
-        )?)
+            |core| (core.tokenize_once(sql), core.token_flags()),
+        );
+        Ok((tokens?, flags))
     }
 
     /// The tokenizer of [`Self::script_tokens`].
@@ -653,7 +684,7 @@ impl Dialect {
     }
 
     /// Whether it is as [`Dialect::get_or_raise`] makes it from its name alone.
-    pub(crate) fn is_stock(&self) -> bool {
+    pub fn is_stock(&self) -> bool {
         let flags = self.data.flags;
         self.user.is_none()
             && self.custom_tokenizer.is_none()
@@ -795,6 +826,7 @@ pub fn single_statement(
             )
         }
     };
+    ast.set_single_root();
     Ok((ast, root))
 }
 

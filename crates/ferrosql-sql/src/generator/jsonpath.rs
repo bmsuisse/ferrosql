@@ -14,59 +14,61 @@ impl Ast {
     }
 
     // py: generator.py::Generator.json_path_part
-    #[recursive::recursive]
     pub(crate) fn json_path_part(&self, value: &Value) -> String {
-        let id = match value {
-            Value::Node(id) => *id,
-            Value::Str(text) => return format!("\"{}\"", text.replace('"', "\\\"")),
-            Value::Int(value) => return value.to_string(),
-            Value::BigInt(digits) => return digits.clone(),
-            _ => return String::new(),
-        };
-        let this = self.this(id);
-        match self[id].kind {
-            Kind::JSONPathFilter => format!("?{}", this.as_str().unwrap_or("")),
-            Kind::JSONPathKey => self.jsonpathkey_sql(id),
-            Kind::JSONPathRecursive => match this {
-                Value::Node(_) => format!("..{}", self.json_path_part(this)),
-                _ => format!("..{}", this.as_str().unwrap_or("")),
-            },
-            Kind::JSONPathRoot => "$".to_owned(),
-            Kind::JSONPathScript => format!("({}", this.as_str().unwrap_or("")),
-            Kind::JSONPathSelector => format!("[{}]", self.json_path_part(this)),
-            Kind::JSONPathSlice => ["start", "end", "step"]
-                .iter()
-                .map(|key| self.get(id, key))
-                .filter(|part| !part.is_none())
-                .map(|part| self.json_path_part(part))
-                .collect::<Vec<_>>()
-                .join(":"),
-            // py: generator.py::Generator._jsonpathsubscript_sql
-            Kind::JSONPathSubscript => bracketed(&self.json_path_part(this)),
-            Kind::JSONPathUnion => {
-                let parts: Vec<_> = self
-                    .expressions(id)
+        ferrosql_base::helper::maybe_grow(|| {
+            let id = match value {
+                Value::Node(id) => *id,
+                Value::Str(text) => return format!("\"{}\"", text.replace('"', "\\\"")),
+                Value::Int(value) => return value.to_string(),
+                Value::BigInt(digits) => return digits.clone(),
+                _ => return String::new(),
+            };
+            let this = self.this(id);
+            match self[id].kind {
+                Kind::JSONPathFilter => format!("?{}", this.as_str().unwrap_or("")),
+                Kind::JSONPathKey => self.jsonpathkey_sql(id),
+                Kind::JSONPathRecursive => match this {
+                    Value::Node(_) => format!("..{}", self.json_path_part(this)),
+                    _ => format!("..{}", this.as_str().unwrap_or("")),
+                },
+                Kind::JSONPathRoot => "$".to_owned(),
+                Kind::JSONPathScript => format!("({}", this.as_str().unwrap_or("")),
+                Kind::JSONPathSelector => format!("[{}]", self.json_path_part(this)),
+                Kind::JSONPathSlice => ["start", "end", "step"]
                     .iter()
+                    .map(|key| self.get(id, key))
+                    .filter(|part| !part.is_none())
                     .map(|part| self.json_path_part(part))
-                    .collect();
-                format!("[{}]", parts.join(","))
+                    .collect::<Vec<_>>()
+                    .join(":"),
+                // py: generator.py::Generator._jsonpathsubscript_sql
+                Kind::JSONPathSubscript => bracketed(&self.json_path_part(this)),
+                Kind::JSONPathUnion => {
+                    let parts: Vec<_> = self
+                        .expressions(id)
+                        .iter()
+                        .map(|part| self.json_path_part(part))
+                        .collect();
+                    format!("[{}]", parts.join(","))
+                }
+                Kind::JSONPathWildcard => "*".to_owned(),
+                _ => String::new(),
             }
-            Kind::JSONPathWildcard => "*".to_owned(),
-            _ => String::new(),
-        }
+        })
     }
 
     // py: generator.py::Generator._jsonpathkey_sql
-    #[recursive::recursive]
     fn jsonpathkey_sql(&self, id: NodeId) -> String {
-        let this = self.this(id);
-        let Value::Str(key) = this else {
-            return format!(".{}", self.json_path_part(this));
-        };
-        if is_safe_identifier(key) {
-            return format!(".{key}");
-        }
-        format!("[{}]", self.json_path_part(this))
+        ferrosql_base::helper::maybe_grow(|| {
+            let this = self.this(id);
+            let Value::Str(key) = this else {
+                return format!(".{}", self.json_path_part(this));
+            };
+            if is_safe_identifier(key) {
+                return format!(".{key}");
+            }
+            format!("[{}]", self.json_path_part(this))
+        })
     }
 }
 
@@ -98,27 +100,28 @@ impl Generator {
     }
 
     // py: generator.py::Generator.json_path_part
-    #[recursive::recursive]
     pub(crate) fn json_path_value(&mut self, value: &Value) -> Sql {
-        Ok(match value {
-            Value::Node(id) => {
-                let kind = self.ast[*id].kind;
-                return match self.class.entry(|flags| flags.transforms, &kind) {
-                    Some(Entry::Ported(class)) if class != GeneratorClass::Root => {
-                        self.dispatch(*id)
-                    }
-                    _ => self.json_path_part_sql(*id),
-                };
-            }
-            Value::Int(value) => value.to_string(),
-            Value::BigInt(digits) => digits.clone(),
-            Value::Str(text)
-                if self.quote_json_path_keys && self.flags.json_path_single_quote_escape =>
-            {
-                format!("'{}'", text.replace('\'', "\\'"))
-            }
-            Value::Str(text) => format!("\"{}\"", text.replace('"', "\\\"")),
-            _ => String::new(),
+        ferrosql_base::helper::maybe_grow(|| {
+            Ok(match value {
+                Value::Node(id) => {
+                    let kind = self.ast[*id].kind;
+                    return match self.class.entry(|flags| flags.transforms, &kind) {
+                        Some(Entry::Ported(class)) if class != GeneratorClass::Root => {
+                            self.dispatch(*id)
+                        }
+                        _ => self.json_path_part_sql(*id),
+                    };
+                }
+                Value::Int(value) => value.to_string(),
+                Value::BigInt(digits) => digits.clone(),
+                Value::Str(text)
+                    if self.quote_json_path_keys && self.flags.json_path_single_quote_escape =>
+                {
+                    format!("'{}'", text.replace('\'', "\\'"))
+                }
+                Value::Str(text) => format!("\"{}\"", text.replace('"', "\\\"")),
+                _ => String::new(),
+            })
         })
     }
 

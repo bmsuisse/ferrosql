@@ -305,61 +305,54 @@ impl Parser {
 
     /// Records in `meta`, which trees do not compare, what a function call says about its source.
     pub(super) fn note_call(&mut self, mut call: NodeId) {
-        // `f(x) OVER (...)` and `f(x) FILTER (...)` arrive as the outer node.
-        let outer = [
-            Kind::Window,
-            Kind::Filter,
-            Kind::IgnoreNulls,
-            Kind::RespectNulls,
-        ];
-        while let Some(inner) = self
-            .ast
-            .child(call, "this")
-            .filter(|_| self.ast.is_any(call, &outer))
-        {
-            call = inner;
-        }
-        self.note_like(call);
-        // A bitwise operation written as a function stays grouped, whatever infix precedence says.
-        if self.ast[call].kind.is_bitwise_binary() {
-            self.ast[call].meta.insert(GROUPED.into(), true);
-        }
-        let meaning = [
-            Kind::Log,
-            Kind::Anonymous,
-            Kind::ArgMax,
-            Kind::ArgMin,
-            Kind::Dayname,
-            Kind::Monthname,
-            Kind::ArrayAgg,
-            Kind::Avg,
-            Kind::Quantile,
-            Kind::Corr,
-            Kind::RegrSlope,
-            Kind::ArrayConcat,
-            Kind::ArrayDistinct,
-            Kind::ArrayPosition,
-            Kind::GenerateSeries,
-            Kind::IsNan,
-            Kind::JSONKeys,
-            Kind::TimeToUnix,
-            Kind::UnixToTime,
-            Kind::ToBinary,
-            Kind::Hash,
-            Kind::Extract,
-            Kind::ArrayFilter,
-            Kind::Transform,
-            Kind::Left,
-            Kind::Right,
-            Kind::Substring,
-            Kind::TimeToStr,
-        ];
-        if self.dialect.data.name == "duckdb" && self.ast.is_any(call, &meaning) {
-            self.ast[call].meta.insert(FROM_DUCKDB.into(), true);
-        }
-        if self.ast.is_any(
-            call,
-            &[
+        use std::sync::OnceLock;
+        const BIT_OUTER: u8 = 1 << 0;
+        const BIT_LIKE: u8 = 1 << 1;
+        const BIT_BITWISE: u8 = 1 << 2;
+        const BIT_DUCKDB: u8 = 1 << 3;
+        const BIT_SPARK: u8 = 1 << 4;
+        const BIT_EXTRACT_RINT: u8 = 1 << 5;
+        const BIT_DATE_TRUNC: u8 = 1 << 6;
+        const BIT_REGEXP_REPLACE: u8 = 1 << 7;
+        static TABLE: OnceLock<Vec<u8>> = OnceLock::new();
+        let table = TABLE.get_or_init(|| {
+            const OUTER: &[Kind] = &[
+                Kind::Window,
+                Kind::Filter,
+                Kind::IgnoreNulls,
+                Kind::RespectNulls,
+            ];
+            const MEANING: &[Kind] = &[
+                Kind::Log,
+                Kind::Anonymous,
+                Kind::ArgMax,
+                Kind::ArgMin,
+                Kind::Dayname,
+                Kind::Monthname,
+                Kind::ArrayAgg,
+                Kind::Avg,
+                Kind::Quantile,
+                Kind::Corr,
+                Kind::RegrSlope,
+                Kind::ArrayConcat,
+                Kind::ArrayDistinct,
+                Kind::ArrayPosition,
+                Kind::GenerateSeries,
+                Kind::IsNan,
+                Kind::JSONKeys,
+                Kind::TimeToUnix,
+                Kind::UnixToTime,
+                Kind::ToBinary,
+                Kind::Hash,
+                Kind::Extract,
+                Kind::ArrayFilter,
+                Kind::Transform,
+                Kind::Left,
+                Kind::Right,
+                Kind::Substring,
+                Kind::TimeToStr,
+            ];
+            const SPARK: &[Kind] = &[
                 Kind::StrPosition,
                 Kind::Quantile,
                 Kind::Reduce,
@@ -394,33 +387,85 @@ impl Parser {
                 Kind::UnixSeconds,
                 Kind::StrToUnix,
                 Kind::TimeTrunc,
-            ],
-        ) {
+            ];
+            crate::ast::KIND_INFO
+                .iter()
+                .map(|info| {
+                    let k = info.kind;
+                    let mut bits = 0u8;
+                    if OUTER.iter().any(|&t| k.is_subclass(t)) {
+                        bits |= BIT_OUTER;
+                    }
+                    if k.is_subclass(Kind::Like) || k.is_subclass(Kind::ILike) {
+                        bits |= BIT_LIKE;
+                    }
+                    if k.is_bitwise_binary() {
+                        bits |= BIT_BITWISE;
+                    }
+                    if MEANING.iter().any(|&t| k.is_subclass(t)) {
+                        bits |= BIT_DUCKDB;
+                    }
+                    if SPARK.iter().any(|&t| k.is_subclass(t)) {
+                        bits |= BIT_SPARK;
+                    }
+                    if k.is_subclass(Kind::Extract) || k.is_subclass(Kind::Rint) {
+                        bits |= BIT_EXTRACT_RINT;
+                    }
+                    if k.is_subclass(Kind::DateTrunc) {
+                        bits |= BIT_DATE_TRUNC;
+                    }
+                    if k.is_subclass(Kind::RegexpReplace) {
+                        bits |= BIT_REGEXP_REPLACE;
+                    }
+                    bits
+                })
+                .collect()
+        });
+        // `f(x) OVER (...)` and `f(x) FILTER (...)` arrive as the outer node.
+        while table[self.ast[call].kind as usize] & BIT_OUTER != 0 {
+            let Some(inner) = self.ast.child(call, "this") else {
+                break;
+            };
+            call = inner;
+        }
+        let kind = self.ast[call].kind;
+        let bits = table[kind as usize];
+        if bits == 0 && !self.ast.is(call, Kind::Anonymous) {
+            return;
+        }
+        if bits & BIT_LIKE != 0 {
+            self.note_like(call);
+        }
+        // A bitwise operation written as a function stays grouped, whatever infix precedence says.
+        if bits & BIT_BITWISE != 0 {
+            self.ast[call].meta.insert(GROUPED.into(), true);
+        }
+        let dialect = self.dialect.data.name;
+        if dialect == "duckdb" && bits & BIT_DUCKDB != 0 {
+            self.ast[call].meta.insert(FROM_DUCKDB.into(), true);
+        }
+        if bits & BIT_SPARK != 0 {
             self.note_spark(call);
         }
-        if self.ast.is(call, Kind::Anonymous)
-            && crate::generator::fixes_duckdb::is_known_spark_fn(self.ast.name(call))
-        {
+        let is_anon = self.ast.is(call, Kind::Anonymous);
+        if is_anon && crate::generator::fixes_duckdb::is_known_spark_fn(self.ast.name(call)) {
             self.note_spark(call);
         }
         // the fields of a date are named and counted differently; DuckDB has no `RINT`
-        if self.ast.is_any(call, &[Kind::Extract, Kind::Rint])
-            || self.ast.is(call, Kind::Anonymous)
+        if bits & BIT_EXTRACT_RINT != 0
+            || (is_anon
                 && ["DATE_PART", "DATEPART", "WEEKDAY"]
                     .iter()
-                    .any(|name| self.ast.name(call).eq_ignore_ascii_case(name))
+                    .any(|name| self.ast.name(call).eq_ignore_ascii_case(name)))
         {
             self.note_spark(call);
         }
         // parsed from elsewhere is `false`, as a tree built by hand keeps sqlglot's text
-        if self.ast.is(call, Kind::DateTrunc) {
-            let spark = matches!(
-                self.dialect.data.name,
-                "spark" | "spark2" | "databricks" | "hive"
-            );
+        if bits & BIT_DATE_TRUNC != 0 {
+            let spark = matches!(dialect, "spark" | "spark2" | "databricks" | "hive");
             self.ast[call].meta.insert(FROM_SPARK.into(), spark);
         }
-        if !self.ast.is(call, Kind::RegexpReplace) {
+        if bits & BIT_REGEXP_REPLACE == 0 {
             return;
         }
         let refers = self
@@ -428,7 +473,7 @@ impl Parser {
             .child(call, "replacement")
             .filter(|&node| self.ast.is(node, Kind::Literal))
             .is_some_and(|node| self.ast.name(node).contains(['$', '\\']));
-        if let Some(syntax) = GroupSyntax::of(self.dialect.data.name).filter(|_| refers) {
+        if let Some(syntax) = GroupSyntax::of(dialect).filter(|_| refers) {
             self.ast[call]
                 .meta
                 .insert(GROUP_SYNTAX.into(), syntax.mark());

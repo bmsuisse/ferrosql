@@ -10,6 +10,7 @@ mod arrays;
 mod build;
 mod functions;
 mod methods;
+pub(crate) use methods::is_datatype_sql;
 mod scalar;
 mod templated;
 pub(crate) use scalar::WS_CONTROL_CHARS;
@@ -29,6 +30,31 @@ fn cast(ast: &mut Ast, expression: NodeId, to: DType) -> Result<NodeId, SqlglotE
         return Err(SqlglotError::parse("SQL cannot be None".to_owned()));
     }
     helpers::cast(ast, expression, to)
+}
+
+pub(crate) fn is_select_transform(fun: SqlFn) -> bool {
+    std::ptr::fn_addr_eq(fun, transform::select_transform as SqlFn)
+}
+
+pub(crate) fn is_in_sql(fun: SqlFn) -> bool {
+    std::ptr::fn_addr_eq(fun, methods::in_sql as SqlFn)
+}
+
+pub(crate) fn is_join_hook(fun: fn(&mut Generator, NodeId, Option<&str>) -> Sql) -> bool {
+    std::ptr::fn_addr_eq(
+        fun,
+        methods::join as fn(&mut Generator, NodeId, Option<&str>) -> Sql,
+    )
+}
+
+pub(crate) fn is_after_limit_hook(
+    fun: fn(&mut Generator, NodeId) -> Result<Vec<String>, SqlglotError>,
+) -> bool {
+    std::ptr::fn_addr_eq(
+        fun,
+        methods::after_limit_modifiers
+            as fn(&mut Generator, NodeId) -> Result<Vec<String>, SqlglotError>,
+    )
 }
 
 pub const PORT: GeneratorPort = GeneratorPort {

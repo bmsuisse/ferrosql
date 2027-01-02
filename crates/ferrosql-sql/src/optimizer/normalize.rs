@@ -100,7 +100,6 @@ pub fn normalization_distance(ast: &Ast, expression: NodeId, dnf: bool, max: u64
 /// Yields the predicate lengths when expanded to normal form; `yield_` returns whether the
 /// caller wants more.
 // py: optimizer/normalize.py::_predicate_lengths
-#[recursive::recursive]
 fn predicate_lengths(
     ast: &Ast,
     expression: NodeId,
@@ -109,33 +108,34 @@ fn predicate_lengths(
     depth: u64,
     yield_: &mut dyn FnMut(u64) -> bool,
 ) -> bool {
-    if depth > max {
-        return yield_(depth);
-    }
-    let expression = ast.unnest(expression);
-    let operands = ast
-        .child(expression, "this")
-        .zip(ast.child(expression, "expression"));
-    let Some((left, right)) = operands.filter(|_| ast.is(expression, Kind::Connector)) else {
-        return yield_(1);
-    };
-    let depth = depth + 1;
-    let crosses = ast.is(expression, if dnf { Kind::And } else { Kind::Or });
-    if crosses {
-        predicate_lengths(ast, left, dnf, max, depth, &mut |a| {
-            predicate_lengths(ast, right, dnf, max, depth, &mut |b| {
-                yield_(a.saturating_add(b))
+    ferrosql_base::helper::maybe_grow(|| {
+        if depth > max {
+            return yield_(depth);
+        }
+        let expression = ast.unnest(expression);
+        let operands = ast
+            .child(expression, "this")
+            .zip(ast.child(expression, "expression"));
+        let Some((left, right)) = operands.filter(|_| ast.is(expression, Kind::Connector)) else {
+            return yield_(1);
+        };
+        let depth = depth + 1;
+        let crosses = ast.is(expression, if dnf { Kind::And } else { Kind::Or });
+        if crosses {
+            predicate_lengths(ast, left, dnf, max, depth, &mut |a| {
+                predicate_lengths(ast, right, dnf, max, depth, &mut |b| {
+                    yield_(a.saturating_add(b))
+                })
             })
-        })
-    } else {
-        predicate_lengths(ast, left, dnf, max, depth, yield_)
-            && predicate_lengths(ast, right, dnf, max, depth, yield_)
-    }
+        } else {
+            predicate_lengths(ast, left, dnf, max, depth, yield_)
+                && predicate_lengths(ast, right, dnf, max, depth, yield_)
+        }
+    })
 }
 
 /// x OR (y AND z) -> (x OR y) AND (x OR z)
 // py: optimizer/normalize.py::distributive_law
-#[recursive::recursive]
 fn distributive_law(
     ast: &mut Ast,
     expression: NodeId,
@@ -143,51 +143,53 @@ fn distributive_law(
     max_distance: u64,
     simplifier: &Simplifier,
 ) -> Result<NodeId, SqlglotError> {
-    if normalized(ast, expression, dnf) {
-        return Ok(expression);
-    }
-    let distance = normalization_distance(ast, expression, dnf, max_distance);
-    if distance > i128::from(max_distance) {
-        return Err(SqlglotError::Optimize(format!(
-            "Normalization distance {distance} exceeds max {max_distance}"
-        )));
-    }
-    let mut failed = None;
-    ast.replace_children(expression, |ast, child| {
-        if failed.is_none() {
-            match distributive_law(ast, child, dnf, max_distance, simplifier) {
-                Ok(new) => return Value::Node(new),
-                Err(error) => failed = Some(error),
+    ferrosql_base::helper::maybe_grow(|| {
+        if normalized(ast, expression, dnf) {
+            return Ok(expression);
+        }
+        let distance = normalization_distance(ast, expression, dnf, max_distance);
+        if distance > i128::from(max_distance) {
+            return Err(SqlglotError::Optimize(format!(
+                "Normalization distance {distance} exceeds max {max_distance}"
+            )));
+        }
+        let mut failed = None;
+        ast.replace_children(expression, |ast, child| {
+            if failed.is_none() {
+                match distributive_law(ast, child, dnf, max_distance, simplifier) {
+                    Ok(new) => return Value::Node(new),
+                    Err(error) => failed = Some(error),
+                }
+            }
+            Value::Node(child)
+        });
+        if let Some(error) = failed {
+            return Err(error);
+        }
+        let (to, from) = match dnf {
+            true => (Kind::Or, Kind::And),
+            false => (Kind::And, Kind::Or),
+        };
+        if ast.is(expression, from)
+            && let [a, b] = ast.unnest_operands(expression)[..]
+        {
+            let (a_is, b_is) = (ast.is(a, to), ast.is(b, to));
+            let count = |id| ast.find_all(id, &[Kind::Connector], true).count();
+            let pair = if a_is && b_is {
+                Some(if count(a) > count(b) { (a, b) } else { (b, a) })
+            } else if a_is {
+                Some((b, a))
+            } else if b_is {
+                Some((a, b))
+            } else {
+                None
+            };
+            if let Some((a, b)) = pair {
+                return distribute(ast, a, b, from, to, simplifier);
             }
         }
-        Value::Node(child)
-    });
-    if let Some(error) = failed {
-        return Err(error);
-    }
-    let (to, from) = match dnf {
-        true => (Kind::Or, Kind::And),
-        false => (Kind::And, Kind::Or),
-    };
-    if ast.is(expression, from)
-        && let [a, b] = ast.unnest_operands(expression)[..]
-    {
-        let (a_is, b_is) = (ast.is(a, to), ast.is(b, to));
-        let count = |id| ast.find_all(id, &[Kind::Connector], true).count();
-        let pair = if a_is && b_is {
-            Some(if count(a) > count(b) { (a, b) } else { (b, a) })
-        } else if a_is {
-            Some((b, a))
-        } else if b_is {
-            Some((a, b))
-        } else {
-            None
-        };
-        if let Some((a, b)) = pair {
-            return distribute(ast, a, b, from, to, simplifier);
-        }
-    }
-    Ok(expression)
+        Ok(expression)
+    })
 }
 
 // py: optimizer/normalize.py::_distribute

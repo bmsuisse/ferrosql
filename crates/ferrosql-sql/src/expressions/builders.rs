@@ -691,7 +691,6 @@ impl Ast {
 
     // py: expressions/builders.py::expand
     /// Puts each query of `sources` in place of the tables that name it.
-    #[recursive::recursive]
     pub fn expand(
         &mut self,
         expression: NodeId,
@@ -699,8 +698,10 @@ impl Ast {
         dialect: &Dialect,
         copy: bool,
     ) -> Result<Value, ExprError> {
-        let root = self.maybe_copy(expression, copy);
-        Ok(self.expand_tables(root, sources, dialect))
+        ferrosql_base::helper::maybe_grow(|| {
+            let root = self.maybe_copy(expression, copy);
+            Ok(self.expand_tables(root, sources, dialect))
+        })
     }
 
     fn expand_tables(
@@ -717,24 +718,25 @@ impl Ast {
         })
     }
 
-    #[recursive::recursive]
     fn expand_table(
         &mut self,
         node: NodeId,
         sources: &[(String, NodeId)],
         dialect: &Dialect,
     ) -> Value {
-        let name = self.normalized_name(node, dialect);
-        let Some(&(_, source)) = sources.iter().rev().find(|(key, _)| *key == name) else {
-            return node.into();
-        };
-        let alias = match self.alias(node) {
-            "" => name.clone(),
-            alias => alias.to_owned(),
-        };
-        let subquery = self.named_subquery(source, &alias);
-        self[subquery].comments = vec![format!("source: {name}")];
-        self.expand_tables(subquery, sources, dialect)
+        ferrosql_base::helper::maybe_grow(|| {
+            let name = self.normalized_name(node, dialect);
+            let Some(&(_, source)) = sources.iter().rev().find(|(key, _)| *key == name) else {
+                return node.into();
+            };
+            let alias = match self.alias(node) {
+                "" => name.clone(),
+                alias => alias.to_owned(),
+            };
+            let subquery = self.named_subquery(source, &alias);
+            self[subquery].comments = vec![format!("source: {name}")];
+            self.expand_tables(subquery, sources, dialect)
+        })
     }
 }
 

@@ -986,120 +986,123 @@ impl<'a, 'l> Analysis<'a, 'l> {
         }
     }
 
-    #[recursive::recursive]
     pub(crate) fn columns(&mut self, relation: &Relation) -> Rc<Columns> {
-        if let Some(found) = self.columns.get(&relation.whole) {
-            return Rc::clone(found);
-        }
-        if self.exhausted() {
-            return Rc::new(Columns::new(Vec::new(), true, 0));
-        }
-        let mut aliases: Vec<String> = match relation.source {
-            Source::Table(_) => self
-                .ast
-                .alias_column_names(relation.node)
-                .into_iter()
-                .map(str::to_owned)
-                .collect(),
-            Source::Scope(child) => self.scopes[child].outer_columns.clone(),
-        };
-        // `FROM cte AS r(b, a)` renames on top of the CTE's own list, by position too
-        if matches!(relation.source, Source::Scope(_)) && self.ast.is(relation.whole, Kind::Table) {
-            let renamed = self.ast.alias_column_names(relation.node);
-            for (i, name) in renamed.into_iter().enumerate() {
-                match aliases.get_mut(i) {
-                    Some(alias) => name.clone_into(alias),
-                    None => aliases.push(name.to_owned()),
-                }
+        ferrosql_sql::helper::maybe_grow(|| {
+            if let Some(found) = self.columns.get(&relation.whole) {
+                return Rc::clone(found);
             }
-        }
-        let mut unnamed_values = false;
-        // `qualify_tables` names the columns of bare `VALUES` `_col_0`; Spark says `col1`
-        if let Source::Scope(child) = relation.source
-            && self.ast.is(self.scopes[child].expression, Kind::Values)
-            && aliases.iter().enumerate().all(|(i, a)| {
-                a.strip_prefix("_col_").is_some_and(|rest| {
-                    (rest == "0" || !rest.starts_with('0')) && rest.parse::<usize>() == Ok(i)
-                })
-            })
-        {
-            // Other engines have other names, so `check` must not rely on these
-            unnamed_values = self.opaque;
-            for (i, alias) in aliases.iter_mut().enumerate() {
-                *alias = format!("col{}", i + 1);
+            if self.exhausted() {
+                return Rc::new(Columns::new(Vec::new(), true, 0));
             }
-        }
-        let (mut names, mut open) = match relation.source {
-            Source::Table(table) => {
-                let schema = self.table_schema(table);
-                let names = schema.columns.iter().map(|(name, _)| name.clone());
-                (names.collect(), !schema.complete)
-            }
-            Source::Scope(child) if self.scopes[child].scope_type == ScopeType::Udtf => {
-                let mut udtf = self.scopes[child].expression;
-                // `LATERAL unnest(..) WITH ORDINALITY`: the ordinality column is the `UNNEST`'s
-                if self.ast.is(udtf, Kind::Lateral) {
-                    udtf = self.ast.child(udtf, "this").unwrap_or(udtf);
-                }
-                let ordinality = self.ast.get(udtf, "offset").truthy();
-                (Vec::new(), aliases.is_empty() || ordinality)
-            }
-            Source::Scope(child) => {
-                let outputs = self.outputs(child);
-                let open = outputs.is_open() || self.opaque && self.names_expressions(child);
-                let names = outputs.iter().filter(|output| output.is_named());
-                (
-                    names.map(|output| output.name.clone()).collect::<Vec<_>>(),
-                    open,
-                )
-            }
-        };
-        if self.rewraps(relation) {
-            (names, open, aliases) = (Vec::new(), true, Vec::new());
-        }
-        names.retain(|name| name != "*");
-        // A column list renames by position
-        let listed = aliases.len();
-        for (i, alias) in aliases.into_iter().enumerate() {
-            match names.get_mut(i) {
-                Some(name) => *name = alias,
-                None => names.push(alias),
-            }
-        }
-        // Engines differ in whether `names` hold after a column list on a reference to a CTE
-        if unnamed_values
-            || self.opaque && self.refers_to_itself(relation.node)
-            || self.opaque
-                && matches!(relation.source, Source::Scope(_))
+            let mut aliases: Vec<String> = match relation.source {
+                Source::Table(_) => self
+                    .ast
+                    .alias_column_names(relation.node)
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect(),
+                Source::Scope(child) => self.scopes[child].outer_columns.clone(),
+            };
+            // `FROM cte AS r(b, a)` renames on top of the CTE's own list, by position too
+            if matches!(relation.source, Source::Scope(_))
                 && self.ast.is(relation.whole, Kind::Table)
-                && !self.ast.alias_column_names(relation.node).is_empty()
-        {
-            open = true;
-        }
-        let pivots = nodes(self.ast, relation.node, "pivots");
-        let placed = match relation.source {
-            Source::Scope(child) if open => {
-                let outputs = self.outputs(child);
-                outputs.iter().take_while(|o| !o.is_open()).count()
+            {
+                let renamed = self.ast.alias_column_names(relation.node);
+                for (i, name) in renamed.into_iter().enumerate() {
+                    match aliases.get_mut(i) {
+                        Some(alias) => name.clone_into(alias),
+                        None => aliases.push(name.to_owned()),
+                    }
+                }
             }
-            // The positions of an incomplete table are not known
-            Source::Table(_) if open && !pivots.is_empty() => listed,
-            _ => names.len(),
-        };
-        let placed = placed.min(names.len());
-        let mut columns = Columns::new(names, open, placed);
-        if !pivots.is_empty() {
-            self.base.insert(relation.whole, Rc::new(columns.clone()));
-        }
-        for &pivot in &pivots {
-            columns = self.pivoted(relation, pivot, columns);
-        }
-        // `check` must not rely on them
-        columns.open |= self.opaque && !pivots.is_empty();
-        self.work += columns.names.iter().map(|name| size(name)).sum::<usize>();
-        let columns = Rc::new(columns);
-        self.columns.insert(relation.whole, Rc::clone(&columns));
-        columns
+            let mut unnamed_values = false;
+            // `qualify_tables` names the columns of bare `VALUES` `_col_0`; Spark says `col1`
+            if let Source::Scope(child) = relation.source
+                && self.ast.is(self.scopes[child].expression, Kind::Values)
+                && aliases.iter().enumerate().all(|(i, a)| {
+                    a.strip_prefix("_col_").is_some_and(|rest| {
+                        (rest == "0" || !rest.starts_with('0')) && rest.parse::<usize>() == Ok(i)
+                    })
+                })
+            {
+                // Other engines have other names, so `check` must not rely on these
+                unnamed_values = self.opaque;
+                for (i, alias) in aliases.iter_mut().enumerate() {
+                    *alias = format!("col{}", i + 1);
+                }
+            }
+            let (mut names, mut open) = match relation.source {
+                Source::Table(table) => {
+                    let schema = self.table_schema(table);
+                    let names = schema.columns.iter().map(|(name, _)| name.clone());
+                    (names.collect(), !schema.complete)
+                }
+                Source::Scope(child) if self.scopes[child].scope_type == ScopeType::Udtf => {
+                    let mut udtf = self.scopes[child].expression;
+                    // `LATERAL unnest(..) WITH ORDINALITY`: the ordinality column is the `UNNEST`'s
+                    if self.ast.is(udtf, Kind::Lateral) {
+                        udtf = self.ast.child(udtf, "this").unwrap_or(udtf);
+                    }
+                    let ordinality = self.ast.get(udtf, "offset").truthy();
+                    (Vec::new(), aliases.is_empty() || ordinality)
+                }
+                Source::Scope(child) => {
+                    let outputs = self.outputs(child);
+                    let open = outputs.is_open() || self.opaque && self.names_expressions(child);
+                    let names = outputs.iter().filter(|output| output.is_named());
+                    (
+                        names.map(|output| output.name.clone()).collect::<Vec<_>>(),
+                        open,
+                    )
+                }
+            };
+            if self.rewraps(relation) {
+                (names, open, aliases) = (Vec::new(), true, Vec::new());
+            }
+            names.retain(|name| name != "*");
+            // A column list renames by position
+            let listed = aliases.len();
+            for (i, alias) in aliases.into_iter().enumerate() {
+                match names.get_mut(i) {
+                    Some(name) => *name = alias,
+                    None => names.push(alias),
+                }
+            }
+            // Engines differ in whether `names` hold after a column list on a reference to a CTE
+            if unnamed_values
+                || self.opaque && self.refers_to_itself(relation.node)
+                || self.opaque
+                    && matches!(relation.source, Source::Scope(_))
+                    && self.ast.is(relation.whole, Kind::Table)
+                    && !self.ast.alias_column_names(relation.node).is_empty()
+            {
+                open = true;
+            }
+            let pivots = nodes(self.ast, relation.node, "pivots");
+            let placed = match relation.source {
+                Source::Scope(child) if open => {
+                    let outputs = self.outputs(child);
+                    outputs.iter().take_while(|o| !o.is_open()).count()
+                }
+                // The positions of an incomplete table are not known
+                Source::Table(_) if open && !pivots.is_empty() => listed,
+                _ => names.len(),
+            };
+            let placed = placed.min(names.len());
+            let mut columns = Columns::new(names, open, placed);
+            if !pivots.is_empty() {
+                self.base.insert(relation.whole, Rc::new(columns.clone()));
+            }
+            for &pivot in &pivots {
+                columns = self.pivoted(relation, pivot, columns);
+            }
+            // `check` must not rely on them
+            columns.open |= self.opaque && !pivots.is_empty();
+            self.work += columns.names.iter().map(|name| size(name)).sum::<usize>();
+            let columns = Rc::new(columns);
+            self.columns.insert(relation.whole, Rc::clone(&columns));
+            columns
+        })
     }
 
     /// The columns of `relation` before its pivots.
@@ -1804,7 +1807,6 @@ impl<'a, 'l> Analysis<'a, 'l> {
         scope.parent.filter(|_| scope.can_be_correlated)
     }
 
-    #[recursive::recursive]
     fn unqualified(
         &mut self,
         scope: ScopeId,
@@ -1813,297 +1815,305 @@ impl<'a, 'l> Analysis<'a, 'l> {
         column: &str,
         fields: &[String],
     ) -> Resolution {
-        let relations = match self.relations_at(scope, at) {
-            Ok(relations) => relations,
-            Err(error) => return Resolution::Unresolved(error),
-        };
-        self.work += relations.len() / 4;
-        let mut hits = Vec::new();
-        let mut open = Vec::new();
-        for relation in relations.iter() {
-            let columns = self.columns(relation);
-            if self.closed_only && columns.open {
-                continue;
-            }
-            if columns.has(column) {
-                hits.push(relation.clone());
-            } else if columns.open {
-                open.push(relation.clone());
-            }
-        }
-
-        let query = self.scopes[scope].expression;
-        let (all_joins, has_merging) = self.joins_info(scope);
-        self.work += all_joins.len() / 8;
-        let (natural, using) = if has_merging {
-            let ast = &*self.ast;
-            let filtered: Vec<NodeId>;
-            let joins: &[NodeId] = if all_joins.iter().any(|&join| ast.is_semi_or_anti_join(join)) {
-                let around = joins_around(ast, at);
-                filtered = all_joins
-                    .iter()
-                    .copied()
-                    .filter(|join| !ast.is_semi_or_anti_join(*join) || around.contains(join))
-                    .collect();
-                &filtered
-            } else {
-                &all_joins
+        ferrosql_sql::helper::maybe_grow(|| {
+            let relations = match self.relations_at(scope, at) {
+                Ok(relations) => relations,
+                Err(error) => return Resolution::Unresolved(error),
             };
-            let natural = joins.iter().any(|&j| self.ast.join_method(j) == "NATURAL");
-            let using = joins.iter().any(|&join| {
-                let keys = nodes(self.ast, join, "using");
-                self.work += 1 + keys.len() / SCAN;
-                keys.iter().any(|&key| self.ast.name(key) == column)
-            });
-            (natural, using)
-        } else {
-            (false, false)
-        };
-        // The joins themselves say which sides have the column
-        let (mut certain, mut unsure) = (Vec::new(), Vec::new());
-        // The key of a join, which is only looked up for it
-        let own = self.ast.is(at, Kind::Join);
-        let keys = if using || natural {
-            self.join_keys(scope, at, column)
-        } else {
-            Rc::default()
-        };
-        let seen: FastSet<NodeId> = hits.iter().chain(&open).map(|r| r.node).collect();
-        let in_seen = |r: &&Relation| seen.contains(&r.node);
-        if own {
-            for key in keys.iter() {
-                certain.extend(key.certain.iter().filter(in_seen).cloned());
-                unsure.extend(key.unsure.iter().filter(in_seen).cloned());
-                // A name would be ambiguous then
-                let before = key.before.iter().filter(|_| own);
-                unsure.extend(before.filter(in_seen).cloned());
-            }
-        }
-        let candidates = |this: &mut Self, found: &[Relation]| -> Vec<String> {
-            let mut names = Vec::new();
-            for relation in found {
-                let name = this.describe(relation);
-                if !this.spend(size(&name)) {
-                    break;
+            self.work += relations.len() / 4;
+            let mut hits = Vec::new();
+            let mut open = Vec::new();
+            for relation in relations.iter() {
+                let columns = self.columns(relation);
+                if self.closed_only && columns.open {
+                    continue;
                 }
-                names.push(name);
+                if columns.has(column) {
+                    hits.push(relation.clone());
+                } else if columns.open {
+                    open.push(relation.clone());
+                }
             }
-            names
-        };
-        let found = |relations, unsure| Resolution::Relations {
-            scope,
-            relations,
-            column: column.to_owned(),
-            fields: fields.to_vec(),
-            unsure,
-        };
-        let ambiguous = |candidates| {
-            Resolution::Unresolved(Unresolved::Ambiguous {
-                column: column.to_owned(),
-                candidates,
-            })
-        };
 
-        if own && (using || natural) && !hits.is_empty() {
-            if !certain.is_empty() {
-                hits.clear();
-            }
-            let known: FastSet<NodeId> = hits.iter().map(|hit| hit.node).collect();
-            certain.retain(|r| !known.contains(&r.node));
-            hits.append(&mut certain);
-            let unsure = candidates(self, &unsure);
-            return found(hits, unsure);
-        }
-        if !own && (using || natural) {
-            if !hits.is_empty() {
-                let mut active_keys: Vec<usize> = Vec::new();
-                let mut unmerged_hits = 0usize;
-                let mut merged_nodes: FastSet<NodeId> = FastSet::default();
-                let key_views: Vec<(Vec<Relation>, Vec<Relation>)> = keys
+            let query = self.scopes[scope].expression;
+            let (all_joins, has_merging) = self.joins_info(scope);
+            self.work += all_joins.len() / 8;
+            let (natural, using) = if has_merging {
+                let ast = &*self.ast;
+                let filtered: Vec<NodeId>;
+                let joins: &[NodeId] = if all_joins
                     .iter()
-                    .map(|key| {
+                    .any(|&join| ast.is_semi_or_anti_join(join))
+                {
+                    let around = joins_around(ast, at);
+                    filtered = all_joins
+                        .iter()
+                        .copied()
+                        .filter(|join| !ast.is_semi_or_anti_join(*join) || around.contains(join))
+                        .collect();
+                    &filtered
+                } else {
+                    &all_joins
+                };
+                let natural = joins.iter().any(|&j| self.ast.join_method(j) == "NATURAL");
+                let using = joins.iter().any(|&join| {
+                    let keys = nodes(self.ast, join, "using");
+                    self.work += 1 + keys.len() / SCAN;
+                    keys.iter().any(|&key| self.ast.name(key) == column)
+                });
+                (natural, using)
+            } else {
+                (false, false)
+            };
+            // The joins themselves say which sides have the column
+            let (mut certain, mut unsure) = (Vec::new(), Vec::new());
+            // The key of a join, which is only looked up for it
+            let own = self.ast.is(at, Kind::Join);
+            let keys = if using || natural {
+                self.join_keys(scope, at, column)
+            } else {
+                Rc::default()
+            };
+            let seen: FastSet<NodeId> = hits.iter().chain(&open).map(|r| r.node).collect();
+            let in_seen = |r: &&Relation| seen.contains(&r.node);
+            if own {
+                for key in keys.iter() {
+                    certain.extend(key.certain.iter().filter(in_seen).cloned());
+                    unsure.extend(key.unsure.iter().filter(in_seen).cloned());
+                    // A name would be ambiguous then
+                    let before = key.before.iter().filter(|_| own);
+                    unsure.extend(before.filter(in_seen).cloned());
+                }
+            }
+            let candidates = |this: &mut Self, found: &[Relation]| -> Vec<String> {
+                let mut names = Vec::new();
+                for relation in found {
+                    let name = this.describe(relation);
+                    if !this.spend(size(&name)) {
+                        break;
+                    }
+                    names.push(name);
+                }
+                names
+            };
+            let found = |relations, unsure| Resolution::Relations {
+                scope,
+                relations,
+                column: column.to_owned(),
+                fields: fields.to_vec(),
+                unsure,
+            };
+            let ambiguous = |candidates| {
+                Resolution::Unresolved(Unresolved::Ambiguous {
+                    column: column.to_owned(),
+                    candidates,
+                })
+            };
+
+            if own && (using || natural) && !hits.is_empty() {
+                if !certain.is_empty() {
+                    hits.clear();
+                }
+                let known: FastSet<NodeId> = hits.iter().map(|hit| hit.node).collect();
+                certain.retain(|r| !known.contains(&r.node));
+                hits.append(&mut certain);
+                let unsure = candidates(self, &unsure);
+                return found(hits, unsure);
+            }
+            if !own && (using || natural) {
+                if !hits.is_empty() {
+                    let mut active_keys: Vec<usize> = Vec::new();
+                    let mut unmerged_hits = 0usize;
+                    let mut merged_nodes: FastSet<NodeId> = FastSet::default();
+                    let key_views: Vec<(Vec<Relation>, Vec<Relation>)> = keys
+                        .iter()
+                        .map(|key| {
+                            let c: Vec<Relation> =
+                                key.certain.iter().filter(in_seen).cloned().collect();
+                            let u: Vec<Relation> =
+                                key.unsure.iter().filter(in_seen).cloned().collect();
+                            (c, u)
+                        })
+                        .collect();
+                    for (idx, (c, u)) in key_views.iter().enumerate() {
+                        let has_hit = hits
+                            .iter()
+                            .any(|h| c.iter().chain(u).any(|r| r.node == h.node));
+                        if has_hit || !c.is_empty() {
+                            active_keys.push(idx);
+                        }
+                        for r in c.iter().chain(u) {
+                            merged_nodes.insert(r.node);
+                        }
+                    }
+                    for h in &hits {
+                        if !merged_nodes.contains(&h.node) {
+                            unmerged_hits += 1;
+                        }
+                    }
+                    if active_keys.len() == 1 && unmerged_hits == 0 {
+                        let (c, u) = &key_views[active_keys[0]];
+                        let known: FastSet<NodeId> = hits.iter().map(|hit| hit.node).collect();
+                        hits.extend(c.iter().filter(|r| !known.contains(&r.node)).cloned());
+                        let unsure = candidates(self, u);
+                        return found(hits, unsure);
+                    } else if active_keys.is_empty() && unmerged_hits == 1 {
+                        return found(hits, Vec::new());
+                    } else {
+                        let known: FastSet<NodeId> = hits.iter().map(|hit| hit.node).collect();
+                        let mut all = hits;
+                        let mut added: FastSet<NodeId> = known;
+                        for &idx in &active_keys {
+                            for r in &key_views[idx].0 {
+                                if added.insert(r.node) {
+                                    all.push(r.clone());
+                                }
+                            }
+                        }
+                        return ambiguous(candidates(self, &all));
+                    }
+                }
+            } else {
+                match hits.len() {
+                    1 => return found(hits, Vec::new()),
+                    0 => {}
+                    _ => return ambiguous(candidates(self, &hits)),
+                }
+            }
+            let alias = self
+                .lateral_alias(scope, site, column, &open)
+                .filter(|&(index, _)| {
+                    let query = self.scopes[scope].expression;
+                    let projection = self.ast.expressions(query)[index].as_node();
+                    !projection.is_some_and(|projection| self.not_the_alias(at, projection))
+                });
+            if let Some((projection, proven)) = alias
+                && !(proven && !open.is_empty())
+            {
+                return match open.is_empty() {
+                    true => Resolution::Alias {
+                        projection: nodes(self.ast, query, "expressions")[projection],
+                        name: column.to_owned(),
+                        fields: fields.to_vec(),
+                    },
+                    false => Resolution::Unresolved(Unresolved::LateralAlias {
+                        column: column.to_owned(),
+                        candidates: candidates(self, &open),
+                        projection,
+                        // The graph fills them in
+                        sources: Vec::new(),
+                    }),
+                };
+            }
+            if !own && (using || natural) {
+                let certain_keys: Vec<(Vec<Relation>, Vec<Relation>)> = keys
+                    .iter()
+                    .filter_map(|key| {
                         let c: Vec<Relation> =
                             key.certain.iter().filter(in_seen).cloned().collect();
+                        if c.is_empty() {
+                            return None;
+                        }
                         let u: Vec<Relation> = key.unsure.iter().filter(in_seen).cloned().collect();
-                        (c, u)
+                        Some((c, u))
                     })
                     .collect();
-                for (idx, (c, u)) in key_views.iter().enumerate() {
-                    let has_hit = hits
-                        .iter()
-                        .any(|h| c.iter().chain(u).any(|r| r.node == h.node));
-                    if has_hit || !c.is_empty() {
-                        active_keys.push(idx);
-                    }
-                    for r in c.iter().chain(u) {
-                        merged_nodes.insert(r.node);
-                    }
-                }
-                for h in &hits {
-                    if !merged_nodes.contains(&h.node) {
-                        unmerged_hits += 1;
-                    }
-                }
-                if active_keys.len() == 1 && unmerged_hits == 0 {
-                    let (c, u) = &key_views[active_keys[0]];
-                    let known: FastSet<NodeId> = hits.iter().map(|hit| hit.node).collect();
-                    hits.extend(c.iter().filter(|r| !known.contains(&r.node)).cloned());
-                    let unsure = candidates(self, u);
-                    return found(hits, unsure);
-                } else if active_keys.is_empty() && unmerged_hits == 1 {
-                    return found(hits, Vec::new());
-                } else {
-                    let known: FastSet<NodeId> = hits.iter().map(|hit| hit.node).collect();
-                    let mut all = hits;
-                    let mut added: FastSet<NodeId> = known;
-                    for &idx in &active_keys {
-                        for r in &key_views[idx].0 {
-                            if added.insert(r.node) {
-                                all.push(r.clone());
+                if certain_keys.len() == 1 {
+                    let (c, u) = certain_keys.into_iter().next().unwrap_or_default();
+                    let unsure = candidates(self, &u);
+                    return found(c, unsure);
+                } else if certain_keys.len() > 1 {
+                    let mut all = Vec::new();
+                    let mut seen_nodes: FastSet<NodeId> = FastSet::default();
+                    for (c, _) in certain_keys {
+                        for r in c {
+                            if seen_nodes.insert(r.node) {
+                                all.push(r);
                             }
                         }
                     }
                     return ambiguous(candidates(self, &all));
                 }
+            } else if !certain.is_empty() {
+                let unsure = candidates(self, &unsure);
+                return found(certain, unsure);
             }
-        } else {
-            match hits.len() {
-                1 => return found(hits, Vec::new()),
-                0 => {}
-                _ => return ambiguous(candidates(self, &hits)),
+            let mut outer = self.outer(scope);
+            while let Some(of) = outer
+                && self.relations_at(of, at).is_ok_and(|r| r.is_empty())
+            {
+                outer = self.outer(of);
             }
-        }
-        let alias = self
-            .lateral_alias(scope, site, column, &open)
-            .filter(|&(index, _)| {
-                let query = self.scopes[scope].expression;
-                let projection = self.ast.expressions(query)[index].as_node();
-                !projection.is_some_and(|projection| self.not_the_alias(at, projection))
-            });
-        if let Some((projection, proven)) = alias
-            && !(proven && !open.is_empty())
-        {
-            return match open.is_empty() {
-                true => Resolution::Alias {
-                    projection: nodes(self.ast, query, "expressions")[projection],
-                    name: column.to_owned(),
-                    fields: fields.to_vec(),
-                },
-                false => Resolution::Unresolved(Unresolved::LateralAlias {
+            match (open.len(), outer) {
+                (0, Some(outer)) => {
+                    if self.may_be_outer_alias(outer, at, column) {
+                        let relations = self.relations_at(outer, at).unwrap_or_default();
+                        let mut names = candidates(self, &relations);
+                        names.push("an alias of the query around".to_owned());
+                        return ambiguous(names);
+                    }
+                    self.unqualified(outer, at, None, column, fields)
+                }
+                (0, None) => Resolution::Unresolved(Unresolved::UnknownColumn {
                     column: column.to_owned(),
-                    candidates: candidates(self, &open),
-                    projection,
-                    // The graph fills them in
-                    sources: Vec::new(),
                 }),
-            };
-        }
-        if !own && (using || natural) {
-            let certain_keys: Vec<(Vec<Relation>, Vec<Relation>)> = keys
-                .iter()
-                .filter_map(|key| {
-                    let c: Vec<Relation> = key.certain.iter().filter(in_seen).cloned().collect();
-                    if c.is_empty() {
-                        return None;
+                (1, None) => found(open, Vec::new()),
+                // The column may be one of an outer query
+                (_, outer) => {
+                    let mut names = candidates(self, &open);
+                    if let Some(outer) = outer {
+                        let relations = self.relations_at(outer, at).unwrap_or_default();
+                        names.extend(candidates(self, &relations));
                     }
-                    let u: Vec<Relation> = key.unsure.iter().filter(in_seen).cloned().collect();
-                    Some((c, u))
-                })
-                .collect();
-            if certain_keys.len() == 1 {
-                let (c, u) = certain_keys.into_iter().next().unwrap_or_default();
-                let unsure = candidates(self, &u);
-                return found(c, unsure);
-            } else if certain_keys.len() > 1 {
-                let mut all = Vec::new();
-                let mut seen_nodes: FastSet<NodeId> = FastSet::default();
-                for (c, _) in certain_keys {
-                    for r in c {
-                        if seen_nodes.insert(r.node) {
-                            all.push(r);
-                        }
-                    }
+                    ambiguous(names)
                 }
-                return ambiguous(candidates(self, &all));
             }
-        } else if !certain.is_empty() {
-            let unsure = candidates(self, &unsure);
-            return found(certain, unsure);
-        }
-        let mut outer = self.outer(scope);
-        while let Some(of) = outer
-            && self.relations_at(of, at).is_ok_and(|r| r.is_empty())
-        {
-            outer = self.outer(of);
-        }
-        match (open.len(), outer) {
-            (0, Some(outer)) => {
-                if self.may_be_outer_alias(outer, at, column) {
-                    let relations = self.relations_at(outer, at).unwrap_or_default();
-                    let mut names = candidates(self, &relations);
-                    names.push("an alias of the query around".to_owned());
-                    return ambiguous(names);
-                }
-                self.unqualified(outer, at, None, column, fields)
-            }
-            (0, None) => Resolution::Unresolved(Unresolved::UnknownColumn {
-                column: column.to_owned(),
-            }),
-            (1, None) => found(open, Vec::new()),
-            // The column may be one of an outer query
-            (_, outer) => {
-                let mut names = candidates(self, &open);
-                if let Some(outer) = outer {
-                    let relations = self.relations_at(outer, at).unwrap_or_default();
-                    names.extend(candidates(self, &relations));
-                }
-                ambiguous(names)
-            }
-        }
+        })
     }
 
     /// The column an output passes on unchanged, by its relations. Spark takes outputs of one
     /// name which are the same column as one; an alias or a struct field makes a new one.
-    #[recursive::recursive]
     fn passed_on(&mut self, scope: ScopeId, index: usize) -> Option<(Vec<NodeId>, String)> {
-        if !self.spend(1) {
-            return None;
-        }
-        match self.outputs(scope)[index].origin.clone() {
-            Origin::Projection(projection) if self.ast.is(projection, Kind::Column) => {
-                let parts = self.ast.parts(projection).unwrap_or_default();
-                let parts: Vec<String> = parts
-                    .into_iter()
-                    .map(|part| self.ast.name(part).to_owned())
-                    .collect();
-                match self.resolve(scope, projection, Some(projection), &parts) {
-                    Resolution::Relations {
-                        relations,
-                        column,
-                        fields,
-                        unsure,
-                        ..
-                    } if fields.is_empty() && unsure.is_empty() => {
-                        Some((relations.iter().map(|r| r.node).collect(), column))
+        ferrosql_sql::helper::maybe_grow(|| {
+            if !self.spend(1) {
+                return None;
+            }
+            match self.outputs(scope)[index].origin.clone() {
+                Origin::Projection(projection) if self.ast.is(projection, Kind::Column) => {
+                    let parts = self.ast.parts(projection).unwrap_or_default();
+                    let parts: Vec<String> = parts
+                        .into_iter()
+                        .map(|part| self.ast.name(part).to_owned())
+                        .collect();
+                    match self.resolve(scope, projection, Some(projection), &parts) {
+                        Resolution::Relations {
+                            relations,
+                            column,
+                            fields,
+                            unsure,
+                            ..
+                        } if fields.is_empty() && unsure.is_empty() => {
+                            Some((relations.iter().map(|r| r.node).collect(), column))
+                        }
+                        _ => None,
                     }
-                    _ => None,
                 }
+                Origin::Star {
+                    source,
+                    column: Some(column),
+                    ..
+                } => {
+                    let relations = self.relations(scope).ok()?;
+                    let relation = relations.iter().find(|r| r.node == source)?;
+                    Some((vec![relation.node], column))
+                }
+                Origin::Position { index, .. } => {
+                    let left = *self.scopes[scope].set_operation_scopes.first()?;
+                    self.passed_on(left, index)
+                }
+                _ => None,
             }
-            Origin::Star {
-                source,
-                column: Some(column),
-                ..
-            } => {
-                let relations = self.relations(scope).ok()?;
-                let relation = relations.iter().find(|r| r.node == source)?;
-                Some((vec![relation.node], column))
-            }
-            Origin::Position { index, .. } => {
-                let left = *self.scopes[scope].set_operation_scopes.first()?;
-                self.passed_on(left, index)
-            }
-            _ => None,
-        }
+        })
     }
 
     /// Whether the outputs are all one column. Only a few are compared.
@@ -2142,16 +2152,17 @@ impl<'a, 'l> Analysis<'a, 'l> {
     }
 
     /// Whether the outputs have the same sources, in each query of a set operation.
-    #[recursive::recursive]
     fn alike(&mut self, scope: ScopeId, indexes: &[usize]) -> bool {
-        let key = (scope, indexes.to_vec());
-        self.work += indexes.len() / SCAN;
-        if let Some(&found) = self.alike.get(&key) {
-            return found;
-        }
-        let found = self.are_alike(scope, indexes);
-        self.alike.insert(key, found);
-        found
+        ferrosql_sql::helper::maybe_grow(|| {
+            let key = (scope, indexes.to_vec());
+            self.work += indexes.len() / SCAN;
+            if let Some(&found) = self.alike.get(&key) {
+                return found;
+            }
+            let found = self.are_alike(scope, indexes);
+            self.alike.insert(key, found);
+            found
+        })
     }
 
     fn are_alike(&mut self, scope: ScopeId, indexes: &[usize]) -> bool {
@@ -2175,43 +2186,44 @@ impl<'a, 'l> Analysis<'a, 'l> {
         last.is_none_or(|(i, relation)| !self.is_another(scope, i, relation))
     }
 
-    #[recursive::recursive]
     pub(crate) fn outputs(&mut self, scope: ScopeId) -> Rc<Outputs> {
-        if let Some(found) = self.outputs.get(&scope) {
-            return Rc::clone(found);
-        }
-        if self.exhausted() {
-            return Rc::default();
-        }
-        let query = self.scopes[scope].expression;
-        let outputs = if self.ast.is(query, Kind::SetOperation) {
-            self.set_outputs(scope)
-        } else if self.ast.is(query, Kind::Select) {
-            let mut outputs = Vec::new();
-            for (i, projection) in nodes(self.ast, query, "expressions")
-                .into_iter()
-                .enumerate()
+        ferrosql_sql::helper::maybe_grow(|| {
+            if let Some(found) = self.outputs.get(&scope) {
+                return Rc::clone(found);
+            }
+            if self.exhausted() {
+                return Rc::default();
+            }
+            let query = self.scopes[scope].expression;
+            let outputs = if self.ast.is(query, Kind::SetOperation) {
+                self.set_outputs(scope)
+            } else if self.ast.is(query, Kind::Select) {
+                let mut outputs = Vec::new();
+                for (i, projection) in nodes(self.ast, query, "expressions")
+                    .into_iter()
+                    .enumerate()
+                {
+                    self.projection_outputs(scope, i, projection, &mut outputs);
+                }
+                outputs
+            } else if self.ast.is(query, Kind::Subquery)
+                && let Some(&child) = self.scopes[scope].derived_table_scopes.first()
             {
-                self.projection_outputs(scope, i, projection, &mut outputs);
-            }
+                let outputs = self.outputs(child);
+                match self.spend(outputs.iter().map(Output::size).sum()) {
+                    true => outputs.to_vec(),
+                    false => Vec::new(),
+                }
+            } else {
+                vec![Output {
+                    name: "*".to_owned(),
+                    origin: Origin::Unsupported("this kind of query".to_owned()),
+                }]
+            };
+            let outputs = Rc::new(Outputs::new(outputs));
+            self.outputs.insert(scope, Rc::clone(&outputs));
             outputs
-        } else if self.ast.is(query, Kind::Subquery)
-            && let Some(&child) = self.scopes[scope].derived_table_scopes.first()
-        {
-            let outputs = self.outputs(child);
-            match self.spend(outputs.iter().map(Output::size).sum()) {
-                true => outputs.to_vec(),
-                false => Vec::new(),
-            }
-        } else {
-            vec![Output {
-                name: "*".to_owned(),
-                origin: Origin::Unsupported("this kind of query".to_owned()),
-            }]
-        };
-        let outputs = Rc::new(Outputs::new(outputs));
-        self.outputs.insert(scope, Rc::clone(&outputs));
-        outputs
+        })
     }
 
     /// Whether parentheses around the query of a relation add joins or a `PIVOT` to it. The scopes
@@ -2300,52 +2312,54 @@ impl<'a, 'l> Analysis<'a, 'l> {
 
     /// The [`Shape`] of a query, with its number. Operands of a set operation with the same shape
     /// line up column by column.
-    #[recursive::recursive]
     pub(super) fn shape(&mut self, scope: ScopeId) -> (usize, Rc<Shape>) {
-        if let Some(&left) = self.scopes[scope].set_operation_scopes.first() {
-            return self.shape(left);
-        }
-        if let Some(found) = self.shapes.get(&scope) {
-            return found.clone();
-        }
-        let relations = self.relations(scope).unwrap_or_default();
-        let outputs = self.outputs(scope);
-        let mut shape = vec![None; outputs.len()];
-        for &at in &outputs.open {
-            let token = match &outputs[at].origin {
-                Origin::Star { source, .. } => {
-                    self.work += relations.len() / SCAN;
-                    let Some(relation) = relations.iter().find(|r| r.node == *source) else {
-                        continue;
-                    };
-                    match relation.source {
-                        Source::Table(_) => self.describe(relation),
-                        // A derived table has the layout of what its own stars are over
-                        Source::Scope(child) => {
-                            let (_, inner) = self.shape(child);
-                            // This doubles at each level too
-                            let length = inner.iter().flatten().map(String::len).sum::<usize>();
-                            if !self.spend((length + inner.len()) / SCAN) {
-                                break;
+        ferrosql_sql::helper::maybe_grow(|| {
+            if let Some(&left) = self.scopes[scope].set_operation_scopes.first() {
+                return self.shape(left);
+            }
+            if let Some(found) = self.shapes.get(&scope) {
+                return found.clone();
+            }
+            let relations = self.relations(scope).unwrap_or_default();
+            let outputs = self.outputs(scope);
+            let mut shape = vec![None; outputs.len()];
+            for &at in &outputs.open {
+                let token = match &outputs[at].origin {
+                    Origin::Star { source, .. } => {
+                        self.work += relations.len() / SCAN;
+                        let Some(relation) = relations.iter().find(|r| r.node == *source) else {
+                            continue;
+                        };
+                        match relation.source {
+                            Source::Table(_) => self.describe(relation),
+                            // A derived table has the layout of what its own stars are over
+                            Source::Scope(child) => {
+                                let (_, inner) = self.shape(child);
+                                // This doubles at each level too
+                                let length = inner.iter().flatten().map(String::len).sum::<usize>();
+                                if !self.spend((length + inner.len()) / SCAN) {
+                                    break;
+                                }
+                                let inner =
+                                    inner.iter().map(|token| token.as_deref().unwrap_or(""));
+                                inner.collect::<Vec<_>>().join(",")
                             }
-                            let inner = inner.iter().map(|token| token.as_deref().unwrap_or(""));
-                            inner.collect::<Vec<_>>().join(",")
                         }
                     }
-                }
-                Origin::Ambiguous { candidates, .. } => {
-                    format!("?ambiguous:{}", candidates.join(","))
-                }
-                _ => continue,
-            };
-            self.work += size(&token);
-            shape[at] = Some(token);
-        }
-        let shape = Rc::new(shape);
-        let next = self.shape_ids.len();
-        let id = *self.shape_ids.entry(Rc::clone(&shape)).or_insert(next);
-        self.shapes.insert(scope, (id, Rc::clone(&shape)));
-        (id, shape)
+                    Origin::Ambiguous { candidates, .. } => {
+                        format!("?ambiguous:{}", candidates.join(","))
+                    }
+                    _ => continue,
+                };
+                self.work += size(&token);
+                shape[at] = Some(token);
+            }
+            let shape = Rc::new(shape);
+            let next = self.shape_ids.len();
+            let id = *self.shape_ids.entry(Rc::clone(&shape)).or_insert(next);
+            self.shapes.insert(scope, (id, Rc::clone(&shape)));
+            (id, shape)
+        })
     }
 
     /// The last key of a JSON path, which names an unaliased `variant:path`.
@@ -2653,7 +2667,7 @@ impl<'a, 'l> Analysis<'a, 'l> {
             };
             // Which are keys is not known then: the positions after a `*` are not relied on
             if outputs.iter().any(Output::is_open) {
-                return outputs.sort_by_key(|o| !o.is_open());
+                return ferrosql_sql::helper::stable_partition(outputs, Output::is_open);
             }
             let using = using.iter().map(|&key| self.ast.name(key).to_owned());
             let names: Vec<String> = match natural {
@@ -2720,7 +2734,7 @@ impl<'a, 'l> Analysis<'a, 'l> {
                     };
                     ordered_keys.push((pos, at));
                 }
-                ordered_keys.sort_by_key(|&(pos, _)| pos);
+                ferrosql_sql::helper::insertion_sort_by(&mut ordered_keys, |a, b| a.0.cmp(&b.0));
                 keys = ordered_keys.into_iter().map(|(_, at)| at).collect();
             }
             shown.retain(|at| !keys.contains(at));
@@ -2800,15 +2814,21 @@ impl<'a, 'l> Analysis<'a, 'l> {
                 *star && using.contains_key(&o.name)
             });
             if !natural && !behind {
-                sides.sort_by_key(|o| *using.get(&o.name).unwrap_or(&using.len()));
+                let default = using.len();
+                ferrosql_sql::helper::insertion_sort_by(sides, |a, b| {
+                    using
+                        .get(&a.name)
+                        .unwrap_or(&default)
+                        .cmp(using.get(&b.name).unwrap_or(&default))
+                });
                 continue;
             }
             // Which are keys is not known then: the positions after a `*` are not relied on
             if sides.iter().any(Output::is_open) {
-                sides.sort_by_key(|o| !o.is_open());
+                ferrosql_sql::helper::stable_partition(sides, Output::is_open);
                 continue;
             }
-            sides.sort_by_cached_key(|o| !(right.contains(&o.name) && left(o)));
+            ferrosql_sql::helper::stable_partition(sides, |o| right.contains(&o.name) && left(o));
         }
     }
 }
@@ -2982,23 +3002,24 @@ fn sure_names(ast: &Ast, pivot: NodeId) -> bool {
 
 /// Whether an `UNPIVOT` chooses columns by an expression, other than `COLUMNS(* EXCLUDE (..))`.
 fn unseen_values(ast: &Ast, pivot: NodeId) -> bool {
-    #[recursive::recursive]
     fn listed(ast: &Ast, node: NodeId) -> bool {
-        let this = || {
-            ast.child(node, "this")
-                .is_some_and(|this| listed(ast, this))
-        };
-        match ast[node].kind {
-            Kind::Column | Kind::Identifier => true,
-            Kind::Tuple => nodes(ast, node, "expressions")
-                .iter()
-                .all(|&e| listed(ast, e)),
-            Kind::PivotAlias | Kind::Alias | Kind::Columns => this(),
-            Kind::Star => ["replace", "rename", "ilike"]
-                .iter()
-                .all(|&arg| !ast.get(node, arg).truthy()),
-            _ => false,
-        }
+        ferrosql_sql::helper::maybe_grow(|| {
+            let this = || {
+                ast.child(node, "this")
+                    .is_some_and(|this| listed(ast, this))
+            };
+            match ast[node].kind {
+                Kind::Column | Kind::Identifier => true,
+                Kind::Tuple => nodes(ast, node, "expressions")
+                    .iter()
+                    .all(|&e| listed(ast, e)),
+                Kind::PivotAlias | Kind::Alias | Kind::Columns => this(),
+                Kind::Star => ["replace", "rename", "ilike"]
+                    .iter()
+                    .all(|&arg| !ast.get(node, arg).truthy()),
+                _ => false,
+            }
+        })
     }
     ast.unpivot(pivot)
         && nodes(ast, pivot, "fields")

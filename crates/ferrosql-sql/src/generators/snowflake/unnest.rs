@@ -272,26 +272,27 @@ pub(super) fn qualify_unnested_columns(ast: &mut Ast, expression: NodeId) -> Res
     Ok(expression)
 }
 
-#[recursive::recursive]
 fn columns_with_udtfs(ast: &Ast, expression: NodeId) -> Vec<NodeId> {
-    let mut found = Vec::new();
-    for node in walk_in_scope(ast, expression) {
-        if ast.is(node, Kind::Column) {
-            found.push(node);
-        }
-        // The walk yields a `FROM` or `JOIN` table function but not what is inside it
-        let skipped = node != expression
-            && ast.is(node, Kind::UDTF)
-            && ast[node].parent.is_some_and(|parent| {
-                ast.is_any(parent, &[Kind::From, Kind::Join]) || ast[node].kind == Kind::Lateral
-            });
-        if skipped {
-            for child in ast.iter_expressions(node) {
-                found.extend(columns_with_udtfs(ast, child));
+    ferrosql_base::helper::maybe_grow(|| {
+        let mut found = Vec::new();
+        for node in walk_in_scope(ast, expression) {
+            if ast.is(node, Kind::Column) {
+                found.push(node);
+            }
+            // The walk yields a `FROM` or `JOIN` table function but not what is inside it
+            let skipped = node != expression
+                && ast.is(node, Kind::UDTF)
+                && ast[node].parent.is_some_and(|parent| {
+                    ast.is_any(parent, &[Kind::From, Kind::Join]) || ast[node].kind == Kind::Lateral
+                });
+            if skipped {
+                for child in ast.iter_expressions(node) {
+                    found.extend(columns_with_udtfs(ast, child));
+                }
             }
         }
-    }
-    found
+        found
+    })
 }
 
 // py: generators/snowflake.py::_eliminate_dot_variant_lookup

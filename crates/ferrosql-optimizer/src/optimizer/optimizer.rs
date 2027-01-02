@@ -11,11 +11,12 @@ use super::normalize::{MAX_DISTANCE, normalize};
 use super::normalize_identifiers::normalize_identifiers;
 use super::optimize_joins::optimize_joins;
 use super::pushdown_predicates::pushdown_predicates;
-use super::pushdown_projections::pushdown_projections;
-use super::qualify::{self, qualify};
+use super::pushdown_projections::pushdown_projections_with_scopes;
+use super::qualify::{self, qualify_returning_order};
 use super::qualify_columns::{self, qualify_columns, quote_identifiers};
 use super::qualify_tables::{self, qualify_tables};
 use super::schema::MappingSchema;
+use super::scope::{ScopeId, Scopes};
 use super::simplify::simplify;
 use super::unnest_subqueries::unnest_subqueries;
 use crate::ast::{Ast, NodeId};
@@ -155,7 +156,14 @@ pub fn optimize(
         ..qualify_tables::Options::default()
     };
     let mut expression = expression;
-    for &rule in options.rules {
+    let mut pending_scopes: Option<(Scopes, Vec<ScopeId>)> = None;
+    for (idx, &rule) in options.rules.iter().enumerate() {
+        let reused_in = if rule == Rule::PushdownProjections {
+            pending_scopes.take()
+        } else {
+            pending_scopes = None;
+            None
+        };
         expression = match rule {
             Rule::Qualify => {
                 let arguments = qualify::Options {
@@ -167,9 +175,16 @@ pub fn optimize(
                     sql: options.sql,
                     ..qualify::Options::default()
                 };
-                qualify(ast, expression, dialect, schema, arguments)?
+                let (expr, reused) =
+                    qualify_returning_order(ast, expression, dialect, schema, arguments)?;
+                if options.rules.get(idx + 1) == Some(&Rule::PushdownProjections) {
+                    pending_scopes = reused;
+                }
+                expr
             }
-            Rule::PushdownProjections => pushdown_projections(ast, expression, None)?,
+            Rule::PushdownProjections => {
+                pushdown_projections_with_scopes(ast, expression, None, reused_in)?
+            }
             Rule::Normalize => normalize(ast, expression, false, MAX_DISTANCE)?,
             Rule::UnnestSubqueries => unnest_subqueries(ast, expression)?,
             Rule::PushdownPredicates => pushdown_predicates(ast, expression, dialect)?,

@@ -218,16 +218,17 @@ fn array(ast: &mut Ast, items: &[NodeId]) -> NodeId {
     make!(ast, Kind::Array, expressions = items)
 }
 
-#[recursive::recursive]
 pub(crate) fn int_value(ast: &Ast, id: NodeId) -> Option<i64> {
-    if ast.is(id, Kind::Neg) {
-        let this = ast.child(id, "this")?;
-        return int_value(ast, this).map(|value| -value);
-    }
-    if ast.is_string(id) || !ast.is(id, Kind::Literal) {
-        return None;
-    }
-    ast.this(id).as_str()?.parse().ok()
+    ferrosql_base::helper::maybe_grow(|| {
+        if ast.is(id, Kind::Neg) {
+            let this = ast.child(id, "this")?;
+            return int_value(ast, this).map(|value| -value);
+        }
+        if ast.is_string(id) || !ast.is(id, Kind::Literal) {
+            return None;
+        }
+        ast.this(id).as_str()?.parse().ok()
+    })
 }
 
 // py: generator.py::unsupported_args

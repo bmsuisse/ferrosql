@@ -1,8 +1,12 @@
-use super::isolate_table_selects::isolate_table_selects;
+use super::isolate_table_selects::isolate_table_selects_with_scopes;
 use super::normalize_identifiers::normalize_identifiers;
-use super::qualify_columns::{self, qualify_columns, quote_identifiers, validate_qualify_columns};
-use super::qualify_tables::{self, qualify_tables};
+use super::qualify_columns::{
+    self, qualify_columns_with_prebuilt, quote_identifiers, validate_qualify_columns,
+    validate_qualify_columns_with_scopes,
+};
+use super::qualify_tables::{self, qualify_tables_with_scopes};
 use super::schema::MappingSchema;
+use super::scope::{ScopeId, Scopes};
 use crate::ast::{Ast, NodeId};
 use crate::dialects::Dialect;
 use crate::errors::SqlglotError;
@@ -58,11 +62,42 @@ pub fn qualify(
     expression: NodeId,
     dialect: &Dialect,
     schema: &mut MappingSchema,
-    mut options: Options<'_>,
+    options: Options<'_>,
 ) -> Result<NodeId, SqlglotError> {
+    Ok(qualify_with_scopes(ast, expression, dialect, schema, options)?.0)
+}
+
+#[doc(hidden)]
+pub fn qualify_with_scopes(
+    ast: &mut Ast,
+    expression: NodeId,
+    dialect: &Dialect,
+    schema: &mut MappingSchema,
+    options: Options<'_>,
+) -> Result<(NodeId, Option<(Scopes, ScopeId)>), SqlglotError> {
+    let (expr, scopes) = qualify_returning_order(ast, expression, dialect, schema, options)?;
+    let root = scopes.and_then(|(scopes, order)| {
+        let root = *order.last()?;
+        (scopes[root].parent.is_none() && scopes[root].expression == expr).then_some((scopes, root))
+    });
+    Ok((expr, root))
+}
+
+#[doc(hidden)]
+pub type ScopeOrder = (Scopes, Vec<ScopeId>);
+
+#[doc(hidden)]
+pub fn qualify_returning_order(
+    ast: &mut Ast,
+    expression: NodeId,
+    dialect: &Dialect,
+    schema: &mut MappingSchema,
+    mut options: Options<'_>,
+) -> Result<(NodeId, Option<ScopeOrder>), SqlglotError> {
     let tables = std::mem::take(&mut options.tables);
-    let expression = qualify_names(ast, expression, dialect, tables)?;
-    qualify_rest(ast, expression, dialect, schema, options)
+    let expression = normalize_identifiers(ast, expression, dialect, true);
+    let (expression, reused) = qualify_tables_with_scopes(ast, expression, dialect, tables)?;
+    qualify_rest_returning_order_with_scopes(ast, expression, dialect, schema, options, reused)
 }
 
 /// The steps of [`qualify`] up to the point where every table has been passed to `on_qualify`.
@@ -74,29 +109,59 @@ pub fn qualify_names(
     options: qualify_tables::Options<'_>,
 ) -> Result<NodeId, SqlglotError> {
     let expression = normalize_identifiers(ast, expression, dialect, true);
-    qualify_tables(ast, expression, dialect, options)
+    qualify_tables_with_scopes(ast, expression, dialect, options).map(|(e, _)| e)
 }
 
 /// The steps of [`qualify`] after [`qualify_names`]; `options.tables` is not read.
 // py: optimizer/qualify.py::qualify
 pub fn qualify_rest(
     ast: &mut Ast,
-    mut expression: NodeId,
+    expression: NodeId,
     dialect: &Dialect,
     schema: &mut MappingSchema,
     options: Options<'_>,
 ) -> Result<NodeId, SqlglotError> {
+    Ok(
+        qualify_rest_returning_order_with_scopes(ast, expression, dialect, schema, options, None)?
+            .0,
+    )
+}
+
+fn qualify_rest_returning_order_with_scopes(
+    ast: &mut Ast,
+    mut expression: NodeId,
+    dialect: &Dialect,
+    schema: &mut MappingSchema,
+    options: Options<'_>,
+    mut reused: Option<ScopeOrder>,
+) -> Result<(NodeId, Option<ScopeOrder>), SqlglotError> {
     if options.isolate_tables {
-        expression = isolate_table_selects(ast, expression, schema)?;
+        let (expr, next) = isolate_table_selects_with_scopes(ast, expression, schema, reused)?;
+        expression = expr;
+        reused = next;
     }
     if options.qualify_columns {
-        expression = qualify_columns(ast, expression, schema, options.columns)?;
+        let (expr, next) =
+            qualify_columns_with_prebuilt(ast, expression, schema, options.columns, reused)?;
+        expression = expr;
+        reused = next;
+    } else {
+        reused = None;
     }
     if options.quote_identifiers {
         expression = quote_identifiers(ast, expression, dialect, options.identify);
     }
     if options.validate_qualify_columns {
-        validate_qualify_columns(ast, expression, options.sql)?;
+        if let Some((ref mut scopes, ref order)) = reused {
+            validate_qualify_columns_with_scopes(ast, expression, scopes, order, options.sql)?;
+        } else {
+            validate_qualify_columns(ast, expression, options.sql)?;
+        }
     }
-    Ok(expression)
+    let reused = reused.filter(|(scopes, order)| {
+        order.last().is_some_and(|&root| {
+            scopes[root].parent.is_none() && scopes[root].expression == expression
+        })
+    });
+    Ok((expression, reused))
 }

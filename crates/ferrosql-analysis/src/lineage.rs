@@ -10,7 +10,7 @@ use crate::expressions::Name;
 use crate::generator::GeneratorOptions;
 use crate::helper::split_num_words;
 use crate::optimizer::normalize_identifiers::normalize_identifiers;
-use crate::optimizer::qualify::{self, qualify};
+use crate::optimizer::qualify;
 use crate::optimizer::schema::MappingSchema;
 use crate::optimizer::scope::{
     ScopeId, ScopeType, Scopes, Source, build_scope, expr_error, find_all_in_scope,
@@ -201,12 +201,25 @@ fn build(
         }
         expression = expand(ast, expression, &sources, dialect, 0)?;
     }
-    if !options.qualified {
-        expression = qualify(ast, expression, dialect, schema, options.qualify)?;
-    }
     let fail = |message: &str| SqlglotError::Other(message.to_owned());
-    let (scopes, root) = build_scope(ast, expression)?
-        .ok_or_else(|| fail("Cannot build lineage, sql must be SELECT"))?;
+    let reused = if !options.qualified {
+        let (expr, scopes) = ferrosql_sql::optimizer::qualify::qualify_with_scopes(
+            ast,
+            expression,
+            dialect,
+            schema,
+            options.qualify,
+        )?;
+        expression = expr;
+        scopes
+    } else {
+        None
+    };
+    let (scopes, root) = match reused {
+        Some(found) => found,
+        None => build_scope(ast, expression)?
+            .ok_or_else(|| fail("Cannot build lineage, sql must be SELECT"))?,
+    };
     let selectable = scopes[root].expression;
     if !ast.is(selectable, Kind::Selectable) {
         return Err(fail("Cannot build lineage, sql must be a query"));
@@ -335,7 +348,6 @@ fn expand(
     }
 }
 
-#[recursive::recursive]
 fn expand_table(
     ast: &mut Ast,
     node: NodeId,
@@ -343,19 +355,21 @@ fn expand_table(
     dialect: &Dialect,
     depth: usize,
 ) -> Res<NodeId> {
-    let name = normalize_table_name(ast, node, dialect)?;
-    let Some(&(_, source)) = sources.iter().rev().find(|(known, _)| *known == name) else {
-        return Ok(node);
-    };
-    let alias = match ast.alias(node) {
-        "" => name.clone(),
-        alias => alias.to_owned(),
-    };
-    let subquery = ast
-        .subquery(source, Some(Name::Str(&alias)), true)
-        .map_err(expr_error)?;
-    ast[subquery].comments = vec![format!("source: {name}")];
-    expand(ast, subquery, sources, dialect, depth + 1)
+    ferrosql_sql::helper::maybe_grow(|| {
+        let name = normalize_table_name(ast, node, dialect)?;
+        let Some(&(_, source)) = sources.iter().rev().find(|(known, _)| *known == name) else {
+            return Ok(node);
+        };
+        let alias = match ast.alias(node) {
+            "" => name.clone(),
+            alias => alias.to_owned(),
+        };
+        let subquery = ast
+            .subquery(source, Some(Name::Str(&alias)), true)
+            .map_err(expr_error)?;
+        ast[subquery].comments = vec![format!("source: {name}")];
+        expand(ast, subquery, sources, dialect, depth + 1)
+    })
 }
 
 /// A column by name, or by position in a branch of a set operation.
@@ -984,126 +998,128 @@ pub(crate) fn pivot_column_mapping(ast: &Ast, pivot: NodeId) -> Res<Mapping> {
 /// The projections which name the columns of `query`: those of the leftmost operand of a set
 /// operation, and where it or a set operation below matches `BY NAME`, the others of its right
 /// operand.
-#[recursive::recursive]
 fn output_projections(ast: &mut Ast, query: NodeId) -> Res<Vec<NodeId>> {
-    let query = ast.unnest(query);
-    if !ast.is(query, Kind::SetOperation) {
-        return ast.selects(query).map_err(expr_error);
-    }
-    let (Some(left), Some(right)) = (ast.child(query, "this"), ast.child(query, "expression"))
-    else {
-        return ast.selects(query).map_err(expr_error);
-    };
-    let mut found = output_projections(ast, left)?;
-    if !ast.get(query, "by_name").truthy() {
-        return Ok(found);
-    }
-    let right = output_projections(ast, right)?;
-    let mut names: HashSet<&str> = found.iter().map(|&s| ast.alias_or_name(s)).collect();
-    let more: Vec<_> = right
-        .into_iter()
-        .filter(|&select| names.insert(ast.alias_or_name(select)))
-        .collect();
-    found.extend(more);
-    Ok(found)
+    ferrosql_sql::helper::maybe_grow(|| {
+        let query = ast.unnest(query);
+        if !ast.is(query, Kind::SetOperation) {
+            return ast.selects(query).map_err(expr_error);
+        }
+        let (Some(left), Some(right)) = (ast.child(query, "this"), ast.child(query, "expression"))
+        else {
+            return ast.selects(query).map_err(expr_error);
+        };
+        let mut found = output_projections(ast, left)?;
+        if !ast.get(query, "by_name").truthy() {
+            return Ok(found);
+        }
+        let right = output_projections(ast, right)?;
+        let mut names: HashSet<&str> = found.iter().map(|&s| ast.alias_or_name(s)).collect();
+        let more: Vec<_> = right
+            .into_iter()
+            .filter(|&select| names.insert(ast.alias_or_name(select)))
+            .collect();
+        found.extend(more);
+        Ok(found)
+    })
 }
 
 // py: lineage.py::to_node
-#[recursive::recursive]
 fn to_node(builder: &mut Builder<'_>, mut step: Step) -> Res<usize> {
-    let expression = builder.scopes[step.scope].expression;
-    if builder.ast.is(expression, Kind::Subquery) {
-        // A parenthesized query exposes the projections of its inner derived table.
-        let inner = builder.ast.unnest(expression);
-        let children = &builder.scopes[step.scope].derived_table_scopes;
-        if let Some(&child) = children
-            .iter()
-            .find(|child| builder.scopes[**child].expression == inner)
-        {
-            step.scope = child;
-        }
-    }
-    let key = (
-        step.column.clone(),
-        step.scope,
-        step.scope_name.clone(),
-        step.source_name.clone(),
-        step.reference_node_name.clone(),
-    );
-    if let Some(&cached) = builder.cache.get(&key) {
-        builder.link(step.upstream, cached);
-        return Ok(cached);
-    }
-
-    // The select clause the column comes from: a named one, or a `*`.
-    let query = builder.scopes[step.scope].expression;
-    let projections = builder.selects(query)?;
-    let select = match &step.column {
-        Column::Index(index) => match projections.get(*index) {
-            Some(&select) => select,
-            None => {
-                let options = GeneratorOptions::default();
-                let sql = builder.dialect.generate(builder.ast, query, options)?;
-                return Err(SqlglotError::Other(format!(
-                    "Cannot find column's source with index {index} in query: {sql}"
-                )));
-            }
-        },
-        Column::Name(name) => {
-            let found = projections
+    ferrosql_sql::helper::maybe_grow(|| {
+        let expression = builder.scopes[step.scope].expression;
+        if builder.ast.is(expression, Kind::Subquery) {
+            // A parenthesized query exposes the projections of its inner derived table.
+            let inner = builder.ast.unnest(expression);
+            let children = &builder.scopes[step.scope].derived_table_scopes;
+            if let Some(&child) = children
                 .iter()
-                .copied()
-                .find(|&s| builder.ast.alias_or_name(s) == name);
-            match found {
-                Some(select) => select,
-                None if builder.ast.is_star(query) => builder.ast.create(Kind::Star, []),
-                None => query,
+                .find(|child| builder.scopes[**child].expression == inner)
+            {
+                step.scope = child;
             }
         }
-    };
-
-    if builder.ast.is(query, Kind::SetOperation) {
-        return builder.set_operation(step, key, select);
-    }
-
-    let trim = builder.trim_selects && builder.ast.is(query, Kind::Select);
-    // A select which is the query itself ends up inside its copy, which therefore can't wait
-    let defer = trim && builder.deferred.is_some() && select != query;
-    let source = if trim && !defer {
-        builder.flush()?;
-        trim_source(builder.ast, query, select)?
-    } else {
-        query
-    };
-    let name = match &step.scope_name {
-        Some(scope) if !scope.is_empty() => format!("{scope}.{}", step.column),
-        _ => step.column.to_string(),
-    };
-    let node = builder.push(name, select, source, &step);
-    if defer && let Some(nodes) = &mut builder.deferred {
-        nodes.push(node);
-    }
-    builder.link(step.upstream, node);
-    builder.follow_subqueries(node, step.scope, select)?;
-
-    // A star takes every source of the scope
-    if builder.ast.is(select, Kind::Star) {
-        for (_, source) in builder.scopes[step.scope].sources.0.clone() {
-            let expression = match source {
-                Source::Scope(scope) => builder.scopes[scope].expression,
-                Source::Table(table) => table,
-            };
-            let name = builder.sql_without_comments(select)?;
-            builder.leaf(node, name, expression);
+        let key = (
+            step.column.clone(),
+            step.scope,
+            step.scope_name.clone(),
+            step.source_name.clone(),
+            step.reference_node_name.clone(),
+        );
+        if let Some(&cached) = builder.cache.get(&key) {
+            builder.link(step.upstream, cached);
+            return Ok(cached);
         }
-    }
 
-    let columns = builder.source_columns(select, source);
-    let context = builder.context(node, step, source)?;
-    builder.follow_columns(context, columns)?;
-    builder.cache.insert(key, node);
-    builder.finished.push(node);
-    Ok(node)
+        // The select clause the column comes from: a named one, or a `*`.
+        let query = builder.scopes[step.scope].expression;
+        let projections = builder.selects(query)?;
+        let select = match &step.column {
+            Column::Index(index) => match projections.get(*index) {
+                Some(&select) => select,
+                None => {
+                    let options = GeneratorOptions::default();
+                    let sql = builder.dialect.generate(builder.ast, query, options)?;
+                    return Err(SqlglotError::Other(format!(
+                        "Cannot find column's source with index {index} in query: {sql}"
+                    )));
+                }
+            },
+            Column::Name(name) => {
+                let found = projections
+                    .iter()
+                    .copied()
+                    .find(|&s| builder.ast.alias_or_name(s) == name);
+                match found {
+                    Some(select) => select,
+                    None if builder.ast.is_star(query) => builder.ast.create(Kind::Star, []),
+                    None => query,
+                }
+            }
+        };
+
+        if builder.ast.is(query, Kind::SetOperation) {
+            return builder.set_operation(step, key, select);
+        }
+
+        let trim = builder.trim_selects && builder.ast.is(query, Kind::Select);
+        // A select which is the query itself ends up inside its copy, which therefore can't wait
+        let defer = trim && builder.deferred.is_some() && select != query;
+        let source = if trim && !defer {
+            builder.flush()?;
+            trim_source(builder.ast, query, select)?
+        } else {
+            query
+        };
+        let name = match &step.scope_name {
+            Some(scope) if !scope.is_empty() => format!("{scope}.{}", step.column),
+            _ => step.column.to_string(),
+        };
+        let node = builder.push(name, select, source, &step);
+        if defer && let Some(nodes) = &mut builder.deferred {
+            nodes.push(node);
+        }
+        builder.link(step.upstream, node);
+        builder.follow_subqueries(node, step.scope, select)?;
+
+        // A star takes every source of the scope
+        if builder.ast.is(select, Kind::Star) {
+            for (_, source) in builder.scopes[step.scope].sources.0.clone() {
+                let expression = match source {
+                    Source::Scope(scope) => builder.scopes[scope].expression,
+                    Source::Table(table) => table,
+                };
+                let name = builder.sql_without_comments(select)?;
+                builder.leaf(node, name, expression);
+            }
+        }
+
+        let columns = builder.source_columns(select, source);
+        let context = builder.context(node, step, source)?;
+        builder.follow_columns(context, columns)?;
+        builder.cache.insert(key, node);
+        builder.finished.push(node);
+        Ok(node)
+    })
 }
 
 /// The `source` of a step through the select `query`: a copy of it which projects `select` alone.

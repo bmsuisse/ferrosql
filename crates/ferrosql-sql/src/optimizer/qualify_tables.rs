@@ -1,6 +1,7 @@
 use crate::trie::{FastMap as HashMap, FastSet as HashSet};
 
 use super::normalize_identifiers::{normalize_identifier, normalize_identifiers};
+use super::qualify_columns::QualifiedScopes;
 use super::scope::{Dict, ScopeId, ScopeType, Scopes, Source, expr_error, traverse_scope};
 use crate::ast::{Ast, Kind, NodeId, Value};
 use crate::dialects::Dialect;
@@ -97,26 +98,33 @@ impl<F: FnMut() -> String> Aliases<'_, F> {
 /// DuckDB's `FROM a JOIN b SELECT` parses with the joins on the table, and a ClickHouse setting's
 /// name parses as a column; one walk finds both so ordinary queries scan the tree once.
 fn prepare_tree(ast: &mut Ast, expression: NodeId) {
+    let has_joins = ast.may_hold(Kind::Join);
     let mut from_first = Vec::new();
     let mut settings = Vec::new();
     for node in ast.walk(expression, true) {
-        if ast.is(node, Kind::Select) {
-            if ast
-                .child(node, "from_")
-                .and_then(|from| ast.child(from, "this"))
-                .is_some_and(|table| ast.is(table, Kind::Table) && ast.get(table, "joins").truthy())
-            {
-                from_first.push(node);
+        match ast[node].kind {
+            Kind::Select if has_joins => {
+                if ast
+                    .child(node, "from_")
+                    .and_then(|from| ast.child(from, "this"))
+                    .is_some_and(|table| {
+                        ast.is(table, Kind::Table) && ast.get(table, "joins").truthy()
+                    })
+                {
+                    from_first.push(node);
+                }
             }
-        } else if ast.is(node, Kind::Column)
-            && ast.text(node, "table").is_empty()
-            && ast[node].parent.is_some_and(|eq| {
-                ast.is(eq, Kind::EQ)
-                    && ast[eq].arg_key.as_deref() == Some("settings")
-                    && ast[node].arg_key.as_deref() == Some("this")
-            })
-        {
-            settings.push(node);
+            Kind::Column
+                if ast.text(node, "table").is_empty()
+                    && ast[node].parent.is_some_and(|eq| {
+                        ast.is(eq, Kind::EQ)
+                            && ast[eq].arg_key.as_deref() == Some("settings")
+                            && ast[node].arg_key.as_deref() == Some("this")
+                    }) =>
+            {
+                settings.push(node);
+            }
+            _ => {}
         }
     }
     for select in from_first {
@@ -192,8 +200,17 @@ pub fn qualify_tables(
     ast: &mut Ast,
     expression: NodeId,
     dialect: &Dialect,
-    mut options: Options<'_>,
+    options: Options<'_>,
 ) -> Res<NodeId> {
+    Ok(qualify_tables_with_scopes(ast, expression, dialect, options)?.0)
+}
+
+pub(crate) fn qualify_tables_with_scopes(
+    ast: &mut Ast,
+    expression: NodeId,
+    dialect: &Dialect,
+    mut options: Options<'_>,
+) -> Res<(NodeId, Option<QualifiedScopes>)> {
     let qualifier = |ast: &mut Ast, name: Option<&str>| -> Res<Option<NodeId>> {
         let Some(name) = name.filter(|name| !name.is_empty()) else {
             return Ok(None);
@@ -227,6 +244,9 @@ pub fn qualify_tables(
         }
     };
 
+    let mut reusable = !options.canonicalize_table_aliases
+        && options.on_qualify.is_none()
+        && !((db.is_some() || catalog.is_some()) && !ast.is(expression, Kind::Query));
     if (db.is_some() || catalog.is_some()) && !ast.is(expression, Kind::Query) {
         let ctes: Vec<String> = match ast.child(expression, "with_") {
             Some(with) => ast
@@ -287,31 +307,55 @@ pub fn qualify_tables(
         next,
         canonical: HashMap::default(),
     };
-    for scope in order {
+    for &scope in &order {
         let parent = scopes[scope].parent;
-        let local_columns = scopes.local_columns(ast, scope)?;
+        let needs_local_columns = aliases.canonicalize
+            || scopes[scope].sources.0.iter().any(|(_, source)| {
+                matches!(
+                    source,
+                    Source::Table(t)
+                        if ast.child(*t, "db").is_some()
+                            || ast.child(*t, "catalog").is_some()
+                            || ast.name(*t).contains('.')
+                )
+            });
+        let local_columns = if needs_local_columns {
+            reusable = false;
+            scopes.local_columns(ast, scope)?
+        } else {
+            Vec::new()
+        };
         aliases.canonical.clear();
 
-        unwrap_queries(ast, &mut scopes, scope);
+        if unwrap_queries(ast, &mut scopes, scope) {
+            reusable = false;
+        }
 
         for derived in scopes.collected(ast, scope).derived_tables.clone() {
             if let Some(name) = aliases.set(ast, derived, None, false, &[])? {
                 // py: optimizer/scope.py::Scope.rename_source
                 scopes[scope].rename_source("", &name);
+                reusable = false;
             }
             if let Some(pivot) = last_pivot(ast, derived) {
                 aliases.set(ast, pivot, None, false, &[])?;
+                reusable = false;
             }
         }
 
         let mut table_aliases: Dict<NodeId> = Dict::default();
-        // Hashed: a scan per source is cubic over a long list of CTEs
-        let inherited: HashMap<String, Source> = parent
-            .map(|parent| scopes[parent].sources.0.iter().cloned().collect())
-            .unwrap_or_default();
+        // Hash only large parent source lists; small lists scan faster than allocating a map.
+        let inherited: Option<HashMap<String, Source>> = parent
+            .filter(|&p| scopes[p].sources.0.len() > 16)
+            .map(|p| scopes[p].sources.0.iter().cloned().collect());
         for (mut name, source) in scopes[scope].sources.0.clone() {
             // A source can be in many scopes: the outermost one handles it
-            if inherited.get(&name) == Some(&source) {
+            let is_inherited = match (&inherited, parent) {
+                (Some(map), _) => map.get(&name) == Some(&source),
+                (None, Some(p)) => scopes[p].sources.get(&name) == Some(&source),
+                (None, None) => false,
+            };
+            if is_inherited {
                 continue;
             }
             match source {
@@ -321,6 +365,7 @@ pub fn qualify_tables(
                     let pivot = last_pivot(ast, table);
                     if pivot.is_some() {
                         name = ast.name(table).to_owned();
+                        reusable = false;
                     }
                     let table_alias = ast.child(table, "alias");
                     let had_name = table_alias.is_some_and(|a| !ast.name(a).is_empty());
@@ -329,6 +374,7 @@ pub fn qualify_tables(
                         .child(table, "this")
                         .filter(|this| ast.is(*this, Kind::Func))
                     {
+                        reusable = false;
                         let defaults = default_function_columns(dialect, ast[this].kind);
                         match table_alias {
                             None => {
@@ -368,21 +414,36 @@ pub fn qualify_tables(
                         }
                     }
 
-                    let target = match name.is_empty() {
+                    let orig_empty = name.is_empty();
+                    let target = match orig_empty {
                         true => ast.name(table).to_owned(),
                         false => name,
                     };
-                    aliases.set(ast, table, Some(&target), true, &columns)?;
-
-                    let parts = ast.parts(table).map_err(expr_error)?;
-                    let parts: Vec<&str> = parts.iter().map(|&p| ast.name(p)).collect();
-                    let fqn = parts.join(".");
-                    if (!had_name || !table_aliases.contains(&fqn))
-                        && let Some(alias) = ast.child(table, "alias")
-                        && let Some(this) = ast.child(alias, "this")
+                    let table_name_matches = ast.name(table) == target;
+                    if let Some(new_name) =
+                        aliases.set(ast, table, Some(&target), true, &columns)?
+                        && (orig_empty
+                            || !columns.is_empty()
+                            || !table_name_matches
+                            || new_name != target)
                     {
-                        let copy = ast.copy(this);
-                        table_aliases.set(&fqn, copy);
+                        reusable = false;
+                    }
+
+                    if ast.child(table, "db").is_some()
+                        || ast.child(table, "catalog").is_some()
+                        || ast.name(table).contains('.')
+                    {
+                        let parts = ast.parts(table).map_err(expr_error)?;
+                        let parts: Vec<&str> = parts.iter().map(|&p| ast.name(p)).collect();
+                        let fqn = parts.join(".");
+                        if (!had_name || !table_aliases.contains(&fqn))
+                            && let Some(alias) = ast.child(table, "alias")
+                            && let Some(this) = ast.child(alias, "this")
+                        {
+                            let copy = ast.copy(this);
+                            table_aliases.set(&fqn, copy);
+                        }
                     }
 
                     if let Some(pivot) = pivot {
@@ -396,6 +457,9 @@ pub fn qualify_tables(
                     }
 
                     if real {
+                        if db.is_some() || catalog.is_some() {
+                            reusable = false;
+                        }
                         qualify(ast, table);
                         if let Some(on_qualify) = options.on_qualify.as_mut() {
                             on_qualify(ast, table);
@@ -403,6 +467,7 @@ pub fn qualify_tables(
                     }
                 }
                 Source::Scope(child) if scopes[child].scope_type == ScopeType::Udtf => {
+                    reusable = false;
                     let udtf = udtf_source(ast, scopes[child].expression);
                     aliases.set(ast, udtf, None, false, &[])?;
                     set_udtf_columns(ast, udtf, dialect)?;
@@ -415,6 +480,7 @@ pub fn qualify_tables(
         for udtf in scopes[scope].udtf_scopes.clone() {
             let expression = scopes[udtf].expression;
             if ast.is(expression, Kind::VectorSearch) {
+                reusable = false;
                 let search = udtf_source(ast, expression);
                 if ast.alias(search).is_empty() {
                     aliases.set(ast, search, None, false, &[])?;
@@ -432,42 +498,53 @@ pub fn qualify_tables(
                     .is_some_and(|p| ast.is_any(p, &[Kind::From, Kind::Join]))
             {
                 let target = ast.name(table).to_owned();
-                aliases.set(ast, table, Some(&target), false, &[])?;
+                if let Some(new_name) = aliases.set(ast, table, Some(&target), false, &[])?
+                    && new_name != target
+                {
+                    reusable = false;
+                }
             }
         }
 
-        for column in local_columns {
-            if !ast.text(column, "db").is_empty() {
-                let parts = ast.parts(column).map_err(expr_error)?;
-                let parts: Vec<&str> = parts[..parts.len().saturating_sub(1)]
-                    .iter()
-                    .map(|&p| ast.name(p))
-                    .collect();
-                if let Some(&table_alias) = table_aliases.get(&parts.join(".")) {
-                    for key in ["table", "db", "catalog"] {
-                        ast.set(column, key, Value::None);
+        if !local_columns.is_empty()
+            && (!table_aliases.0.is_empty() || !aliases.canonical.is_empty())
+        {
+            for column in local_columns {
+                if !ast.text(column, "db").is_empty() {
+                    let parts = ast.parts(column).map_err(expr_error)?;
+                    let parts: Vec<&str> = parts[..parts.len().saturating_sub(1)]
+                        .iter()
+                        .map(|&p| ast.name(p))
+                        .collect();
+                    if let Some(&table_alias) = table_aliases.get(&parts.join(".")) {
+                        reusable = false;
+                        for key in ["table", "db", "catalog"] {
+                            ast.set(column, key, Value::None);
+                        }
+                        let copy = ast.copy(table_alias);
+                        ast.set(column, "table", copy);
                     }
-                    let copy = ast.copy(table_alias);
-                    ast.set(column, "table", copy);
-                }
-            } else {
-                // e.g. t.c becomes _0.c when t is aliased to _0
-                let table = ast.text(column, "table");
-                if let Some(canonical) = aliases.canonical.get(table)
-                    && !table.is_empty()
-                    && canonical != table
-                {
-                    let identifier = ast.identifier(canonical, None);
-                    ast.set(column, "table", identifier);
+                } else {
+                    // e.g. t.c becomes _0.c when t is aliased to _0
+                    let table = ast.text(column, "table");
+                    if let Some(canonical) = aliases.canonical.get(table)
+                        && !table.is_empty()
+                        && canonical != table
+                    {
+                        reusable = false;
+                        let identifier = ast.identifier(canonical, None);
+                        ast.set(column, "table", identifier);
+                    }
                 }
             }
         }
     }
-    Ok(expression)
+    Ok((expression, reusable.then_some((scopes, order))))
 }
 
 /// Drops the parentheses around subqueries which are not derived tables.
-fn unwrap_queries(ast: &mut Ast, scopes: &mut Scopes, scope: ScopeId) {
+fn unwrap_queries(ast: &mut Ast, scopes: &mut Scopes, scope: ScopeId) -> bool {
+    let mut changed = false;
     let mut queries = scopes.collected(ast, scope).subqueries.clone();
     let expression = scopes[scope].expression;
     // Wrappers around a query fragment of DML or DDL belong to no scope
@@ -490,10 +567,13 @@ fn unwrap_queries(ast: &mut Ast, scopes: &mut Scopes, scope: ScopeId) {
         if parent.is_some_and(|p| ast.is(p, Kind::Create)) && unwrapped != subquery {
             // A function body may need its parentheses, e.g. `... AS ((SELECT 1))`
             ast.set(unwrapped, "this", subquery);
+            changed = true;
         } else if unwrapped != subquery {
             ast.replace(unwrapped, subquery);
+            changed = true;
         }
     }
+    changed
 }
 
 fn last_pivot(ast: &Ast, id: NodeId) -> Option<NodeId> {

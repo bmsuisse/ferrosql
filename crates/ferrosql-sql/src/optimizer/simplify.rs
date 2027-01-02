@@ -1,7 +1,8 @@
 use crate::ast::nodes;
+use crate::trie::{FastMap, FastSet};
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
+use std::collections::VecDeque;
 use std::fmt::Write as _;
 
 use super::annotate_types::TypeAnnotator;
@@ -394,6 +395,9 @@ fn regroups_inexactly(ast: &Ast, parent: NodeId, this: NodeId) -> bool {
 
 /// DuckDB and Postgres read `~a * b` as `~(a * b)`, so under arithmetic `~` stays wrapped.
 fn holds_bitwise_not(ast: &Ast, parent: Option<NodeId>, node: NodeId) -> bool {
+    if !ast.may_hold(Kind::BitwiseNot) {
+        return false;
+    }
     let arithmetic = [
         Kind::Add,
         Kind::Sub,
@@ -732,46 +736,47 @@ fn cast_value(ast: &Ast, value: DateValue, to: Option<NodeId>) -> Option<Tempora
 }
 
 // py: optimizer/simplify.py::extract_date
-#[recursive::recursive]
 fn extract_date_for(ast: &Ast, cast: NodeId, for_comparison: bool) -> Option<Temporal> {
-    let to = if ast.is(cast, Kind::Cast) {
-        Some(ast.child(cast, "to")?)
-    } else if ast.is(cast, Kind::TsOrDsToDate) && !ast.get(cast, "format").truthy() {
-        None
-    } else {
-        return None;
-    };
+    ferrosql_base::helper::maybe_grow(|| {
+        let to = if ast.is(cast, Kind::Cast) {
+            Some(ast.child(cast, "to")?)
+        } else if ast.is(cast, Kind::TsOrDsToDate) && !ast.get(cast, "format").truthy() {
+            None
+        } else {
+            return None;
+        };
 
-    // Let the database round the timestamp before taking the date
-    if to.is_some_and(|to| !ast.expressions(to).is_empty()) {
-        return None;
-    }
-    if for_comparison {
-        if !ast.is_type(cast, &COMPARABLE_TEMPORAL_TYPES) {
+        // Let the database round the timestamp before taking the date
+        if to.is_some_and(|to| !ast.expressions(to).is_empty()) {
             return None;
         }
-    } else if to.is_some_and(|to| {
-        ast.is_type(
-            to,
-            &[DType::TIMESTAMPS, DType::TIMESTAMPMS, DType::TIMESTAMPNS],
-        )
-    }) {
-        return None;
-    }
-
-    let this = ast.child(cast, "this")?;
-    let value = if ast.is(this, Kind::Literal) {
-        DateValue::Text(ast.name(this))
-    } else if ast.is_any(this, &[Kind::Cast, Kind::TsOrDsToDate]) {
-        // The local date and time of a zoned timestamp depend on the session time zone
-        if ast.is_type(this, &[DType::TIMESTAMPTZ, DType::TIMESTAMPLTZ]) {
+        if for_comparison {
+            if !ast.is_type(cast, &COMPARABLE_TEMPORAL_TYPES) {
+                return None;
+            }
+        } else if to.is_some_and(|to| {
+            ast.is_type(
+                to,
+                &[DType::TIMESTAMPS, DType::TIMESTAMPMS, DType::TIMESTAMPNS],
+            )
+        }) {
             return None;
         }
-        DateValue::Temporal(extract_date_for(ast, this, for_comparison)?)
-    } else {
-        return None;
-    };
-    cast_value(ast, value, to)
+
+        let this = ast.child(cast, "this")?;
+        let value = if ast.is(this, Kind::Literal) {
+            DateValue::Text(ast.name(this))
+        } else if ast.is_any(this, &[Kind::Cast, Kind::TsOrDsToDate]) {
+            // The local date and time of a zoned timestamp depend on the session time zone
+            if ast.is_type(this, &[DType::TIMESTAMPTZ, DType::TIMESTAMPLTZ]) {
+                return None;
+            }
+            DateValue::Temporal(extract_date_for(ast, this, for_comparison)?)
+        } else {
+            return None;
+        };
+        cast_value(ast, value, to)
+    })
 }
 
 fn extract_date(ast: &Ast, cast: NodeId) -> Option<Temporal> {
@@ -1073,7 +1078,6 @@ impl<'a> Simplifier<'a> {
     }
 
     // py: optimizer/simplify.py::Simplifier.simplify
-    #[recursive::recursive]
     pub fn simplify(
         &self,
         ast: &mut Ast,
@@ -1081,103 +1085,113 @@ impl<'a> Simplifier<'a> {
         constant_propagation: bool,
         coalesce_simplification: bool,
     ) -> Result<NodeId, SqlglotError> {
-        let mut wheres = Vec::new();
-        let mut joins = Vec::new();
-        let mut keys = Vec::new();
-        let mut walk = Walk::new(expression, true);
+        ferrosql_base::helper::maybe_grow(|| {
+            let mut wheres = Vec::new();
+            let mut joins = Vec::new();
+            let mut keys = Vec::new();
+            let mut walk = Walk::new(expression, true);
 
-        let mut pre = Vec::new();
-        let mut post = Vec::new();
-        while let Some(node) = walk.next(ast) {
-            let is_condition = ast.is(node, Kind::Condition);
-            if is_condition || ast[node].meta.get(FINAL).truthy() {
-                walk.prune();
-            }
-            if ast[node].meta.get(FINAL).truthy() {
-                continue;
-            }
-            if ast.is(node, Kind::Ordered)
-                && let Some(key) = ast.child(node, "this")
-                && !ast.is(key, Kind::Column)
-            {
-                keys.push((node, ast.copy(key)));
-            }
+            let mut pre = Vec::new();
+            let mut post = Vec::new();
+            while let Some(node) = walk.next(ast) {
+                let is_condition = ast.is(node, Kind::Condition);
+                if is_condition || ast[node].meta.get(FINAL).truthy() {
+                    walk.prune();
+                }
+                if ast[node].meta.get(FINAL).truthy() {
+                    continue;
+                }
+                if ast.is(node, Kind::Ordered)
+                    && let Some(key) = ast.child(node, "this")
+                    && !ast.is(key, Kind::Column)
+                {
+                    keys.push((node, ast.copy(key)));
+                }
 
-            // group by expressions cannot be simplified, the projection must match the key
-            if let Some(group) = ast.child(node, "group")
-                && ast.is(node, Kind::Selectable)
-            {
-                self.mark_group_keys(ast, node, group)?;
-            }
+                // group by expressions cannot be simplified, the projection must match the key
+                if let Some(group) = ast.child(node, "group")
+                    && ast.is(node, Kind::Selectable)
+                {
+                    self.mark_group_keys(ast, node, group)?;
+                }
 
-            if is_condition {
-                let mut simplified = node;
-                loop {
-                    let start = ast.hash(simplified);
-                    simplified = self.simplify_one(
-                        ast,
-                        simplified,
-                        constant_propagation,
-                        coalesce_simplification,
-                        &mut pre,
-                        &mut post,
-                    )?;
-                    if start == ast.hash(simplified) {
-                        break;
+                if is_condition {
+                    let mut simplified = node;
+                    let mut prev_hash: Option<u64> = None;
+                    loop {
+                        let rev_before = ast.revision();
+                        let next = self.simplify_one(
+                            ast,
+                            simplified,
+                            constant_propagation,
+                            coalesce_simplification,
+                            &mut pre,
+                            &mut post,
+                        )?;
+                        let mutated = next != simplified || ast.revision() != rev_before;
+                        simplified = next;
+                        if !mutated {
+                            break;
+                        }
+                        let now = ast.hash(simplified);
+                        if prev_hash == Some(now) {
+                            break;
+                        }
+                        prev_hash = Some(now);
                     }
+                    if node == expression {
+                        expression = simplified;
+                    }
+                } else if ast.is(node, Kind::Where) {
+                    wheres.push(node);
+                } else if ast.is(node, Kind::Join) {
+                    // snowflake match_conditions have very strict ordering rules
+                    if let Some(condition) = ast.child(node, "match_condition") {
+                        set_final(ast, condition);
+                    }
+                    joins.push(node);
                 }
-                if node == expression {
-                    expression = simplified;
-                }
-            } else if ast.is(node, Kind::Where) {
-                wheres.push(node);
-            } else if ast.is(node, Kind::Join) {
-                // snowflake match_conditions have very strict ordering rules
-                if let Some(condition) = ast.child(node, "match_condition") {
-                    set_final(ast, condition);
-                }
-                joins.push(node);
             }
-        }
 
-        // A key folded to a constant reads as a column position, or DuckDB refuses it
-        for (ordered, key) in keys {
-            let constant = [Kind::Literal, Kind::Boolean, Kind::Null, Kind::Neg];
-            if ast
-                .child(ordered, "this")
-                .is_some_and(|new| ast.is_any(ast.unnest(new), &constant))
-            {
-                ast.set(ordered, "this", key);
+            // A key folded to a constant reads as a column position, or DuckDB refuses it
+            for (ordered, key) in keys {
+                let constant = [Kind::Literal, Kind::Boolean, Kind::Null, Kind::Neg];
+                if ast
+                    .child(ordered, "this")
+                    .is_some_and(|new| ast.is_any(ast.unnest(new), &constant))
+                {
+                    ast.set(ordered, "this", key);
+                }
             }
-        }
-        for filter in wheres {
-            let Some(this) = ast.child(filter, "this") else {
-                continue;
-            };
-            let in_filter = ast[filter]
-                .parent
-                .is_some_and(|parent| ast.is(parent, Kind::Filter));
-            if always_true(ast, this)? && !in_filter {
-                ast.pop(filter);
+            for filter in wheres {
+                let Some(this) = ast.child(filter, "this") else {
+                    continue;
+                };
+                let in_filter = ast[filter]
+                    .parent
+                    .is_some_and(|parent| ast.is(parent, Kind::Filter));
+                if always_true(ast, this)? && !in_filter {
+                    ast.pop(filter);
+                }
             }
-        }
-        for join in joins {
-            // Only an inner join can become a CROSS JOIN
-            let Some(on) = ast.child(join, "on") else {
-                continue;
-            };
-            if always_true(ast, on)?
-                && !ast.get(join, "using").truthy()
-                && !ast.get(join, "method").truthy()
-                && ast.text(join, "side").is_empty()
-                && matches!(ast.text(join, "kind").to_uppercase().as_str(), "" | "INNER")
-            {
-                ast.pop(on);
-                ast.set(join, "side", Value::None);
-                ast.set(join, "kind", "CROSS");
+            for join in joins {
+                // Only an inner join can become a CROSS JOIN
+                let Some(on) = ast.child(join, "on") else {
+                    continue;
+                };
+                if always_true(ast, on)?
+                    && !ast.get(join, "using").truthy()
+                    && !ast.get(join, "method").truthy()
+                    && ast.text(join, "side").is_empty()
+                    && matches!(ast.text(join, "kind").to_uppercase().as_str(), "" | "INNER")
+                {
+                    ast.pop(on);
+                    ast.set(join, "side", Value::None);
+                    ast.set(join, "kind", "CROSS");
+                }
             }
-        }
-        Ok(expression)
+            Ok(expression)
+        })
     }
 
     fn mark_group_keys(
@@ -1218,6 +1232,7 @@ impl<'a> Simplifier<'a> {
         pre.clear();
         post.clear();
         pre.push(expression);
+        let pre_rev = ast.revision();
 
         while let Some(original) = pre.pop() {
             let mut node = original;
@@ -1250,24 +1265,27 @@ impl<'a> Simplifier<'a> {
             post.push((node, parent));
         }
 
+        let pre_mutated = ast.revision() != pre_rev;
         let mut node = expression;
         while let Some((original, parent)) = post.pop() {
             let root = original == expression;
 
-            // Resets the parent pointers, which the rules above can leave inconsistent
-            let mut args = std::mem::take(&mut ast[original].args);
-            let mut none_keys = Vec::new();
-            for (key, value) in args.entries() {
-                if value.is_none() {
-                    none_keys.push(key.clone());
-                } else {
-                    ast.set_parent(original, key, value, None);
+            if pre_mutated {
+                // Resets the parent pointers, which the rules above can leave inconsistent
+                let mut args = std::mem::take(&mut ast[original].args);
+                let mut has_none = false;
+                for (key, value) in args.entries() {
+                    if value.is_none() {
+                        has_none = true;
+                    } else {
+                        ast.set_parent(original, key, value, None);
+                    }
                 }
+                if has_none {
+                    args.retain(|_, value| !value.is_none());
+                }
+                ast[original].args = args;
             }
-            for key in none_keys {
-                args.remove(&key);
-            }
-            ast[original].args = args;
 
             node = self.simplify_not(ast, original)?;
             node = flatten(ast, node);
@@ -1280,13 +1298,17 @@ impl<'a> Simplifier<'a> {
                     node = ast.paren(node, false);
                 }
             }
-            ast[node].parent = parent;
+            if ast[node].parent != parent {
+                ast[node].parent = parent;
+            }
 
             node = self.simplify_literals(ast, node, root)?;
             node = self.simplify_equality(ast, node)?;
             node = simplify_parens(ast, node, self.dialect)?;
             // the following rules see the real parent, not a Paren about to be replaced
-            ast[node].parent = parent;
+            if ast[node].parent != parent {
+                ast[node].parent = parent;
+            }
             node = self.simplify_datetrunc(ast, node)?;
             node = self.sort_comparison(ast, node)?;
             node = self.simplify_startswith(ast, node)?;
@@ -1639,7 +1661,7 @@ impl<'a> Simplifier<'a> {
         if !ops.iter().any(|&op| ast.is(op, Kind::Not)) {
             return Ok(expression);
         }
-        let keys: BTreeSet<_> = ops.iter().map(|op| key(ast, *op)).collect();
+        let keys: FastSet<_> = ops.iter().map(|op| key(ast, *op)).collect();
         let complemented = ops.iter().any(|op| {
             ast.is(*op, Kind::Not)
                 && ast
@@ -1683,26 +1705,31 @@ impl<'a> Simplifier<'a> {
             _ => ast.or_(operands, false, true),
         };
         // Do not deduplicate XOR as A XOR A != A if A == True
-        let mut arr: Vec<(String, NodeId)> = Vec::new();
-        if flattened.len() <= 8 {
-            for &e in &flattened {
-                let sql = generate(ast, e, false)?;
-                match arr.iter_mut().find(|(known, _)| known == &sql) {
+        let mut buf = String::with_capacity(flattened.len() * 32);
+        let mut stack = Vec::with_capacity(16);
+        let mut raw: Vec<(usize, usize, NodeId)> = Vec::with_capacity(flattened.len());
+        for &e in &flattened {
+            let start = buf.len();
+            generate_into(ast, e, false, &mut stack, &mut buf)?;
+            raw.push((start, buf.len(), e));
+        }
+        let mut arr: Vec<(&str, NodeId)> = Vec::with_capacity(raw.len());
+        if raw.len() <= 8 {
+            for &(start, end, e) in &raw {
+                let sql = &buf[start..end];
+                match arr.iter_mut().find(|(known, _)| *known == sql) {
                     Some((_, slot)) if kind != Kind::Xor => *slot = e,
                     _ => arr.push((sql, e)),
                 }
             }
         } else {
-            let mut positions = BTreeMap::new();
-            for &e in &flattened {
-                let sql = generate(ast, e, false)?;
-                match positions.get(&sql) {
-                    Some(&at) if kind != Kind::Xor => {
-                        let entry: &mut (String, NodeId) = &mut arr[at];
-                        entry.1 = e;
-                    }
+            let mut positions: crate::trie::FastMap<&str, usize> = crate::trie::FastMap::default();
+            for &(start, end, e) in &raw {
+                let sql = &buf[start..end];
+                match positions.get(sql) {
+                    Some(&at) if kind != Kind::Xor => arr[at].1 = e,
                     _ => {
-                        positions.insert(sql.clone(), arr.len());
+                        positions.insert(sql, arr.len());
                         arr.push((sql, e));
                     }
                 }
@@ -1711,7 +1738,7 @@ impl<'a> Simplifier<'a> {
 
         // check if the operands are already sorted, if not sort them
         if arr.windows(2).any(|pair| pair[1].0 < pair[0].0) {
-            arr.sort_by(|a, b| a.0.cmp(&b.0));
+            arr.sort_by(|a, b| a.0.cmp(b.0));
             let operands: Vec<_> = arr.iter().map(|(_, e)| *e).collect();
             return Ok(combine(ast, &operands)?);
         }
@@ -1745,9 +1772,13 @@ impl<'a> Simplifier<'a> {
         if !ops.iter().any(|&op| ast.is(op, kind)) {
             return Ok(expression);
         }
-        let set = |ast: &Ast, op| -> BTreeSet<Key> {
-            ast.flatten(op, true).map(|i| key(ast, i)).collect()
+        let sorted_keys = |ast: &Ast, op| -> Vec<Key> {
+            let mut keys: Vec<Key> = ast.flatten(op, true).map(|i| key(ast, i)).collect();
+            keys.sort_unstable();
+            keys.dedup();
+            keys
         };
+        let norm_pair = |k1: Key, k2: Key| if k1 <= k2 { (k1, k2) } else { (k2, k1) };
         let not_of_nonnull = |ast: &Ast, id| {
             ast.child(id, "this")
                 .filter(|this| ast.is(id, Kind::Not) && is_nonnull(ast, *this))
@@ -1755,41 +1786,50 @@ impl<'a> Simplifier<'a> {
 
         // All operands, to find complements; sub-operands, to find subsets; and pairs of
         // complements, to eliminate
-        let mut op_set = BTreeSet::new();
-        let mut subops: BTreeMap<Key, Vec<BTreeSet<Key>>> = BTreeMap::new();
-        let mut pairs: BTreeMap<BTreeSet<Key>, Vec<(NodeId, NodeId)>> = BTreeMap::new();
+        let mut op_set: FastSet<Key> = FastSet::default();
+        let mut subsets: Vec<Vec<Key>> = Vec::with_capacity(ops.len());
+        let mut op_subset: Vec<Option<usize>> = Vec::with_capacity(ops.len());
+        let mut subops: FastMap<Key, Vec<usize>> = FastMap::default();
+        let mut pairs: FastMap<(Key, Key), Vec<(NodeId, NodeId)>> = FastMap::default();
 
         for &op in &ops {
             let op_key = key(ast, op);
             op_set.insert(op_key);
             if !ast.is(op, kind) {
-                subops
-                    .entry(op_key)
-                    .or_default()
-                    .push(BTreeSet::from([op_key]));
+                let idx = subsets.len();
+                subsets.push(vec![op_key]);
+                subops.entry(op_key).or_default().push(idx);
+                op_subset.push(None);
                 continue;
             }
-            let subset = set(ast, op);
+            let subset = sorted_keys(ast, op);
+            let idx = subsets.len();
             for &i in &subset {
-                subops.entry(i).or_default().push(subset.clone());
+                subops.entry(i).or_default().push(idx);
             }
+            subsets.push(subset);
+            op_subset.push(Some(idx));
             let [a, b] = ast.unnest_operands(op)[..] else {
                 continue;
             };
             if let Some(this) = not_of_nonnull(ast, a) {
-                let pair = BTreeSet::from([key(ast, this), key(ast, b)]);
-                pairs.entry(pair).or_default().push((op, b));
+                pairs
+                    .entry(norm_pair(key(ast, this), key(ast, b)))
+                    .or_default()
+                    .push((op, b));
             }
             if let Some(this) = not_of_nonnull(ast, b) {
-                let pair = BTreeSet::from([key(ast, a), key(ast, this)]);
-                pairs.entry(pair).or_default().push((op, a));
+                pairs
+                    .entry(norm_pair(key(ast, a), key(ast, this)))
+                    .or_default()
+                    .push((op, a));
             }
         }
 
-        'ops: for &op in &ops {
-            if !ast.is(op, kind) {
+        'ops: for (&op, subset_idx) in ops.iter().zip(op_subset) {
+            let Some(subset_idx) = subset_idx else {
                 continue;
-            }
+            };
             let [a, b] = ast.unnest_operands(op)[..] else {
                 continue;
             };
@@ -1802,12 +1842,12 @@ impl<'a> Simplifier<'a> {
                     continue 'ops;
                 }
             }
-            let superset = set(ast, op);
+            let superset = &subsets[subset_idx];
             let is_absorbed = superset.iter().any(|i| {
-                subops.get(i).is_some_and(|subsets| {
-                    subsets
+                subops.get(i).is_some_and(|indices| {
+                    indices
                         .iter()
-                        .any(|subset| subset.len() < superset.len() && subset.is_subset(&superset))
+                        .any(|&idx| is_sorted_subset(&subsets[idx], superset))
                 })
             });
             if is_absorbed {
@@ -1815,7 +1855,7 @@ impl<'a> Simplifier<'a> {
                 ast.replace(op, value);
                 continue;
             }
-            let pair = BTreeSet::from([key(ast, a), key(ast, b)]);
+            let pair = norm_pair(key(ast, a), key(ast, b));
             for &(other, complement) in pairs.get(&pair).into_iter().flatten() {
                 ast.replace(op, complement);
                 ast.replace(other, complement);
@@ -1935,28 +1975,29 @@ impl<'a> Simplifier<'a> {
     }
 
     // py: optimizer/simplify.py::Simplifier._simplify_integer_cast
-    #[recursive::recursive]
     fn simplify_integer_cast(&self, ast: &Ast, expr: NodeId) -> Result<NodeId, Raise> {
-        if !ast.is(expr, Kind::Cast) {
-            return Ok(expr);
-        }
-        let mut this = node_arg(ast, expr, "this")?;
-        if ast.is(this, Kind::Cast) {
-            this = self.simplify_integer_cast(ast, this)?;
-        }
-        if ast.is_int(this) {
-            let num = number(ast, this)?;
-            let to = ast.child(expr, "to").and_then(|to| ast.this(to).as_dtype());
-            let within = |low, high| (Number::Int(low)..=Number::Int(high)).contains(&num);
-            let is_in = |types: &[DType]| to.is_some_and(|to| types.contains(&to));
-            // Removing the (up)cast from byte-sized integers in predicates is side effect free
-            if (within(-128, 127) && is_in(&SIGNED_INTEGER_TYPES))
-                || (within(0, 255) && is_in(&UNSIGNED_INTEGER_TYPES))
-            {
-                return Ok(this);
+        ferrosql_base::helper::maybe_grow(|| {
+            if !ast.is(expr, Kind::Cast) {
+                return Ok(expr);
             }
-        }
-        Ok(expr)
+            let mut this = node_arg(ast, expr, "this")?;
+            if ast.is(this, Kind::Cast) {
+                this = self.simplify_integer_cast(ast, this)?;
+            }
+            if ast.is_int(this) {
+                let num = number(ast, this)?;
+                let to = ast.child(expr, "to").and_then(|to| ast.this(to).as_dtype());
+                let within = |low, high| (Number::Int(low)..=Number::Int(high)).contains(&num);
+                let is_in = |types: &[DType]| to.is_some_and(|to| types.contains(&to));
+                // Removing the (up)cast from byte-sized integers in predicates is side effect free
+                if (within(-128, 127) && is_in(&SIGNED_INTEGER_TYPES))
+                    || (within(0, 255) && is_in(&UNSIGNED_INTEGER_TYPES))
+                {
+                    return Ok(this);
+                }
+            }
+            Ok(expr)
+        })
     }
 
     // py: optimizer/simplify.py::Simplifier._simplify_binary
@@ -2625,7 +2666,7 @@ impl<'a> Simplifier<'a> {
 /// Whether two of a connector's `operands` can combine: one is a constant, or two comparisons
 /// share a side.
 fn may_combine(ast: &Ast, operands: &VecDeque<NodeId>) -> bool {
-    let mut sides = HashSet::new();
+    let mut sides = FastSet::default();
     operands.iter().any(|&operand| {
         ast.is_any(operand, &[Kind::Boolean, Kind::Literal, Kind::Null])
             || ast.is_any(operand, &COMPARISONS)
@@ -2704,6 +2745,23 @@ fn key(ast: &Ast, id: NodeId) -> Key {
     (ast[id].kind as u16, ast.hash(id))
 }
 
+fn is_sorted_subset(sub: &[Key], sup: &[Key]) -> bool {
+    if sub.len() >= sup.len() {
+        return false;
+    }
+    let mut j = 0;
+    for &k in sub {
+        while j < sup.len() && sup[j] < k {
+            j += 1;
+        }
+        if j == sup.len() || sup[j] != k {
+            return false;
+        }
+        j += 1;
+    }
+    true
+}
+
 fn set_final(ast: &mut Ast, id: NodeId) {
     ast[id].meta.insert(Cow::Borrowed(FINAL), Value::Bool(true));
 }
@@ -2736,8 +2794,20 @@ enum Item<'a> {
 pub fn generate(ast: &Ast, expression: NodeId, comments: bool) -> Result<String, SqlglotError> {
     // Sized for a typical operand: growing from empty shows in profiles
     let mut stack = Vec::with_capacity(16);
-    stack.push(Item::Node(expression));
     let mut sql = String::with_capacity(64);
+    generate_into(ast, expression, comments, &mut stack, &mut sql)?;
+    Ok(sql)
+}
+
+fn generate_into<'a>(
+    ast: &'a Ast,
+    expression: NodeId,
+    comments: bool,
+    stack: &mut Vec<Item<'a>>,
+    sql: &mut String,
+) -> Result<(), SqlglotError> {
+    stack.clear();
+    stack.push(Item::Node(expression));
     while let Some(item) = stack.pop() {
         match item {
             Item::Text(text) => sql.push_str(&text),
@@ -2761,7 +2831,7 @@ pub fn generate(ast: &Ast, expression: NodeId, comments: bool) -> Result<String,
                 if comments && !found.is_empty() {
                     stack.push(Item::Text(format!(" /*{}*/", found.join(",")).into()));
                 }
-                gen_node(ast, node, &mut stack)?;
+                gen_node(ast, node, stack)?;
             }
             Item::Value(value) => match value {
                 Value::None => {}
@@ -2770,7 +2840,7 @@ pub fn generate(ast: &Ast, expression: NodeId, comments: bool) -> Result<String,
                 Value::Host(host) => sql.push_str(&host.text),
                 Value::List(values) | Value::Tuple(values) => {
                     push_list(
-                        &mut stack,
+                        stack,
                         values.iter().filter(|v| !v.is_none()).map(Item::Value),
                     );
                     // The last separator is dropped.
@@ -2791,7 +2861,7 @@ pub fn generate(ast: &Ast, expression: NodeId, comments: bool) -> Result<String,
             },
         }
     }
-    Ok(sql)
+    Ok(())
 }
 
 fn plain_column_parts(ast: &Ast, node: NodeId) -> Option<[Option<&[u8]>; 4]> {

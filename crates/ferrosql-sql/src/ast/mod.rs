@@ -481,6 +481,10 @@ impl<K: Borrow<str>> Dict<K> {
     pub fn iter(&self) -> impl DoubleEndedIterator<Item = (&str, &Value)> + ExactSizeIterator {
         self.0.iter().map(|(key, value)| (key.borrow(), value))
     }
+
+    pub(crate) fn retain(&mut self, mut f: impl FnMut(&K, &Value) -> bool) {
+        self.0.retain(|(key, value)| f(key, value));
+    }
 }
 
 /// Cached structural hash packed into 8 bytes; `0` means unset, computed `0` is stored as `1`.
@@ -548,6 +552,8 @@ pub struct Ast {
     limit: usize,
     /// The [`rare`] bits of the kinds the nodes may have; see [`Ast::may_hold`].
     rare_kinds: u8,
+    /// True once a node has been detached via `replace`/`pop` so `clone_root` falls back to `copy_from`.
+    multi_root: bool,
     /// The node last borrowed to be edited, whose `kind` may have been written since.
     touched: usize,
     /// While > 0, mutations to nodes with `idx < frozen_before` record an undo entry so
@@ -563,6 +569,7 @@ impl Clone for Ast {
             revision: self.revision,
             limit: self.limit,
             rare_kinds: self.rare_kinds,
+            multi_root: self.multi_root,
             touched: self.touched,
             frozen_before: 0,
             undo: Vec::new(),
@@ -574,6 +581,25 @@ impl Ast {
     /// Changes whenever a node is borrowed to be edited; an equal value means no tree of the arena has changed.
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    pub(crate) fn kind_at(&self, idx: usize) -> Kind {
+        self.nodes[idx].kind
+    }
+
+    pub(crate) fn set_single_root(&mut self) {
+        self.multi_root = false;
+    }
+
+    /// Fast clone when `id` is the sole un-detached root of this arena.
+    #[doc(hidden)]
+    pub fn clone_root(&self, id: NodeId) -> Option<Self> {
+        if self.multi_root || self[id].parent.is_some() {
+            return None;
+        }
+        let mut cloned = self.clone();
+        cloned.limit = 0;
+        Some(cloned)
     }
 
     pub(crate) fn begin_undo(&mut self) -> (usize, usize, u64) {
@@ -608,7 +634,9 @@ impl Ast {
 
     /// False only if no node is of `kind`, a [`rare`] one, so that a search for it can be left out.
     pub(crate) fn may_hold(&self, kind: Kind) -> bool {
-        self.rare_kinds_now() & rare(kind) != 0
+        let bit = rare(kind);
+        debug_assert!(bit != 0, "{kind:?} is not tracked by rare()");
+        self.rare_kinds_now() & bit != 0
     }
 
     fn rare_kinds_now(&self) -> u8 {
@@ -668,6 +696,11 @@ const fn rare(kind: Kind) -> u8 {
         Kind::With => 1,
         Kind::Any => 2,
         Kind::JSONExtract => 4,
+        Kind::IntDiv => 8,
+        Kind::Pivot => 16,
+        Kind::Star => 32,
+        Kind::BitwiseNot => 64,
+        Kind::Join => 128,
         _ => 0,
     }
 }
@@ -759,7 +792,7 @@ pub fn nodes(ast: &Ast, id: NodeId, key: &str) -> Vec<NodeId> {
 
 #[cfg(test)]
 mod ancestry_tests {
-    use super::KIND_INFO;
+    use super::{KIND_INFO, Kind};
 
     #[test]
     fn masks_match_the_ancestor_lists() {
@@ -767,6 +800,24 @@ mod ancestry_tests {
             for parent in &KIND_INFO {
                 let expected = child.kind == parent.kind || child.ancestors.contains(&parent.kind);
                 assert_eq!(child.kind.is_subclass(parent.kind), expected);
+            }
+        }
+        for rare_kind in [
+            Kind::With,
+            Kind::Any,
+            Kind::JSONExtract,
+            Kind::IntDiv,
+            Kind::Pivot,
+            Kind::Star,
+            Kind::BitwiseNot,
+            Kind::Join,
+        ] {
+            for info in &KIND_INFO {
+                assert!(
+                    !info.ancestors.contains(&rare_kind),
+                    "{rare_kind:?} is an ancestor of {:?}",
+                    info.kind
+                );
             }
         }
     }

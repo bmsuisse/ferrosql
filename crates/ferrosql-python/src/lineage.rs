@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use ferrosql_core::ast::{Ast, Handle, NodeId};
 use ferrosql_core::errors::SqlglotError;
 use ferrosql_core::lineage::{
-    Graph, Options, Query, graph_html, html_node, lineage_deferred, lineage_in, trim_source,
+    Options, Query, graph_html, html_node, lineage_deferred, lineage_in, trim_source,
 };
 use ferrosql_core::parser::ParserOptions;
 use pyo3::exceptions::PyTypeError;
@@ -13,7 +13,7 @@ use pyo3::intern;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 
-use super::optimizer::PySchema;
+use super::optimizer::{PySchema, with_schema};
 use super::{Node, handle, wrap};
 use crate::api::{emit_logs, resolve};
 use crate::errors::to_py;
@@ -21,32 +21,80 @@ use crate::errors::to_py;
 /// The trees of one graph. `trim_selects` copies the query at every step, so a graph over a tree
 /// of its own makes the copies only when `expression` or `source` is first read. These are the only
 /// ways to the tree, and all the copies are made then, so nothing can tell that they were late.
+enum TreeStore {
+    Owned(Ast, Vec<[NodeId; 2]>),
+    Shared(Vec<[Handle; 2]>),
+}
+
 struct Trees {
-    /// `[expression, source]` of each node.
-    nodes: Vec<[Handle; 2]>,
+    store: TreeStore,
     /// The nodes whose `source` is still the whole query.
     pending: Vec<usize>,
 }
 
 impl Trees {
     fn trim(&mut self) -> Result<(), SqlglotError> {
-        let Some(&first) = self.pending.first() else {
+        if self.pending.is_empty() {
             return Ok(());
-        };
-        let pending = self.pending.iter().flat_map(|&i| self.nodes[i].clone());
-        let pairs: Vec<Handle> = pending.collect();
-        let sources = self.nodes[first][0].with(&pairs, |tree, _, ids| {
-            let pairs = ids.as_chunks::<2>().0.iter();
-            pairs
-                .map(|pair| {
-                    trim_source(tree.ast, pair[1], pair[0]).map(|source| tree.handle(source))
-                })
-                .collect::<Result<Vec<_>, _>>()
-        })?;
-        for (node, source) in self.pending.drain(..).zip(sources) {
-            self.nodes[node][1] = source;
+        }
+        match &mut self.store {
+            TreeStore::Owned(ast, nodes) => {
+                for i in self.pending.drain(..) {
+                    let pair = nodes[i];
+                    let source = trim_source(ast, pair[1], pair[0])?;
+                    nodes[i][1] = source;
+                }
+            }
+            TreeStore::Shared(nodes) => {
+                let Some(&first) = self.pending.first() else {
+                    return Ok(());
+                };
+                let pairs: Vec<Handle> = self
+                    .pending
+                    .iter()
+                    .flat_map(|&i| nodes[i].clone())
+                    .collect();
+                let sources = nodes[first][0].with(&pairs, |tree, _, ids| {
+                    let pairs = ids.as_chunks::<2>().0.iter();
+                    pairs
+                        .map(|pair| {
+                            trim_source(tree.ast, pair[1], pair[0])
+                                .map(|source| tree.handle(source))
+                        })
+                        .collect::<Result<Vec<_>, _>>()
+                })?;
+                for (node, source) in self.pending.drain(..).zip(sources) {
+                    nodes[node][1] = source;
+                }
+            }
         }
         Ok(())
+    }
+
+    fn handle_of(&mut self, node: usize, side: usize) -> Result<Handle, SqlglotError> {
+        self.trim()?;
+        if matches!(self.store, TreeStore::Owned(..)) {
+            let placeholder = TreeStore::Shared(Vec::new());
+            let TreeStore::Owned(ast, nodes) = std::mem::replace(&mut self.store, placeholder)
+            else {
+                return Err(SqlglotError::Value("lineage tree missing".to_owned()));
+            };
+            let shared = if let Some(first) = nodes.first() {
+                Handle::new(ast, first[0]).with(&[], |tree, _, _| {
+                    nodes
+                        .iter()
+                        .map(|pair| [tree.handle(pair[0]), tree.handle(pair[1])])
+                        .collect::<Vec<_>>()
+                })
+            } else {
+                Vec::new()
+            };
+            self.store = TreeStore::Shared(shared);
+        }
+        match &self.store {
+            TreeStore::Shared(nodes) => Ok(nodes[node][side].clone()),
+            TreeStore::Owned(..) => Err(SqlglotError::Value("lineage tree missing".to_owned())),
+        }
     }
 }
 
@@ -66,7 +114,7 @@ impl LazyAst {
                 }
                 let found = {
                     let mut trees = trees.lock().unwrap_or_else(PoisonError::into_inner);
-                    trees.trim().map(|()| trees.nodes[*node][*side].clone())
+                    trees.handle_of(*node, *side)
                 };
                 let built = wrap(py, &found.map_err(|error| to_py(py, &error))?)?.unbind();
                 let _ = cell.set(built.clone_ref(py));
@@ -84,8 +132,7 @@ pub struct LineageNode {
     name: String,
     expression: LazyAst,
     source: LazyAst,
-    #[pyo3(get)]
-    downstream: Py<PyList>,
+    downstream: OnceLock<Py<PyList>>,
     #[pyo3(get)]
     source_name: String,
     #[pyo3(get)]
@@ -95,22 +142,30 @@ pub struct LineageNode {
 
 impl LineageNode {
     fn new_lazy(
-        py: Python<'_>,
         name: String,
         trees: &Arc<Mutex<Trees>>,
         node: usize,
         source_name: String,
         reference_node_name: String,
-    ) -> PyResult<Self> {
-        Ok(Self {
+    ) -> Self {
+        Self {
             name,
             expression: LazyAst::Lazy(trees.clone(), node, 0, OnceLock::new()),
             source: LazyAst::Lazy(trees.clone(), node, 1, OnceLock::new()),
-            downstream: PyList::empty(py).unbind(),
+            downstream: OnceLock::new(),
             source_name,
             reference_node_name,
             payload: OnceLock::new(),
-        })
+        }
+    }
+
+    fn downstream_list(&self, py: Python<'_>) -> Py<PyList> {
+        if let Some(list) = self.downstream.get() {
+            return list.clone_ref(py);
+        }
+        let list = PyList::empty(py).unbind();
+        let _ = self.downstream.set(list.clone_ref(py));
+        self.downstream.get().unwrap_or(&list).clone_ref(py)
     }
 
     fn payload_dict(&self, py: Python<'_>) -> Py<PyDict> {
@@ -129,7 +184,7 @@ impl LineageNode {
     #[pyo3(signature = (name, expression, source, downstream=None, source_name="", reference_node_name="", payload=None))]
     #[expect(clippy::too_many_arguments)]
     fn py_new(
-        py: Python<'_>,
+        _py: Python<'_>,
         name: String,
         expression: Py<PyAny>,
         source: Py<PyAny>,
@@ -138,10 +193,10 @@ impl LineageNode {
         reference_node_name: &str,
         payload: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Self> {
-        let downstream = match downstream {
-            Some(list) => list.cast::<PyList>()?.clone().unbind(),
-            None => PyList::empty(py).unbind(),
-        };
+        let downstream_cell = OnceLock::new();
+        if let Some(list) = downstream {
+            let _ = downstream_cell.set(list.cast::<PyList>()?.clone().unbind());
+        }
         let cell = OnceLock::new();
         if let Some(dict) = payload {
             let _ = cell.set(dict.clone().unbind());
@@ -150,11 +205,16 @@ impl LineageNode {
             name,
             expression: LazyAst::Ready(expression),
             source: LazyAst::Ready(source),
-            downstream,
+            downstream: downstream_cell,
             source_name: source_name.to_owned(),
             reference_node_name: reference_node_name.to_owned(),
             payload: cell,
         })
+    }
+
+    #[getter]
+    fn downstream(&self, py: Python<'_>) -> Py<PyList> {
+        self.downstream_list(py)
     }
 
     #[getter]
@@ -183,12 +243,13 @@ impl LineageNode {
             if !visited.insert(ptr) {
                 continue;
             }
-            let children = node.borrow(py).downstream.clone_ref(py);
-            let children = children.bind(py);
-            let len = children.len();
-            for i in (0..len).rev() {
-                if let Ok(child) = children.get_item(i)?.cast_into::<LineageNode>() {
-                    stack.push(child.unbind());
+            if let Some(children) = node.borrow(py).downstream.get() {
+                let children = children.bind(py);
+                let len = children.len();
+                for i in (0..len).rev() {
+                    if let Ok(child) = children.get_item(i)?.cast_into::<LineageNode>() {
+                        stack.push(child.unbind());
+                    }
                 }
             }
             out.append(node)?;
@@ -215,7 +276,7 @@ impl LineageNode {
                     borrowed.name.clone(),
                     borrowed.expression.get(py)?,
                     borrowed.source.get(py)?,
-                    borrowed.downstream.clone_ref(py),
+                    borrowed.downstream.get().map(|l| l.clone_ref(py)),
                 )
             };
             let expr_bound = expr.bind(py).cast::<Node>()?;
@@ -227,11 +288,13 @@ impl LineageNode {
             entry.set_item("title", title)?;
             entry.set_item("group", group)?;
             nodes_dict.set_item(node_id, entry)?;
-            for child in downstream.bind(py).iter() {
-                let edge = PyDict::new(py);
-                edge.set_item("from", node_id)?;
-                edge.set_item("to", child.as_ptr() as usize)?;
-                edges.append(edge)?;
+            if let Some(downstream) = downstream {
+                for child in downstream.bind(py).iter() {
+                    let edge = PyDict::new(py);
+                    edge.set_item("from", node_id)?;
+                    edge.set_item("to", child.as_ptr() as usize)?;
+                    edges.append(edge)?;
+                }
             }
         }
         let graph_html_cls = py.import("ferrosql.lineage")?.getattr("GraphHTML")?;
@@ -256,11 +319,13 @@ impl LineageNode {
         )? && eq(
             self.source.get(py)?.bind(py),
             other.source.get(py)?.bind(py),
-        )? && eq(self.downstream.bind(py), other.downstream.bind(py))?
-            && eq(
-                self.payload_dict(py).bind(py),
-                other.payload_dict(py).bind(py),
-            )?)
+        )? && eq(
+            self.downstream_list(py).bind(py),
+            other.downstream_list(py).bind(py),
+        )? && eq(
+            self.payload_dict(py).bind(py),
+            other.payload_dict(py).bind(py),
+        )?)
     }
 
     fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
@@ -271,7 +336,7 @@ impl LineageNode {
             self.name,
             expr.bind(py).repr()?,
             src.bind(py).repr()?,
-            self.downstream.bind(py).repr()?,
+            self.downstream_list(py).bind(py).repr()?,
             self.source_name,
             self.reference_node_name,
             self.payload_dict(py).bind(py).repr()?,
@@ -313,7 +378,7 @@ fn _lineage<'py>(
     py: Python<'py>,
     column: Option<&str>,
     query: &Bound<'py, PyAny>,
-    schema: &Bound<'py, PySchema>,
+    schema: &Bound<'py, PyAny>,
     sources: Vec<(String, Bound<'py, PyAny>)>,
     dialect: Option<&Bound<'py, PyAny>>,
     trim_selects: bool,
@@ -340,47 +405,126 @@ fn _lineage<'py>(
             *flag = value.is_truthy()?;
         }
     }
-    let trees = sources
+    let source_trees = sources
         .iter()
         .map(|(_, source)| tree(source, dialect))
         .collect::<PyResult<Vec<_>>>()?;
+    let source_names: Vec<&str> = sources.iter().map(|(name, _)| name.as_str()).collect();
     let trees: Vec<_> = sources
         .iter()
-        .zip(&trees)
+        .zip(&source_trees)
         .map(|((name, _), (ast, root))| (name.as_str(), Query::Tree(ast, *root)))
         .collect();
     options.sources = &trees;
 
-    // With `copy` or SQL text the query gets a tree of its own
-    let (target, own) = match query.cast::<Node>() {
-        Ok(node) if !copy => (handle(node)?, false),
+    let resolved_dialect = resolve(dialect)?;
+    let (graph, trees) = match query.cast::<Node>() {
+        Ok(node) if !copy => {
+            let ensured;
+            let schema_bound: &Bound<'py, PyAny> = if schema.cast::<PySchema>().is_ok() {
+                schema
+            } else {
+                let kwargs = PyDict::new(py);
+                kwargs.set_item("dialect", dialect)?;
+                ensured = py
+                    .import("ferrosql.schema")?
+                    .getattr("ensure_schema")?
+                    .call((schema,), Some(&kwargs))?;
+                &ensured
+            };
+            let target = handle(node)?;
+            let found = with_schema(schema_bound, false, |schema| {
+                Ok(target.with(&[], |tree, id, _| {
+                    let graph =
+                        lineage_in(column, tree.ast, id, schema, &resolved_dialect, options)?;
+                    let nodes = graph
+                        .nodes
+                        .iter()
+                        .map(|node| [tree.handle(node.expression), tree.handle(node.source)])
+                        .collect();
+                    Ok::<_, SqlglotError>((
+                        graph,
+                        Trees {
+                            store: TreeStore::Shared(nodes),
+                            pending: Vec::new(),
+                        },
+                    ))
+                }))
+            })?;
+            emit_logs(py)?;
+            found.map_err(|error| to_py(py, &error))?
+        }
         _ => {
-            let (ast, root) = tree(query, dialect)?;
-            (Handle::new(ast, root), true)
+            let (mut ast, root) = tree(query, dialect)?;
+            let fast_schema = if schema.cast::<PySchema>().is_err() {
+                let need_types = resolved_dialect.supports_struct_star_expansion
+                    || resolved_dialect.annotate_all_scopes;
+                super::schema_ingest::schema_from_pydict_for_ast(
+                    schema,
+                    &ast,
+                    root,
+                    &source_trees,
+                    &source_names,
+                    &resolved_dialect,
+                    need_types,
+                )?
+            } else {
+                None
+            };
+            let found = if let Some(mut fast_schema) = fast_schema {
+                lineage_deferred(
+                    column,
+                    &mut ast,
+                    root,
+                    &mut fast_schema,
+                    &resolved_dialect,
+                    options,
+                )
+            } else if schema.cast::<PySchema>().is_ok() {
+                with_schema(schema, false, |s| {
+                    Ok(lineage_deferred(
+                        column,
+                        &mut ast,
+                        root,
+                        s,
+                        &resolved_dialect,
+                        options,
+                    ))
+                })?
+            } else {
+                let kwargs = PyDict::new(py);
+                kwargs.set_item("dialect", dialect)?;
+                let ensured = py
+                    .import("ferrosql.schema")?
+                    .getattr("ensure_schema")?
+                    .call((schema,), Some(&kwargs))?;
+                with_schema(&ensured, false, |s| {
+                    Ok(lineage_deferred(
+                        column,
+                        &mut ast,
+                        root,
+                        s,
+                        &resolved_dialect,
+                        options,
+                    ))
+                })?
+            };
+            emit_logs(py)?;
+            let (graph, pending) = found.map_err(|error| to_py(py, &error))?;
+            let nodes = graph
+                .nodes
+                .iter()
+                .map(|node| [node.expression, node.source])
+                .collect();
+            (
+                graph,
+                Trees {
+                    store: TreeStore::Owned(ast, nodes),
+                    pending,
+                },
+            )
         }
     };
-    let dialect = resolve(dialect)?;
-    let schema = schema.borrow();
-    let mut schema = schema.lock(py);
-    let found = target.with(&[], |tree, id, _| {
-        // A tree the caller holds shows every change at once
-        let (graph, pending): (Graph, _) = match own {
-            true => lineage_deferred(column, tree.ast, id, &mut schema, &dialect, options)?,
-            false => {
-                let graph = lineage_in(column, tree.ast, id, &mut schema, &dialect, options)?;
-                (graph, Vec::new())
-            }
-        };
-        let nodes = graph
-            .nodes
-            .iter()
-            .map(|node| [tree.handle(node.expression), tree.handle(node.source)])
-            .collect();
-        Ok::<_, SqlglotError>((graph, Trees { nodes, pending }))
-    });
-    drop(schema);
-    emit_logs(py)?;
-    let (graph, trees) = found.map_err(|error| to_py(py, &error))?;
     let trees = Arc::new(Mutex::new(trees));
 
     let mut nodes: Vec<Py<LineageNode>> = Vec::with_capacity(graph.nodes.len());
@@ -390,18 +534,17 @@ fn _lineage<'py>(
         nodes.push(Py::new(
             py,
             LineageNode::new_lazy(
-                py,
                 node.name,
                 &trees,
                 i,
                 node.source_name,
                 node.reference_node_name,
-            )?,
+            ),
         )?);
     }
     for (node, children) in nodes.iter().zip(downstream_idx) {
         if !children.is_empty() {
-            let list = node.borrow(py).downstream.clone_ref(py);
+            let list = node.borrow(py).downstream_list(py);
             let list = list.bind(py);
             for idx in children {
                 list.append(nodes[idx].clone_ref(py))?;

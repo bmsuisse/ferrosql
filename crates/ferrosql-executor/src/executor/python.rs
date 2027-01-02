@@ -1036,211 +1036,212 @@ impl<'a> PythonExecutor<'a> {
     }
 
     // py: generators/python.py::PythonGenerator
-    #[recursive::recursive]
     fn compile(&mut self, id: NodeId) -> Res<Code> {
-        let kind = self.ast[id].kind;
-        if SUBQUERY_NODES.contains(&kind) {
-            return self.compile_subquery(id, None, false);
-        }
-        // `x = ANY (...)` and `x IN (SELECT ...)` replace the whole comparison
-        if self.ast.is(id, Kind::Binary) || kind == Kind::In {
-            if kind == Kind::In
-                && let Some(query) = self.ast.child(id, "query")
-                && self.ast.is(query, Kind::Subquery)
-            {
-                return self.compile_subquery(query, Some(id), true);
+        ferrosql_sql::helper::maybe_grow(|| {
+            let kind = self.ast[id].kind;
+            if SUBQUERY_NODES.contains(&kind) {
+                return self.compile_subquery(id, None, false);
             }
-            for key in ["expression", "this"] {
-                if let Some(child) = self.ast.child(id, key)
-                    && (self.ast.is(child, Kind::All) || self.ast.is(child, Kind::Any))
+            // `x = ANY (...)` and `x IN (SELECT ...)` replace the whole comparison
+            if self.ast.is(id, Kind::Binary) || kind == Kind::In {
+                if kind == Kind::In
+                    && let Some(query) = self.ast.child(id, "query")
+                    && self.ast.is(query, Kind::Subquery)
                 {
-                    return self.compile_subquery(child, Some(id), false);
+                    return self.compile_subquery(query, Some(id), true);
+                }
+                for key in ["expression", "this"] {
+                    if let Some(child) = self.ast.child(id, key)
+                        && (self.ast.is(child, Kind::All) || self.ast.is(child, Kind::Any))
+                    {
+                        return self.compile_subquery(child, Some(id), false);
+                    }
                 }
             }
-        }
 
-        Ok(match kind {
-            Kind::Case => self.case(id)?,
-            Kind::Alias => self.compile_key(id, "this")?,
-            Kind::Paren => self.compile_key(id, "this")?,
-            Kind::Array => Code::List(self.compile_all(&nodes(self.ast, id, "expressions"))?),
-            Kind::Tuple => {
-                let items = nodes(self.ast, id, "expressions");
-                match items[..] {
-                    [only] => self.compile(only)?,
-                    _ => Code::Tuple(self.compile_all(&items)?),
+            Ok(match kind {
+                Kind::Case => self.case(id)?,
+                Kind::Alias => self.compile_key(id, "this")?,
+                Kind::Paren => self.compile_key(id, "this")?,
+                Kind::Array => Code::List(self.compile_all(&nodes(self.ast, id, "expressions"))?),
+                Kind::Tuple => {
+                    let items = nodes(self.ast, id, "expressions");
+                    match items[..] {
+                        [only] => self.compile(only)?,
+                        _ => Code::Tuple(self.compile_all(&items)?),
+                    }
                 }
-            }
-            Kind::And | Kind::Or => Code::Logic {
-                or: kind == Kind::Or,
-                left: Box::new(self.compile_key(id, "this")?),
-                right: Box::new(self.compile_key(id, "expression")?),
-            },
-            Kind::Boolean => Code::Const(Value::Bool(self.ast.get(id, "this").truthy())),
-            Kind::Null => Code::Const(Value::None),
-            Kind::Star => Code::Const(Value::Int(1)),
-            Kind::Literal => self.literal(id),
-            Kind::Identifier => Code::Const(Value::from(self.ast.name(id))),
-            Kind::Var => Code::Name(self.ast.name(id).to_owned()),
-            Kind::Neg => Code::Neg(Box::new(self.compile_key(id, "this")?)),
-            Kind::BitwiseNot => Code::Invert(Box::new(self.compile_key(id, "this")?)),
-            Kind::Column => {
-                let table = self.ast.text(id, "table");
-                let table = (!table.is_empty()).then(|| table.to_owned());
-                Code::Column(table, Box::new(self.compile_key(id, "this")?))
-            }
-            Kind::Cast => self.cast(id)?,
-            Kind::Concat => {
-                let name = match self.ast.get(id, "safe").truthy() {
-                    true => "SAFECONCAT",
-                    false => "CONCAT",
-                };
-                let mut args = self.compile_all(&nodes(self.ast, id, "expressions"))?;
-                if self.ast.get(id, "coalesce").truthy() {
-                    let empty = || Code::Const(Value::from(""));
-                    args = args
-                        .into_iter()
-                        .map(|arg| Code::Call("COALESCE".to_owned(), vec![arg, empty()]))
-                        .collect();
+                Kind::And | Kind::Or => Code::Logic {
+                    or: kind == Kind::Or,
+                    left: Box::new(self.compile_key(id, "this")?),
+                    right: Box::new(self.compile_key(id, "expression")?),
+                },
+                Kind::Boolean => Code::Const(Value::Bool(self.ast.get(id, "this").truthy())),
+                Kind::Null => Code::Const(Value::None),
+                Kind::Star => Code::Const(Value::Int(1)),
+                Kind::Literal => self.literal(id),
+                Kind::Identifier => Code::Const(Value::from(self.ast.name(id))),
+                Kind::Var => Code::Name(self.ast.name(id).to_owned()),
+                Kind::Neg => Code::Neg(Box::new(self.compile_key(id, "this")?)),
+                Kind::BitwiseNot => Code::Invert(Box::new(self.compile_key(id, "this")?)),
+                Kind::Column => {
+                    let table = self.ast.text(id, "table");
+                    let table = (!table.is_empty()).then(|| table.to_owned());
+                    Code::Column(table, Box::new(self.compile_key(id, "this")?))
                 }
-                Code::Call(name.to_owned(), args)
-            }
-            // py: generators/python.py::_distinct_sql
-            Kind::Distinct => {
-                let items = nodes(self.ast, id, "expressions");
-                let items_code = match items[..] {
-                    [only] => self.compile(only)?,
-                    _ => self.call("ZIPNOTNULL", &items)?,
-                };
-                Code::SetOf(Box::new(items_code))
-            }
-            Kind::Div => self.div(id)?,
-            // py: generators/python.py::_dpipe_sql
-            Kind::DPipe => {
-                let is_array = |key| {
-                    self.ast
-                        .child(id, key)
-                        .is_some_and(|child| self.ast.is_type(child, &[DType::ARRAY]))
-                };
-                let name = if is_array("this") || is_array("expression") {
-                    "ARRAYCONCAT"
-                } else if self.ast.get(id, "safe").truthy() {
-                    "SAFECONCAT"
-                } else {
-                    "CONCAT"
-                };
-                self.call_keys(name, id, &["this", "expression"])?
-            }
-            Kind::Extract => {
-                let part = self
-                    .ast
-                    .child(id, "this")
-                    .map_or("", |this| self.ast.name(this))
-                    .to_lowercase();
-                Code::Call(
-                    "EXTRACT".to_owned(),
-                    vec![
-                        Code::Const(Value::from(part)),
-                        self.compile_key(id, "expression")?,
-                    ],
-                )
-            }
-            // py: generators/python.py::_like_sql
-            Kind::Like | Kind::ILike => {
-                let name = if kind == Kind::Like { "LIKE" } else { "ILIKE" };
-                let call = self.call_keys(name, id, &["this", "expression"])?;
-                match self.ast.get(id, "negate").truthy() {
-                    true => Code::Call("NOT".to_owned(), vec![call]),
-                    false => call,
+                Kind::Cast => self.cast(id)?,
+                Kind::Concat => {
+                    let name = match self.ast.get(id, "safe").truthy() {
+                        true => "SAFECONCAT",
+                        false => "CONCAT",
+                    };
+                    let mut args = self.compile_all(&nodes(self.ast, id, "expressions"))?;
+                    if self.ast.get(id, "coalesce").truthy() {
+                        let empty = || Code::Const(Value::from(""));
+                        args = args
+                            .into_iter()
+                            .map(|arg| Code::Call("COALESCE".to_owned(), vec![arg, empty()]))
+                            .collect();
+                    }
+                    Code::Call(name.to_owned(), args)
                 }
-            }
-            Kind::In => {
-                let mut items = Vec::new();
-                items.extend(self.ast.child(id, "this"));
-                items.extend(nodes(self.ast, id, "expressions"));
-                self.call("IN", &items)?
-            }
-            Kind::Interval => {
-                let unit = match self.ast.child(id, "unit") {
-                    Some(unit) => self.ast.name(unit).to_uppercase(),
-                    None => String::new(),
-                };
-                let this = self.compile_key(id, "this")?;
-                Code::Call(
-                    "INTERVAL".to_owned(),
-                    vec![this, Code::Const(Value::from(unit))],
-                )
-            }
-            Kind::Is => {
-                let literal = self
-                    .ast
-                    .child(id, "this")
-                    .is_some_and(|this| self.ast.is(this, Kind::Literal));
-                Code::Is {
-                    this: Box::new(self.compile_key(id, "this")?),
-                    other: Box::new(self.compile_key(id, "expression")?),
-                    negate: self.ast.get(id, "negate").truthy(),
-                    identity: !literal,
+                // py: generators/python.py::_distinct_sql
+                Kind::Distinct => {
+                    let items = nodes(self.ast, id, "expressions");
+                    let items_code = match items[..] {
+                        [only] => self.compile(only)?,
+                        _ => self.call("ZIPNOTNULL", &items)?,
+                    };
+                    Code::SetOf(Box::new(items_code))
                 }
-            }
-            Kind::JSONExtract => {
-                let mut items = Vec::new();
-                items.extend(self.ast.child(id, "this"));
-                items.extend(self.ast.child(id, "expression"));
-                items.extend(nodes(self.ast, id, "expressions"));
-                self.call("JSONEXTRACT", &items)?
-            }
-            Kind::JSONPath => {
-                let parts = nodes(self.ast, id, "expressions");
-                let mut keys = Vec::new();
-                for &part in parts.iter().skip(1) {
-                    let held = self.ast.get(part, "this").clone();
-                    keys.push(match (self.ast[part].kind, held) {
-                        (Kind::JSONPathKey, Arg::Str(key)) => {
-                            Code::Const(Value::from(key.as_str()))
-                        }
-                        (Kind::JSONPathSubscript, Arg::Int(key)) => {
-                            Code::Const(Value::from(key.to_string()))
-                        }
-                        // A wildcard or slice key, written as the base dialect writes it.
-                        (Kind::JSONPathSubscript, Arg::Node(node)) => {
-                            let base = Dialect::get_or_raise("").map_err(from_sqlglot)?;
-                            let text = base
-                                .generate(self.ast, node, GeneratorOptions::default())
-                                .map_err(from_sqlglot)?;
-                            Code::Const(Value::from(text))
-                        }
-                        (kind, _) => Code::Raise(error(
-                            PyErrorKind::Value,
-                            format!("Unsupported expression type {}", kind.info().name),
-                        )),
-                    });
+                Kind::Div => self.div(id)?,
+                // py: generators/python.py::_dpipe_sql
+                Kind::DPipe => {
+                    let is_array = |key| {
+                        self.ast
+                            .child(id, key)
+                            .is_some_and(|child| self.ast.is_type(child, &[DType::ARRAY]))
+                    };
+                    let name = if is_array("this") || is_array("expression") {
+                        "ARRAYCONCAT"
+                    } else if self.ast.get(id, "safe").truthy() {
+                        "SAFECONCAT"
+                    } else {
+                        "CONCAT"
+                    };
+                    self.call_keys(name, id, &["this", "expression"])?
                 }
-                Code::List(keys)
-            }
-            Kind::Lambda => syntax_error("lambda"),
-            Kind::Not => {
-                let this = self.compile_key(id, "this")?;
-                Code::Call("NOT".to_owned(), vec![this])
-            }
-            Kind::Ordered => {
-                let flag = |key| Code::Const(Value::Bool(self.ast.get(id, key).truthy()));
-                let (desc, nulls_first) = (flag("desc"), flag("nulls_first"));
-                Code::Call(
-                    "ORDERED".to_owned(),
-                    vec![self.compile_key(id, "this")?, desc, nulls_first],
-                )
-            }
-            Kind::Bracket => self.bracket(id)?,
-            // A predicate, neither `Binary` nor `Func`
-            Kind::Between => self.rename(id)?,
-            Kind::Anonymous => self.anonymous(id)?,
-            _ if self.ast.is(id, Kind::Func) => match self.lambda_call(id)? {
-                Some(code) => code,
-                None => self.rename(id)?,
-            },
-            _ if self.ast.is(id, Kind::Binary) => self.rename(id)?,
-            _ => syntax_error(kind.info().name),
+                Kind::Extract => {
+                    let part = self
+                        .ast
+                        .child(id, "this")
+                        .map_or("", |this| self.ast.name(this))
+                        .to_lowercase();
+                    Code::Call(
+                        "EXTRACT".to_owned(),
+                        vec![
+                            Code::Const(Value::from(part)),
+                            self.compile_key(id, "expression")?,
+                        ],
+                    )
+                }
+                // py: generators/python.py::_like_sql
+                Kind::Like | Kind::ILike => {
+                    let name = if kind == Kind::Like { "LIKE" } else { "ILIKE" };
+                    let call = self.call_keys(name, id, &["this", "expression"])?;
+                    match self.ast.get(id, "negate").truthy() {
+                        true => Code::Call("NOT".to_owned(), vec![call]),
+                        false => call,
+                    }
+                }
+                Kind::In => {
+                    let mut items = Vec::new();
+                    items.extend(self.ast.child(id, "this"));
+                    items.extend(nodes(self.ast, id, "expressions"));
+                    self.call("IN", &items)?
+                }
+                Kind::Interval => {
+                    let unit = match self.ast.child(id, "unit") {
+                        Some(unit) => self.ast.name(unit).to_uppercase(),
+                        None => String::new(),
+                    };
+                    let this = self.compile_key(id, "this")?;
+                    Code::Call(
+                        "INTERVAL".to_owned(),
+                        vec![this, Code::Const(Value::from(unit))],
+                    )
+                }
+                Kind::Is => {
+                    let literal = self
+                        .ast
+                        .child(id, "this")
+                        .is_some_and(|this| self.ast.is(this, Kind::Literal));
+                    Code::Is {
+                        this: Box::new(self.compile_key(id, "this")?),
+                        other: Box::new(self.compile_key(id, "expression")?),
+                        negate: self.ast.get(id, "negate").truthy(),
+                        identity: !literal,
+                    }
+                }
+                Kind::JSONExtract => {
+                    let mut items = Vec::new();
+                    items.extend(self.ast.child(id, "this"));
+                    items.extend(self.ast.child(id, "expression"));
+                    items.extend(nodes(self.ast, id, "expressions"));
+                    self.call("JSONEXTRACT", &items)?
+                }
+                Kind::JSONPath => {
+                    let parts = nodes(self.ast, id, "expressions");
+                    let mut keys = Vec::new();
+                    for &part in parts.iter().skip(1) {
+                        let held = self.ast.get(part, "this").clone();
+                        keys.push(match (self.ast[part].kind, held) {
+                            (Kind::JSONPathKey, Arg::Str(key)) => {
+                                Code::Const(Value::from(key.as_str()))
+                            }
+                            (Kind::JSONPathSubscript, Arg::Int(key)) => {
+                                Code::Const(Value::from(key.to_string()))
+                            }
+                            // A wildcard or slice key, written as the base dialect writes it.
+                            (Kind::JSONPathSubscript, Arg::Node(node)) => {
+                                let base = Dialect::get_or_raise("").map_err(from_sqlglot)?;
+                                let text = base
+                                    .generate(self.ast, node, GeneratorOptions::default())
+                                    .map_err(from_sqlglot)?;
+                                Code::Const(Value::from(text))
+                            }
+                            (kind, _) => Code::Raise(error(
+                                PyErrorKind::Value,
+                                format!("Unsupported expression type {}", kind.info().name),
+                            )),
+                        });
+                    }
+                    Code::List(keys)
+                }
+                Kind::Lambda => syntax_error("lambda"),
+                Kind::Not => {
+                    let this = self.compile_key(id, "this")?;
+                    Code::Call("NOT".to_owned(), vec![this])
+                }
+                Kind::Ordered => {
+                    let flag = |key| Code::Const(Value::Bool(self.ast.get(id, key).truthy()));
+                    let (desc, nulls_first) = (flag("desc"), flag("nulls_first"));
+                    Code::Call(
+                        "ORDERED".to_owned(),
+                        vec![self.compile_key(id, "this")?, desc, nulls_first],
+                    )
+                }
+                Kind::Bracket => self.bracket(id)?,
+                // A predicate, neither `Binary` nor `Func`
+                Kind::Between => self.rename(id)?,
+                Kind::Anonymous => self.anonymous(id)?,
+                _ if self.ast.is(id, Kind::Func) => match self.lambda_call(id)? {
+                    Some(code) => code,
+                    None => self.rename(id)?,
+                },
+                _ if self.ast.is(id, Kind::Binary) => self.rename(id)?,
+                _ => syntax_error(kind.info().name),
+            })
         })
     }
 
@@ -1562,29 +1563,32 @@ fn append_unmatched_join_rows(
 
 /// A string that is equal for values which compare equal as dict keys.
 fn hash_key(values: &[Value]) -> Res<String> {
-    #[recursive::recursive]
     fn write(value: &Value, out: &mut String) -> Res<()> {
-        env::hashable(value)?;
-        match value {
-            Value::Bool(_) | Value::Int(_) => out.push_str(&value.int().unwrap_or(0).to_string()),
-            Value::Float(f) if f.fract() == 0.0 && f.abs() < 1e30 => {
-                out.push_str(&(*f as i128).to_string())
-            }
-            Value::Str(s) => out.push_str(&format!("s{s:?}")),
-            Value::Temporal(t) => {
-                out.push_str(&format!("t{}{}{}", t.is_datetime(), t.is_aware(), t))
-            }
-            Value::Tuple(items) => {
-                out.push('(');
-                for item in items.iter() {
-                    write(item, out)?;
+        ferrosql_sql::helper::maybe_grow(|| {
+            env::hashable(value)?;
+            match value {
+                Value::Bool(_) | Value::Int(_) => {
+                    out.push_str(&value.int().unwrap_or(0).to_string())
                 }
-                out.push(')');
+                Value::Float(f) if f.fract() == 0.0 && f.abs() < 1e30 => {
+                    out.push_str(&(*f as i128).to_string())
+                }
+                Value::Str(s) => out.push_str(&format!("s{s:?}")),
+                Value::Temporal(t) => {
+                    out.push_str(&format!("t{}{}{}", t.is_datetime(), t.is_aware(), t))
+                }
+                Value::Tuple(items) => {
+                    out.push('(');
+                    for item in items.iter() {
+                        write(item, out)?;
+                    }
+                    out.push(')');
+                }
+                other => out.push_str(&format!("{}{other}", other.type_name())),
             }
-            other => out.push_str(&format!("{}{other}", other.type_name())),
-        }
-        out.push(';');
-        Ok(())
+            out.push(';');
+            Ok(())
+        })
     }
     let mut out = String::new();
     for value in values {
@@ -1612,25 +1616,26 @@ fn sort_table(executor: &mut PythonExecutor<'_>, context: &mut Context, key: &[C
 }
 
 /// A stable merge sort that only uses `<` and propagates its errors.
-#[recursive::recursive]
 fn merge_sort(mut items: Vec<(Value, Row)>) -> Res<Vec<(Value, Row)>> {
-    if items.len() < 2 {
-        return Ok(items);
-    }
-    let right = merge_sort(items.split_off(items.len() / 2))?;
-    let mut left = merge_sort(items)?.into_iter().peekable();
-    let mut right = right.into_iter().peekable();
-    let mut out = Vec::new();
-    while let (Some(a), Some(b)) = (left.peek(), right.peek()) {
-        let next = match b.0.lt(&a.0)? {
-            true => right.next(),
-            false => left.next(),
-        };
-        out.extend(next);
-    }
-    out.extend(left);
-    out.extend(right);
-    Ok(out)
+    ferrosql_sql::helper::maybe_grow(|| {
+        if items.len() < 2 {
+            return Ok(items);
+        }
+        let right = merge_sort(items.split_off(items.len() / 2))?;
+        let mut left = merge_sort(items)?.into_iter().peekable();
+        let mut right = right.into_iter().peekable();
+        let mut out = Vec::new();
+        while let (Some(a), Some(b)) = (left.peek(), right.peek()) {
+            let next = match b.0.lt(&a.0)? {
+                true => right.next(),
+                false => left.next(),
+            };
+            out.extend(next);
+        }
+        out.extend(left);
+        out.extend(right);
+        Ok(out)
+    })
 }
 
 /// The number of columns of the leftmost select.

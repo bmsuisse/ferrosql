@@ -61,33 +61,33 @@ impl Mapping {
     }
 
     // py: helper.py::dict_depth
-    #[recursive::recursive]
     fn depth(&self) -> usize {
-        match self {
+        ferrosql_base::helper::maybe_grow(|| match self {
             Mapping::Dict(entries) => 1 + entries.first().map_or(0, |(_, value)| value.depth()),
             _ => 0,
-        }
+        })
     }
 
     // py: schema.py::nested_set
-    #[recursive::recursive]
     fn set(&mut self, keys: &[String], value: Mapping) {
-        let Some((first, rest)) = keys.split_first() else {
-            return;
-        };
-        if !self.is_dict() {
-            *self = Mapping::Dict(Vec::new());
-        }
-        let Mapping::Dict(entries) = self else { return };
-        let at = entries.iter().position(|(k, _)| k == first);
-        let at = at.unwrap_or_else(|| {
-            entries.push((first.clone(), Mapping::Dict(Vec::new())));
-            entries.len() - 1
-        });
-        match rest.is_empty() {
-            true => entries[at].1 = value,
-            false => entries[at].1.set(rest, value),
-        }
+        ferrosql_base::helper::maybe_grow(|| {
+            let Some((first, rest)) = keys.split_first() else {
+                return;
+            };
+            if !self.is_dict() {
+                *self = Mapping::Dict(Vec::new());
+            }
+            let Mapping::Dict(entries) = self else { return };
+            let at = entries.iter().position(|(k, _)| k == first);
+            let at = at.unwrap_or_else(|| {
+                entries.push((first.clone(), Mapping::Dict(Vec::new())));
+                entries.len() - 1
+            });
+            match rest.is_empty() {
+                true => entries[at].1 = value,
+                false => entries[at].1.set(rest, value),
+            }
+        })
     }
 }
 
@@ -107,17 +107,18 @@ pub fn column_mapping(columns: &str) -> Res<Vec<(String, Mapping)>> {
 }
 
 // py: schema.py::flatten_schema
-#[recursive::recursive]
 fn flatten_schema(schema: &Mapping, depth: usize, keys: &[String], out: &mut Vec<Vec<String>>) {
-    for (key, value) in schema.entries() {
-        let mut path = keys.to_vec();
-        path.push(key.clone());
-        if depth == 1 || !value.is_dict() {
-            out.push(path);
-        } else if depth >= 2 {
-            flatten_schema(value, depth - 1, &path, out);
+    ferrosql_base::helper::maybe_grow(|| {
+        for (key, value) in schema.entries() {
+            let mut path = keys.to_vec();
+            path.push(key.clone());
+            if depth == 1 || !value.is_dict() {
+                out.push(path);
+            } else if depth >= 2 {
+                flatten_schema(value, depth - 1, &path, out);
+            }
         }
-    }
+    })
 }
 
 fn flattened(schema: &Mapping, depth: usize) -> Vec<Vec<String>> {
@@ -214,6 +215,9 @@ pub struct MappingSchema {
     find_cache: HashMap<(Vec<String>, bool), Option<Arc<Mapping>>>,
     // py: schema.py::MappingSchema._normalized_table_cache
     table_cache: HashMap<TableKey, Vec<String>>,
+    table_index: HashMap<String, usize>,
+    /// Pre-normalized, depth-1 internal schema created from a raw mapping without cache tracking.
+    ephemeral: bool,
     /// Answers in place of the mapping.
     pub host: Option<Arc<dyn SchemaHost>>,
 }
@@ -269,6 +273,8 @@ impl MappingSchema {
             depth: 0,
             find_cache: HashMap::default(),
             table_cache: HashMap::default(),
+            table_index: HashMap::default(),
+            ephemeral: false,
             host: None,
         };
         schema.mapping = match normalize {
@@ -281,6 +287,7 @@ impl MappingSchema {
         };
         let depth = schema.depth();
         schema.paths = Paths::new(&schema.mapping, depth);
+        schema.rebuild_table_index();
         let udf_depth = schema.udf_mapping.depth();
         schema.udf_paths = Paths::new(&schema.udf_mapping, udf_depth);
         Ok(schema)
@@ -308,6 +315,33 @@ impl MappingSchema {
         Self::new(mapping, none, Ast::new(), dialect, normalize)
     }
 
+    /// Creates a pre-normalized depth-1 schema directly without building path lists or
+    /// normalizing entries. Used for ephemeral per-call schemas ingested from raw dicts.
+    pub fn from_ephemeral_mapping(mapping: Mapping, dialect: Dialect) -> Self {
+        let depth = usize::from(!mapping.entries().is_empty());
+        let mut schema = Self {
+            mapping,
+            udf_mapping: Mapping::Dict(Vec::new()),
+            visible: Mapping::Dict(Vec::new()),
+            dialect,
+            normalize: false,
+            own_dialect: None,
+            types: Ast::new(),
+            paths: Paths::default(),
+            udf_paths: Paths::default(),
+            type_cache: HashMap::default(),
+            name_cache: HashMap::default(),
+            depth,
+            find_cache: HashMap::default(),
+            table_cache: HashMap::default(),
+            table_index: HashMap::default(),
+            ephemeral: true,
+            host: None,
+        };
+        schema.rebuild_table_index();
+        schema
+    }
+
     /// A table given as SQL, in an arena of its own.
     // py: schema.py::MappingSchema._normalize_table_parts
     pub fn parse_table(&self, table: &str) -> Res<(Ast, NodeId)> {
@@ -322,6 +356,15 @@ impl MappingSchema {
     /// A column name given as SQL, as an identifier in `ast`.
     // py: expressions/builders.py::parse_identifier
     pub fn parse_column(&self, ast: &mut Ast, column: &str) -> Res<NodeId> {
+        if self.dialect.user.is_none()
+            && is_plain_ascii_ident(column)
+            && !matches!(
+                column.to_ascii_uppercase().as_str(),
+                "TRUE" | "FALSE" | "NULL" | "CURRENT_DATE" | "CURRENT_TIME" | "CURRENT_TIMESTAMP"
+            )
+        {
+            return Ok(ast.identifier(column, Some(false)));
+        }
         let options = ParserOptions {
             error_level: ErrorLevel::Immediate,
             ..Default::default()
@@ -405,12 +448,13 @@ impl MappingSchema {
     }
 
     // py: schema.py::MappingSchema.depth
-    #[recursive::recursive]
     pub fn depth(&mut self) -> usize {
-        if !self.is_empty() && self.depth == 0 {
-            self.depth = self.mapping.depth().saturating_sub(1);
-        }
-        self.depth
+        ferrosql_base::helper::maybe_grow(|| {
+            if !self.is_empty() && self.depth == 0 {
+                self.depth = self.mapping.depth().saturating_sub(1);
+            }
+            self.depth
+        })
     }
 
     // py: schema.py::AbstractMappingSchema.supported_table_args
@@ -438,57 +482,58 @@ impl MappingSchema {
         self.normalize_mapping_slow(&schema)
     }
 
-    #[recursive::recursive]
     fn normalize_level(&mut self, schema: Mapping, remaining: usize) -> Mapping {
-        let Mapping::Dict(mut entries) = schema else {
-            return schema;
-        };
-        let is_table = remaining > 0;
-        let mut has_dup = false;
-        for (key, value) in &mut entries {
-            let owned = std::mem::take(key);
-            *key = self.normalize_name_owned(owned, is_table);
-            if is_table {
-                let child = std::mem::take(value);
-                *value = self.normalize_level(child, remaining - 1);
+        ferrosql_base::helper::maybe_grow(|| {
+            let Mapping::Dict(mut entries) = schema else {
+                return schema;
+            };
+            let is_table = remaining > 0;
+            let mut has_dup = false;
+            for (key, value) in &mut entries {
+                let owned = std::mem::take(key);
+                *key = self.normalize_name_owned(owned, is_table);
+                if is_table {
+                    let child = std::mem::take(value);
+                    *value = self.normalize_level(child, remaining - 1);
+                }
             }
-        }
-        if entries.len() <= 16 {
-            'outer: for i in 0..entries.len() {
-                for j in (i + 1)..entries.len() {
-                    if entries[i].0 == entries[j].0 {
+            if entries.len() <= 16 {
+                'outer: for i in 0..entries.len() {
+                    for j in (i + 1)..entries.len() {
+                        if entries[i].0 == entries[j].0 {
+                            has_dup = true;
+                            break 'outer;
+                        }
+                    }
+                }
+            } else {
+                let mut seen = HashMap::with_capacity_and_hasher(entries.len(), Default::default());
+                for (key, _) in &entries {
+                    if seen.insert(key.as_str(), ()).is_some() {
                         has_dup = true;
-                        break 'outer;
+                        break;
                     }
                 }
             }
-        } else {
-            let mut seen = HashMap::with_capacity_and_hasher(entries.len(), Default::default());
-            for (key, _) in &entries {
-                if seen.insert(key.as_str(), ()).is_some() {
-                    has_dup = true;
-                    break;
-                }
+            if !has_dup {
+                return Mapping::Dict(entries);
             }
-        }
-        if !has_dup {
-            return Mapping::Dict(entries);
-        }
-        // Preserve first-seen key order with last-write-wins (or recursive dict merge), matching
-        // `nested_set`.
-        let mut out: Vec<(String, Mapping)> = Vec::with_capacity(entries.len());
-        for (key, value) in entries {
-            if let Some((_, existing)) = out.iter_mut().find(|(k, _)| k == &key) {
-                if is_table {
-                    merge_mapping(existing, value, remaining - 1);
+            // Preserve first-seen key order with last-write-wins (or recursive dict merge), matching
+            // `nested_set`.
+            let mut out: Vec<(String, Mapping)> = Vec::with_capacity(entries.len());
+            for (key, value) in entries {
+                if let Some((_, existing)) = out.iter_mut().find(|(k, _)| k == &key) {
+                    if is_table {
+                        merge_mapping(existing, value, remaining - 1);
+                    } else {
+                        *existing = value;
+                    }
                 } else {
-                    *existing = value;
+                    out.push((key, value));
                 }
-            } else {
-                out.push((key, value));
             }
-        }
-        Mapping::Dict(out)
+            Mapping::Dict(out)
+        })
     }
 
     // Slow path for empty, non-dict, or ragged schemas so error messages match sqlglot verbatim.
@@ -673,6 +718,25 @@ impl MappingSchema {
     ) -> Res<Option<Mapping>> {
         let args = self.supported_table_args()?;
         parts.truncate(args.len());
+        if self.ephemeral && self.depth == 1 {
+            let Some(name) = parts.first() else {
+                return Ok(None);
+            };
+            let Mapping::Dict(entries) = &self.mapping else {
+                return Ok(None);
+            };
+            let found = if !self.table_index.is_empty() {
+                self.table_index
+                    .get(name)
+                    .and_then(|&idx| entries.get(idx).map(|(_, v)| v.clone()))
+            } else {
+                entries
+                    .iter()
+                    .find(|(k, _)| k == name)
+                    .map(|(_, v)| v.clone())
+            };
+            return Ok(found);
+        }
         let Some(mut resolved) = self.paths.find(parts.clone(), raise_on_missing)? else {
             return Ok(None);
         };
@@ -743,7 +807,60 @@ impl MappingSchema {
             self.paths.0.push(parts);
         }
         self.find_cache.clear();
+        self.table_index.clear();
         Ok(())
+    }
+
+    fn rebuild_table_index(&mut self) {
+        self.table_index.clear();
+        if self.depth == 1
+            && let Mapping::Dict(entries) = &self.mapping
+            && entries.len() > 8
+        {
+            self.table_index.reserve(entries.len());
+            for (i, (name, _)) in entries.iter().enumerate() {
+                self.table_index.insert(name.clone(), i);
+            }
+        }
+    }
+
+    fn single_part_table(&self, ast: &Ast, table: NodeId) -> Option<&Mapping> {
+        if self.depth != 1 || self.host.is_some() || self.dialect.user.is_some() {
+            return None;
+        }
+        if ast.child(table, "catalog").is_some() || ast.child(table, "db").is_some() {
+            return None;
+        }
+        let this = ast.child(table, "this")?;
+        if !ast.is(this, Kind::Identifier) {
+            return None;
+        }
+        let name = ast.this(this).as_str()?;
+        if !is_plain_ascii_ident(name) || (self.normalize && name.len() > 64) {
+            return None;
+        }
+        let mut buf = [0u8; 64];
+        let folded = if self.normalize {
+            let quoted = ast.get(this, "quoted").truthy();
+            fold_ascii_buf(name, quoted, true, self.normalize, &self.dialect, &mut buf)
+        } else {
+            name
+        };
+        let Mapping::Dict(entries) = &self.mapping else {
+            return None;
+        };
+        if !self.table_index.is_empty() {
+            let &idx = self.table_index.get(folded)?;
+            return entries.get(idx).map(|(_, v)| v);
+        }
+        entries.iter().find(|(k, _)| k == folded).map(|(_, v)| v)
+    }
+
+    pub(crate) fn has_columns(&mut self, ast: &mut Ast, table: NodeId) -> Res<bool> {
+        if let Some(Mapping::Dict(entries)) = self.single_part_table(ast, table) {
+            return Ok(!entries.is_empty());
+        }
+        Ok(!self.column_names(ast, table, false)?.is_empty())
     }
 
     // py: schema.py::MappingSchema.column_names
@@ -755,6 +872,12 @@ impl MappingSchema {
     ) -> Res<Vec<String>> {
         if let Some(host) = &self.host {
             return host.column_names(ast, table, only_visible);
+        }
+        if self.ephemeral
+            && (!only_visible || self.visible.entries().is_empty())
+            && let Some(Mapping::Dict(entries)) = self.single_part_table(ast, table)
+        {
+            return Ok(entries.iter().map(|(k, _)| k.clone()).collect());
         }
         let parts = self.table_parts(ast, table)?;
         let Some(schema) = self.find_parts(parts.clone(), true, false)? else {
@@ -776,6 +899,16 @@ impl MappingSchema {
         table: NodeId,
         column: NodeId,
     ) -> Res<Option<Mapping>> {
+        if self.ephemeral
+            && let Some(schema) = self.single_part_table(ast, table)
+        {
+            let identifier = match ast.is(column, Kind::Column) {
+                true => ast.child(column, "this"),
+                false => Some(column),
+            };
+            let name = identifier.map_or("", |id| ast.name(id));
+            return Ok(schema.get(name).cloned());
+        }
         let parts = self.table_parts(ast, table)?;
         let identifier = match ast.is(column, Kind::Column) {
             true => ast.child(column, "this"),
@@ -803,6 +936,27 @@ impl MappingSchema {
         {
             let (types, root) = found?;
             return Ok(Some(self.types.copy_from(&types, root)));
+        }
+        if self.ephemeral
+            && self.host.is_none()
+            && let Some(schema) = self.single_part_table(ast, table)
+        {
+            let identifier = match ast.is(column, Kind::Column) {
+                true => ast.child(column, "this"),
+                false => Some(column),
+            };
+            let name = identifier.map_or("", |id| ast.name(id));
+            return match schema.get(name) {
+                Some(Mapping::DataType(node)) => Ok(Some(*node)),
+                Some(Mapping::Type(sql)) => {
+                    if let Some(&node) = self.type_cache.get(sql) {
+                        return Ok(Some(node));
+                    }
+                    let owned = sql.clone();
+                    Ok(Some(self.to_data_type(&owned)?))
+                }
+                _ => Ok(None),
+            };
         }
         Ok(match self.column_entry(ast, table, column)? {
             Some(Mapping::DataType(node)) => Some(node),
@@ -854,15 +1008,74 @@ impl MappingSchema {
         if let Some(&node) = self.type_cache.get(schema_type) {
             return Ok(node);
         }
+        use std::cell::RefCell;
+        type BareTypeCache = HashMap<(&'static str, bool), HashMap<String, Option<(DType, bool)>>>;
+        thread_local! {
+            static BARE_TYPES: RefCell<Option<Box<BareTypeCache>>> = const { RefCell::new(None) };
+        }
         let udt = self.dialect.supports_user_defined_types;
+        let bucket_key = (self.dialect.data.name, udt);
+        let fast_eligible = self.dialect.is_stock() && schema_type.len() <= 32;
+        let cached = if fast_eligible {
+            let hit = BARE_TYPES.with(|cell| {
+                cell.borrow()
+                    .as_ref()
+                    .and_then(|map| map.get(&bucket_key))
+                    .and_then(|m| m.get(schema_type))
+                    .copied()
+            });
+            if let Some(Some((dt, nested_false))) = hit {
+                let node = if nested_false {
+                    make!(self.types, Kind::DataType, this = dt, nested = false)
+                } else {
+                    self.types.data_type(dt)
+                };
+                self.type_cache.insert(schema_type.to_owned(), node);
+                return Ok(node);
+            }
+            hit
+        } else {
+            None
+        };
         let (mut ast, root) = parse_data_type(&self.dialect, schema_type, udt)?;
         let nodes: Vec<NodeId> = ast.walk(root, true).collect();
         for node in nodes {
             normalize_identifier(&mut ast, node, &self.dialect);
         }
+        if fast_eligible && cached.is_none() {
+            let bare = bare_data_type(&ast, root);
+            BARE_TYPES.with(|cell| {
+                cell.borrow_mut()
+                    .get_or_insert_with(|| Box::new(HashMap::default()))
+                    .entry(bucket_key)
+                    .or_default()
+                    .insert(schema_type.to_owned(), bare);
+            });
+        }
         let node = self.types.copy_from(&ast, root);
         self.type_cache.insert(schema_type.to_owned(), node);
         Ok(node)
+    }
+}
+
+fn bare_data_type(ast: &Ast, root: NodeId) -> Option<(DType, bool)> {
+    let node = &ast[root];
+    if node.kind != Kind::DataType
+        || !node.comments.is_empty()
+        || !node.meta.is_empty()
+        || node.dtype.is_some()
+        || node.subclass.is_some()
+    {
+        return None;
+    }
+    match node.args.entries() {
+        [(k, Value::DType(dt))] if k.as_ref() == "this" => Some((*dt, false)),
+        [(k0, Value::DType(dt)), (k1, Value::Bool(false))]
+            if k0.as_ref() == "this" && k1.as_ref() == "nested" =>
+        {
+            Some((*dt, true))
+        }
+        _ => None,
     }
 }
 
@@ -895,39 +1108,79 @@ fn is_plain_ascii_ident(name: &str) -> bool {
         && rest.iter().all(|&b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
-#[recursive::recursive]
 fn is_uniform_mapping(mapping: &Mapping, remaining: usize) -> bool {
-    let Mapping::Dict(entries) = mapping else {
-        return false;
-    };
-    if entries.is_empty() {
-        return false;
-    }
-    if remaining == 0 {
-        entries.iter().all(|(_, value)| !value.is_dict())
-    } else {
-        entries
-            .iter()
-            .all(|(_, value)| is_uniform_mapping(value, remaining - 1))
-    }
+    ferrosql_base::helper::maybe_grow(|| {
+        let Mapping::Dict(entries) = mapping else {
+            return false;
+        };
+        if entries.is_empty() {
+            return false;
+        }
+        if remaining == 0 {
+            entries.iter().all(|(_, value)| !value.is_dict())
+        } else {
+            entries
+                .iter()
+                .all(|(_, value)| is_uniform_mapping(value, remaining - 1))
+        }
+    })
 }
 
-#[recursive::recursive]
 fn merge_mapping(dst: &mut Mapping, src: Mapping, remaining: usize) {
-    let (Mapping::Dict(dst_entries), Mapping::Dict(src_entries)) = (dst, src) else {
-        return;
-    };
-    for (key, value) in src_entries {
-        if let Some((_, existing)) = dst_entries.iter_mut().find(|(k, _)| k == &key) {
-            if remaining > 0 {
-                merge_mapping(existing, value, remaining - 1);
+    ferrosql_base::helper::maybe_grow(|| {
+        let (Mapping::Dict(dst_entries), Mapping::Dict(src_entries)) = (dst, src) else {
+            return;
+        };
+        for (key, value) in src_entries {
+            if let Some((_, existing)) = dst_entries.iter_mut().find(|(k, _)| k == &key) {
+                if remaining > 0 {
+                    merge_mapping(existing, value, remaining - 1);
+                } else {
+                    *existing = value;
+                }
             } else {
-                *existing = value;
+                dst_entries.push((key, value));
             }
-        } else {
-            dst_entries.push((key, value));
         }
+    })
+}
+
+/// Stack-buffer variant of [`fold_identifier_name`] for plain ASCII identifiers up to 64 bytes.
+fn fold_ascii_buf<'a>(
+    text: &'a str,
+    quoted: bool,
+    is_table: bool,
+    normalize: bool,
+    dialect: &Dialect,
+    buf: &'a mut [u8; 64],
+) -> &'a str {
+    use NormalizationStrategy as Strategy;
+    if !normalize {
+        return text;
     }
+    let strategy = dialect.normalization_strategy;
+    match strategy {
+        Strategy::CaseSensitive => return text,
+        Strategy::CaseInsensitiveExceptTables if is_table => return text,
+        Strategy::CaseInsensitive
+        | Strategy::CaseInsensitiveUppercase
+        | Strategy::CaseInsensitiveExceptTables => {}
+        _ if quoted => return text,
+        _ => {}
+    }
+    let upper = matches!(
+        strategy,
+        Strategy::Uppercase | Strategy::CaseInsensitiveUppercase
+    );
+    let bytes = text.as_bytes();
+    for (dst, &src) in buf[..bytes.len()].iter_mut().zip(bytes) {
+        *dst = if upper {
+            src.to_ascii_uppercase()
+        } else {
+            src.to_ascii_lowercase()
+        };
+    }
+    std::str::from_utf8(&buf[..bytes.len()]).unwrap_or(text)
 }
 
 /// Folds a standalone identifier name identically to `normalize_identifier`.
@@ -1041,5 +1294,52 @@ fn built_data_type(dialect: &Dialect, sql: &str, udt: bool) -> Res<Option<(Ast, 
             Ok(Some((ast, root)))
         }
         _ => Ok(None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fast_paths_match_parser() {
+        for dialect_name in ["", "duckdb", "databricks", "snowflake", "postgres"] {
+            let dialect = Dialect::get_or_raise(dialect_name).unwrap();
+            let mut schema = MappingSchema::empty(dialect.clone()).unwrap();
+            for col in ["col", "_id", "Foo_1", "ORDER", "select_x"] {
+                let mut fast_ast = Ast::new();
+                let fast_id = schema.parse_column(&mut fast_ast, col).unwrap();
+                let options = ParserOptions {
+                    error_level: ErrorLevel::Immediate,
+                    ..Default::default()
+                };
+                let (parsed_ast, stmts) =
+                    dialect.parse_into(Kind::Identifier, col, options).unwrap();
+                let parsed_id = stmts[0].unwrap();
+                assert_eq!(fast_ast[fast_id].kind, parsed_ast[parsed_id].kind);
+                assert_eq!(fast_ast.name(fast_id), parsed_ast.name(parsed_id));
+                assert_eq!(
+                    fast_ast.get(fast_id, "quoted").truthy(),
+                    parsed_ast.get(parsed_id, "quoted").truthy()
+                );
+            }
+            for ty in [
+                "bigint",
+                "double",
+                "string",
+                "int",
+                "date",
+                "decimal(10, 2)",
+            ] {
+                let first = schema.to_data_type(ty).unwrap();
+                let mut schema2 = MappingSchema::empty(dialect.clone()).unwrap();
+                let second = schema2.to_data_type(ty).unwrap();
+                assert_eq!(schema.types[first].kind, schema2.types[second].kind);
+                assert_eq!(
+                    schema.types.this(first).as_dtype(),
+                    schema2.types.this(second).as_dtype()
+                );
+            }
+        }
     }
 }

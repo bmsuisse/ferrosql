@@ -90,6 +90,9 @@ fn schema_rule<'py>(
 
 fn clone_node(node: &Bound<'_, Node>) -> PyResult<(Ast, NodeId)> {
     Ok(handle(node)?.with(&[], |tree, id, _| {
+        if let Some(ast) = tree.ast.clone_root(id) {
+            return (ast, id);
+        }
         let mut ast = Ast::new();
         let root = ast.copy_from(tree.ast, id);
         (ast, root)
@@ -124,54 +127,56 @@ fn handed_back<'py>(expression: &Object<'py>, found: &Handle) -> PyResult<Bound<
 }
 
 /// One value of a schema dict; data type nodes are copied into `types`.
-#[recursive::recursive]
 fn mapping(value: &Object<'_>, types: &mut Ast) -> PyResult<Mapping> {
-    let _nesting = Nesting::enter()?;
-    if let Ok(entries) = value.cast::<PyDict>() {
-        let mut out = Vec::with_capacity(entries.len());
-        for (key, value) in entries {
-            let key = match key.cast::<PyString>() {
-                Ok(s) => s.to_cow()?.into_owned(),
-                Err(_) => key.str()?.to_cow()?.into_owned(),
-            };
-            out.push((key, mapping(&value, types)?));
+    ferrosql_core::helper::maybe_grow(|| {
+        let _nesting = Nesting::enter()?;
+        if let Ok(entries) = value.cast::<PyDict>() {
+            let mut out = Vec::with_capacity(entries.len());
+            for (key, value) in entries {
+                let key = match key.cast::<PyString>() {
+                    Ok(s) => s.to_cow()?.into_owned(),
+                    Err(_) => key.str()?.to_cow()?.into_owned(),
+                };
+                out.push((key, mapping(&value, types)?));
+            }
+            return Ok(Mapping::Dict(out));
         }
-        return Ok(Mapping::Dict(out));
-    }
-    if let Ok(sql) = value.cast::<PyString>() {
-        return Ok(Mapping::Type(sql.to_cow()?.into_owned()));
-    }
-    if let Ok(node) = value.cast::<Node>() {
-        let copy = handle(node)?.with(&[], |tree, id, _| types.copy_from(tree.ast, id));
-        return Ok(Mapping::DataType(copy));
-    }
-    // A collection of column names; only the names are kept
-    if value.is_instance_of::<PySet>()
-        || value.is_instance_of::<PyFrozenSet>()
-        || value.is_instance_of::<PyList>()
-        || value.is_instance_of::<PyTuple>()
-    {
-        let names = value
-            .try_iter()?
-            .map(|name| Ok((name?.str()?.to_string(), Mapping::Other)));
-        return Ok(Mapping::Dict(names.collect::<PyResult<_>>()?));
-    }
-    Ok(Mapping::Other)
+        if let Ok(sql) = value.cast::<PyString>() {
+            return Ok(Mapping::Type(sql.to_cow()?.into_owned()));
+        }
+        if let Ok(node) = value.cast::<Node>() {
+            let copy = handle(node)?.with(&[], |tree, id, _| types.copy_from(tree.ast, id));
+            return Ok(Mapping::DataType(copy));
+        }
+        // A collection of column names; only the names are kept
+        if value.is_instance_of::<PySet>()
+            || value.is_instance_of::<PyFrozenSet>()
+            || value.is_instance_of::<PyList>()
+            || value.is_instance_of::<PyTuple>()
+        {
+            let names = value
+                .try_iter()?
+                .map(|name| Ok((name?.str()?.to_string(), Mapping::Other)));
+            return Ok(Mapping::Dict(names.collect::<PyResult<_>>()?));
+        }
+        Ok(Mapping::Other)
+    })
 }
 
-#[recursive::recursive]
 fn mapping_object<'py>(py: Python<'py>, value: &Mapping, types: &Ast) -> PyResult<Object<'py>> {
-    Ok(match value {
-        Mapping::Dict(entries) => {
-            let dict = PyDict::new(py);
-            for (key, value) in entries {
-                dict.set_item(key, mapping_object(py, value, types)?)?;
+    ferrosql_core::helper::maybe_grow(|| {
+        Ok(match value {
+            Mapping::Dict(entries) => {
+                let dict = PyDict::new(py);
+                for (key, value) in entries {
+                    dict.set_item(key, mapping_object(py, value, types)?)?;
+                }
+                dict.into_any()
             }
-            dict.into_any()
-        }
-        Mapping::Type(sql) => PyString::new(py, sql).into_any(),
-        Mapping::DataType(id) => data_type(py, types, Some(*id))?.into_any(),
-        Mapping::Other => py.None().into_bound(py),
+            Mapping::Type(sql) => PyString::new(py, sql).into_any(),
+            Mapping::DataType(id) => data_type(py, types, Some(*id))?.into_any(),
+            Mapping::Other => py.None().into_bound(py),
+        })
     })
 }
 
@@ -521,15 +526,14 @@ impl PySchema {
 }
 
 /// Moves the data types of a mapping from their tree into the schema's.
-#[recursive::recursive]
 fn adopt(mapping: &mut Mapping, from: &Ast, into: &mut Ast) {
-    match mapping {
+    ferrosql_core::helper::maybe_grow(|| match mapping {
         Mapping::Dict(entries) => entries
             .iter_mut()
             .for_each(|(_, value)| adopt(value, from, into)),
         Mapping::DataType(id) => *id = into.copy_from(from, *id),
         _ => {}
-    }
+    })
 }
 
 fn copy_mapping(mapping: &Mapping, from: &Ast) -> (Mapping, Ast) {
@@ -616,14 +620,15 @@ pub(crate) fn with_schema<R>(
 ) -> PyResult<R> {
     let py = schema.py();
     let own = schema.cast::<PySchema>().ok();
-    let overridden = |method: &str| -> PyResult<bool> {
-        let base = py.get_type::<PySchema>().getattr(method)?;
-        Ok(!schema.get_type().getattr(method)?.is(&base)
-            || schema.getattr("__dict__")?.contains(method)?)
-    };
     let (replaced, custom) = match own {
         None => (true, true),
+        Some(_) if super::schema_ingest::is_plain_mapping_schema(schema)? => (false, false),
         Some(_) => {
+            let overridden = |method: &str| -> PyResult<bool> {
+                let base = py.get_type::<PySchema>().getattr(method)?;
+                Ok(!schema.get_type().getattr(method)?.is(&base)
+                    || schema.getattr("__dict__")?.contains(method)?)
+            };
             let custom = overridden("get_column_type")?;
             (custom || overridden("column_names")?, custom)
         }
@@ -1515,7 +1520,26 @@ fn _qualify<'py>(
     let own = PyAnnotator::default();
     let borrowed = annotator.as_ref().map(|found| found.borrow());
     let annotator = borrowed.as_deref().unwrap_or(&own);
-    let found = with_schema(schema, dialect.user.is_some(), |schema| {
+    let fast_schema = if db.is_none()
+        && catalog.is_none()
+        && dialect.user.is_none()
+        && schema.cast::<PySchema>().is_err()
+    {
+        handle(&named)?.with(&[], |tree, id, _| {
+            super::schema_ingest::schema_from_pydict_for_ast(
+                schema,
+                tree.ast,
+                id,
+                &[],
+                &[],
+                &dialect,
+                true,
+            )
+        })?
+    } else {
+        None
+    };
+    let run_rest = |schema: &mut MappingSchema| {
         annotator.with(named.as_any(), |tree, id, memory| {
             let cell = RefCell::new(std::mem::take(memory));
             let options = qualify::Options {
@@ -1538,7 +1562,11 @@ fn _qualify<'py>(
             *memory = cell.into_inner();
             result
         })
-    })?;
+    };
+    let found = match fast_schema {
+        Some(mut schema) => run_rest(&mut schema)?,
+        None => with_schema(schema, dialect.user.is_some(), run_rest)?,
+    };
     let py = expression.py();
     emit_logs(py)?;
     let found = found.map_err(|error| to_py(py, &error))?;
@@ -1872,20 +1900,64 @@ fn _optimize<'py>(
     opts.leave_tables_isolated = leave_tables_isolated;
 
     if let Ok(text) = expression.extract::<&str>() {
-        let result: Result<(Ast, NodeId), SqlglotError> = with_schema(schema, false, |schema| {
-            let parsed = (|| {
-                let (mut ast, root) = dialect.parse_one(text, ParserOptions::default())?;
-                let root = optimizer::optimize(&mut ast, root, &dialect, schema, opts)?;
-                Ok((ast, root))
-            })();
-            Ok(parsed)
-        })?;
+        let (mut ast, root) = dialect
+            .parse_one(text, ParserOptions::default())
+            .map_err(|error| to_py(py, &error))?;
+        let raw_schema = if db.is_none() && catalog.is_none() && schema.cast::<PySchema>().is_err()
+        {
+            super::schema_ingest::schema_from_pydict_for_ast(
+                schema,
+                &ast,
+                root,
+                &[],
+                &[],
+                &dialect,
+                true,
+            )?
+        } else {
+            None
+        };
+        let result: Result<(Ast, NodeId), SqlglotError> = match raw_schema {
+            Some(mut fast_schema) => {
+                optimizer::optimize(&mut ast, root, &dialect, &mut fast_schema, opts)
+                    .map(|root| (ast, root))
+            }
+            None if schema.cast::<PySchema>().is_ok() => with_schema(schema, false, |schema| {
+                Ok(optimizer::optimize(&mut ast, root, &dialect, schema, opts)
+                    .map(|root| (ast, root)))
+            })?,
+            None => {
+                let _ = ferrosql_core::log::take();
+                return Ok(None);
+            }
+        };
         emit_logs(py)?;
         let (ast, root) = result.map_err(|error| to_py(py, &error))?;
         return Ok(Some(owned(py, ast, root)?));
     }
 
     let expr_node = node(expression)?;
+    if copy && db.is_none() && catalog.is_none() && schema.cast::<PySchema>().is_err() {
+        let (mut ast, root) = clone_node(expr_node)?;
+        let Some(mut fast_schema) = super::schema_ingest::schema_from_pydict_for_ast(
+            schema,
+            &ast,
+            root,
+            &[],
+            &[],
+            &dialect,
+            true,
+        )?
+        else {
+            return Ok(None);
+        };
+        let found = optimizer::optimize(&mut ast, root, &dialect, &mut fast_schema, opts)
+            .map(|root| Handle::new(ast, root));
+        return Ok(Some(finish(expression, found)?));
+    }
+    if schema.cast::<PySchema>().is_err() {
+        return Ok(None);
+    }
     let found: Result<Handle, SqlglotError> = with_schema(schema, false, |schema| {
         if copy {
             let (mut ast, root) = clone_node(expr_node)?;

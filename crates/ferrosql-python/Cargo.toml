@@ -14,7 +14,6 @@ doc = false
 test = false
 
 [dependencies]
-recursive = "0.1.1"
 ferrosql-core = { workspace = true, features = ["tokio"] }
 ferrosql-lineage = { version = "1.0.3", path = "../ferrosql-lineage" }
 mimalloc = "0.1"

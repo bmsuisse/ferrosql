@@ -69,85 +69,86 @@ fn clock(value: &Bound<'_, PyAny>) -> PyResult<Clock> {
 }
 
 /// A Python object as the value a query works with.
-#[recursive::recursive]
 fn to_value(object: &Bound<'_, PyAny>) -> PyResult<Value> {
-    let _nesting = Nesting::enter()?;
-    let py = object.py();
-    if object.is_none() {
-        return Ok(Value::None);
-    }
-    if let Ok(value) = object.cast::<PyBool>() {
-        return Ok(Value::Bool(value.is_true()));
-    }
-    if object.cast::<PyInt>().is_ok() {
-        return Ok(Value::Int(object.extract()?));
-    }
-    if let Ok(value) = object.cast::<PyFloat>() {
-        return Ok(Value::Float(value.value()));
-    }
-    if let Ok(value) = object.cast::<PyString>() {
-        return Ok(Value::from(&*value.to_cow()?));
-    }
-    if let Ok(value) = object.cast::<PyComplex>() {
-        return Ok(Value::Complex(value.real(), value.imag()));
-    }
-    let items = |object: &Bound<'_, PyAny>| -> PyResult<Rc<[Value]>> {
-        object.try_iter()?.map(|item| to_value(&item?)).collect()
-    };
-    if object.cast::<PyList>().is_ok() {
-        return Ok(Value::List(items(object)?));
-    }
-    if object.cast::<PyTuple>().is_ok() {
-        return Ok(Value::Tuple(items(object)?));
-    }
-    if object.cast::<PySet>().is_ok() || object.cast::<PyFrozenSet>().is_ok() {
-        return Ok(Value::Set(items(object)?));
-    }
-    if let Ok(dict) = object.cast::<PyDict>() {
-        let entries = dict
-            .iter()
-            .map(|(key, value)| Ok((to_value(&key)?, to_value(&value)?)));
-        return Ok(Value::Dict(entries.collect::<PyResult<_>>()?));
-    }
-    if let Some(members) = DTYPE_MEMBERS.get(py)
-        && let Some(at) = members.iter().position(|member| object.is(member))
-    {
-        return Ok(Value::DType(DTYPES[at].0));
-    }
-    let datetime = py.import("datetime")?;
-    let is = |name: &str| object.is_instance(&datetime.getattr(name)?);
-    // A datetime is also a date
-    if is("date")? {
-        let ordinal: i64 = object.call_method0("toordinal")?.extract()?;
-        let clock = is("datetime")?.then(|| clock(object)).transpose()?;
-        return Ok(Value::Temporal(Temporal {
-            days: ordinal - EPOCH_ORDINAL,
-            clock,
-        }));
-    }
-    if is("time")? {
-        return Ok(Value::Time(clock(object)?));
-    }
-    if is("timedelta")? {
-        return Ok(Value::Delta(micros(object)?));
-    }
-    let kind = object.get_type();
-    if kind.module()? == "numpy" {
-        let name = kind.name()?.to_string();
-        if name.starts_with("bool") {
-            return Ok(Value::Bool(object.is_truthy()?));
+    ferrosql_core::helper::maybe_grow(|| {
+        let _nesting = Nesting::enter()?;
+        let py = object.py();
+        if object.is_none() {
+            return Ok(Value::None);
         }
-        if name.contains("int") {
+        if let Ok(value) = object.cast::<PyBool>() {
+            return Ok(Value::Bool(value.is_true()));
+        }
+        if object.cast::<PyInt>().is_ok() {
             return Ok(Value::Int(object.extract()?));
         }
-        if name.starts_with("float") {
-            return Ok(Value::Float(object.extract()?));
+        if let Ok(value) = object.cast::<PyFloat>() {
+            return Ok(Value::Float(value.value()));
         }
-    }
-    Err(PyTypeError::new_err(format!(
-        "unsupported value in a query: {}",
-        kind.name()?
-    )))
+        if let Ok(value) = object.cast::<PyString>() {
+            return Ok(Value::from(&*value.to_cow()?));
+        }
+        if let Ok(value) = object.cast::<PyComplex>() {
+            return Ok(Value::Complex(value.real(), value.imag()));
+        }
+        let items = |object: &Bound<'_, PyAny>| -> PyResult<Rc<[Value]>> {
+            object.try_iter()?.map(|item| to_value(&item?)).collect()
+        };
+        if object.cast::<PyList>().is_ok() {
+            return Ok(Value::List(items(object)?));
+        }
+        if object.cast::<PyTuple>().is_ok() {
+            return Ok(Value::Tuple(items(object)?));
+        }
+        if object.cast::<PySet>().is_ok() || object.cast::<PyFrozenSet>().is_ok() {
+            return Ok(Value::Set(items(object)?));
+        }
+        if let Ok(dict) = object.cast::<PyDict>() {
+            let entries = dict
+                .iter()
+                .map(|(key, value)| Ok((to_value(&key)?, to_value(&value)?)));
+            return Ok(Value::Dict(entries.collect::<PyResult<_>>()?));
+        }
+        if let Some(members) = DTYPE_MEMBERS.get(py)
+            && let Some(at) = members.iter().position(|member| object.is(member))
+        {
+            return Ok(Value::DType(DTYPES[at].0));
+        }
+        let datetime = py.import("datetime")?;
+        let is = |name: &str| object.is_instance(&datetime.getattr(name)?);
+        // A datetime is also a date
+        if is("date")? {
+            let ordinal: i64 = object.call_method0("toordinal")?.extract()?;
+            let clock = is("datetime")?.then(|| clock(object)).transpose()?;
+            return Ok(Value::Temporal(Temporal {
+                days: ordinal - EPOCH_ORDINAL,
+                clock,
+            }));
+        }
+        if is("time")? {
+            return Ok(Value::Time(clock(object)?));
+        }
+        if is("timedelta")? {
+            return Ok(Value::Delta(micros(object)?));
+        }
+        let kind = object.get_type();
+        if kind.module()? == "numpy" {
+            let name = kind.name()?.to_string();
+            if name.starts_with("bool") {
+                return Ok(Value::Bool(object.is_truthy()?));
+            }
+            if name.contains("int") {
+                return Ok(Value::Int(object.extract()?));
+            }
+            if name.starts_with("float") {
+                return Ok(Value::Float(object.extract()?));
+            }
+        }
+        Err(PyTypeError::new_err(format!(
+            "unsupported value in a query: {}",
+            kind.name()?
+        )))
+    })
 }
 
 fn py_zone<'py>(py: Python<'py>, offset: Option<i64>) -> PyResult<Bound<'py, PyAny>> {
@@ -169,56 +170,57 @@ fn clock_parts(clock: Clock) -> (i64, i64, i64, i64) {
     )
 }
 
-#[recursive::recursive]
 fn to_object<'py>(py: Python<'py>, value: &Value) -> PyResult<Bound<'py, PyAny>> {
-    let datetime = || py.import("datetime");
-    let all = |items: &[Value]| -> PyResult<Vec<Bound<'py, PyAny>>> {
-        items.iter().map(|item| to_object(py, item)).collect()
-    };
-    Ok(match value {
-        Value::None => py.None().into_bound(py),
-        Value::Bool(value) => PyBool::new(py, *value).to_owned().into_any(),
-        Value::Int(value) => value.into_pyobject(py)?.into_any(),
-        Value::Float(value) => PyFloat::new(py, *value).into_any(),
-        Value::Complex(re, im) => PyComplex::from_doubles(py, *re, *im).into_any(),
-        Value::Str(value) => PyString::new(py, value).into_any(),
-        Value::List(items) => PyList::new(py, all(items)?)?.into_any(),
-        Value::Tuple(items) => PyTuple::new(py, all(items)?)?.into_any(),
-        Value::Set(items) => PySet::new(py, all(items)?)?.into_any(),
-        Value::Dict(entries) => {
-            let dict = PyDict::new(py);
-            for (key, value) in entries.iter() {
-                dict.set_item(to_object(py, key)?, to_object(py, value)?)?;
+    ferrosql_core::helper::maybe_grow(|| {
+        let datetime = || py.import("datetime");
+        let all = |items: &[Value]| -> PyResult<Vec<Bound<'py, PyAny>>> {
+            items.iter().map(|item| to_object(py, item)).collect()
+        };
+        Ok(match value {
+            Value::None => py.None().into_bound(py),
+            Value::Bool(value) => PyBool::new(py, *value).to_owned().into_any(),
+            Value::Int(value) => value.into_pyobject(py)?.into_any(),
+            Value::Float(value) => PyFloat::new(py, *value).into_any(),
+            Value::Complex(re, im) => PyComplex::from_doubles(py, *re, *im).into_any(),
+            Value::Str(value) => PyString::new(py, value).into_any(),
+            Value::List(items) => PyList::new(py, all(items)?)?.into_any(),
+            Value::Tuple(items) => PyTuple::new(py, all(items)?)?.into_any(),
+            Value::Set(items) => PySet::new(py, all(items)?)?.into_any(),
+            Value::Dict(entries) => {
+                let dict = PyDict::new(py);
+                for (key, value) in entries.iter() {
+                    dict.set_item(to_object(py, key)?, to_object(py, value)?)?;
+                }
+                dict.into_any()
             }
-            dict.into_any()
-        }
-        Value::Temporal(t) => {
-            let (year, month, day) = t.civil();
-            match t.clock {
-                None => datetime()?.getattr("date")?.call1((year, month, day))?,
-                Some(clock) => {
-                    let (hour, minute, second, micro) = clock_parts(clock);
-                    let zone = py_zone(py, clock.offset)?;
-                    datetime()?
-                        .getattr("datetime")?
-                        .call1((year, month, day, hour, minute, second, micro, zone))?
+            Value::Temporal(t) => {
+                let (year, month, day) = t.civil();
+                match t.clock {
+                    None => datetime()?.getattr("date")?.call1((year, month, day))?,
+                    Some(clock) => {
+                        let (hour, minute, second, micro) = clock_parts(clock);
+                        let zone = py_zone(py, clock.offset)?;
+                        datetime()?
+                            .getattr("datetime")?
+                            .call1((year, month, day, hour, minute, second, micro, zone))?
+                    }
                 }
             }
-        }
-        Value::Time(clock) => {
-            let (hour, minute, second, micro) = clock_parts(*clock);
-            let zone = py_zone(py, clock.offset)?;
-            datetime()?
-                .getattr("time")?
-                .call1((hour, minute, second, micro, zone))?
-        }
-        Value::Delta(micros) => datetime()?.getattr("timedelta")?.call1((0, 0, *micros))?,
-        Value::Reverse(inner) => to_object(py, inner)?,
-        Value::DType(dtype) => DTYPE_MEMBERS
-            .get(py)
-            .and_then(|members| members.get(*dtype as usize))
-            .map_or_else(|| py.None(), |member| member.clone_ref(py))
-            .into_bound(py),
+            Value::Time(clock) => {
+                let (hour, minute, second, micro) = clock_parts(*clock);
+                let zone = py_zone(py, clock.offset)?;
+                datetime()?
+                    .getattr("time")?
+                    .call1((hour, minute, second, micro, zone))?
+            }
+            Value::Delta(micros) => datetime()?.getattr("timedelta")?.call1((0, 0, *micros))?,
+            Value::Reverse(inner) => to_object(py, inner)?,
+            Value::DType(dtype) => DTYPE_MEMBERS
+                .get(py)
+                .and_then(|members| members.get(*dtype as usize))
+                .map_or_else(|| py.None(), |member| member.clone_ref(py))
+                .into_bound(py),
+        })
     })
 }
 
@@ -437,56 +439,58 @@ impl PyTable {
 }
 
 /// The `tables=` argument: `Table`s, lists of dicts, or dicts of those.
-#[recursive::recursive]
 fn data(tables: &Bound<'_, PyDict>) -> PyResult<Vec<(String, Data)>> {
-    let _nesting = Nesting::enter()?;
-    tables
-        .iter()
-        .map(|(name, table)| {
-            let value = if let Ok(nested) = table.cast::<PyDict>() {
-                Data::Nested(data(nested)?)
-            } else if let Ok(table) = table.cast::<PyTable>() {
-                Data::Table(table.get().core(table.py())?)
-            } else {
-                let records = table.try_iter()?.map(|row| {
-                    let row = row?.cast_into::<PyDict>()?;
-                    row.iter()
-                        .map(|(column, value)| Ok((column.extract()?, to_value(&value)?)))
-                        .collect::<PyResult<Vec<_>>>()
-                });
-                Data::Records(records.collect::<PyResult<_>>()?)
-            };
-            Ok((name.extract()?, value))
-        })
-        .collect()
+    ferrosql_core::helper::maybe_grow(|| {
+        let _nesting = Nesting::enter()?;
+        tables
+            .iter()
+            .map(|(name, table)| {
+                let value = if let Ok(nested) = table.cast::<PyDict>() {
+                    Data::Nested(data(nested)?)
+                } else if let Ok(table) = table.cast::<PyTable>() {
+                    Data::Table(table.get().core(table.py())?)
+                } else {
+                    let records = table.try_iter()?.map(|row| {
+                        let row = row?.cast_into::<PyDict>()?;
+                        row.iter()
+                            .map(|(column, value)| Ok((column.extract()?, to_value(&value)?)))
+                            .collect::<PyResult<Vec<_>>>()
+                    });
+                    Data::Records(records.collect::<PyResult<_>>()?)
+                };
+                Ok((name.extract()?, value))
+            })
+            .collect()
+    })
 }
 
 /// The `schema=` dict; a data type node is written as its SQL.
-#[recursive::recursive]
 fn schema(
     entries: &Bound<'_, PyDict>,
     dialect: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<Vec<(String, Mapping)>> {
-    let _nesting = Nesting::enter()?;
-    entries
-        .iter()
-        .map(|(key, value)| {
-            let value = if let Ok(nested) = value.cast::<PyDict>() {
-                Mapping::Dict(schema(nested, dialect)?)
-            } else if let Ok(node) = value.cast::<Node>() {
-                let dialect = resolve(dialect)?;
-                let sql = handle(node)?.with(&[], |tree, id, _| {
-                    dialect.generate(tree.ast, id, Default::default())
-                });
-                Mapping::Type(sql.map_err(|error| to_py(value.py(), &error))?)
-            } else if let Ok(sql) = value.cast::<PyString>() {
-                Mapping::Type(sql.to_cow()?.into_owned())
-            } else {
-                Mapping::Other
-            };
-            Ok((key.str()?.to_string(), value))
-        })
-        .collect()
+    ferrosql_core::helper::maybe_grow(|| {
+        let _nesting = Nesting::enter()?;
+        entries
+            .iter()
+            .map(|(key, value)| {
+                let value = if let Ok(nested) = value.cast::<PyDict>() {
+                    Mapping::Dict(schema(nested, dialect)?)
+                } else if let Ok(node) = value.cast::<Node>() {
+                    let dialect = resolve(dialect)?;
+                    let sql = handle(node)?.with(&[], |tree, id, _| {
+                        dialect.generate(tree.ast, id, Default::default())
+                    });
+                    Mapping::Type(sql.map_err(|error| to_py(value.py(), &error))?)
+                } else if let Ok(sql) = value.cast::<PyString>() {
+                    Mapping::Type(sql.to_cow()?.into_owned())
+                } else {
+                    Mapping::Other
+                };
+                Ok((key.str()?.to_string(), value))
+            })
+            .collect()
+    })
 }
 
 /// A tree of its own holding a copy of the node.
@@ -564,23 +568,24 @@ impl PyTables {
 }
 
 /// A copy of the dicts of `tables=`, with iterators read into lists so they can be read again.
-#[recursive::recursive]
 fn kept<'py>(tables: &Bound<'py, PyDict>) -> PyResult<Bound<'py, PyDict>> {
-    let _nesting = Nesting::enter()?;
-    let py = tables.py();
-    let found = PyDict::new(py);
-    for (name, table) in tables.iter() {
-        let table = if let Ok(nested) = table.cast::<PyDict>() {
-            kept(nested)?.into_any()
-        } else if table.cast::<PyTable>().is_ok() {
-            table
-        } else {
-            let rows = table.try_iter()?.collect::<PyResult<Vec<_>>>()?;
-            PyList::new(py, rows)?.into_any()
-        };
-        found.set_item(name, table)?;
-    }
-    Ok(found)
+    ferrosql_core::helper::maybe_grow(|| {
+        let _nesting = Nesting::enter()?;
+        let py = tables.py();
+        let found = PyDict::new(py);
+        for (name, table) in tables.iter() {
+            let table = if let Ok(nested) = table.cast::<PyDict>() {
+                kept(nested)?.into_any()
+            } else if table.cast::<PyTable>().is_ok() {
+                table
+            } else {
+                let rows = table.try_iter()?.collect::<PyResult<Vec<_>>>()?;
+                PyList::new(py, rows)?.into_any()
+            };
+            found.set_item(name, table)?;
+        }
+        Ok(found)
+    })
 }
 
 #[pymethods]

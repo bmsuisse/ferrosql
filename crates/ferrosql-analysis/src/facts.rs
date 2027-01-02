@@ -1177,70 +1177,73 @@ impl<'a, 'l, 't> Reader<'a, 'l, 't> {
     }
 
     /// Every table the subtree of `node` reads, directly, through a CTE or through a column.
-    #[recursive::recursive]
     fn reads(&mut self, node: NodeId) -> Rc<Read> {
-        if let Some((found, open)) = self.memo.get(&node) {
-            // In a cycle, such as a recursive CTE: the rest is being collected
-            self.back = self.back.min(open.unwrap_or(usize::MAX));
-            return Rc::clone(found);
-        }
-        let mut read = Read::default();
-        if self.exhausted() {
-            read.complete = false;
-            return Rc::new(read);
-        }
-        let own = self.open.len();
-        self.open.push(node);
-        self.memo.insert(node, (Rc::default(), Some(own)));
-        let around = std::mem::replace(&mut self.back, own);
-        let ast = &*self.graph.analysis.ast;
-        // What is joined to a relation in parentheses is not part of it
-        let relation = ast.is_any(node, &[Kind::Table, Kind::Subquery]);
-        let joined = |at: NodeId| {
-            relation && ast[at].parent == Some(node) && ast[at].arg_key.as_deref() == Some("joins")
-        };
-        let below: Vec<NodeId> = ast.walk_pruned(node, true, joined).collect();
-        for at in below {
-            self.work += 1 + read.tables.len() / 64;
+        ferrosql_sql::helper::maybe_grow(|| {
+            if let Some((found, open)) = self.memo.get(&node) {
+                // In a cycle, such as a recursive CTE: the rest is being collected
+                self.back = self.back.min(open.unwrap_or(usize::MAX));
+                return Rc::clone(found);
+            }
+            let mut read = Read::default();
             if self.exhausted() {
                 read.complete = false;
-                break;
+                return Rc::new(read);
             }
-            let tables = self.tables;
-            read.complete &= !tables.sites.contains(&at);
-            match tables.by_node.get(&at) {
-                Some(Named::Table(table)) => {
-                    read.tables.insert(Rc::clone(table));
+            let own = self.open.len();
+            self.open.push(node);
+            self.memo.insert(node, (Rc::default(), Some(own)));
+            let around = std::mem::replace(&mut self.back, own);
+            let ast = &*self.graph.analysis.ast;
+            // What is joined to a relation in parentheses is not part of it
+            let relation = ast.is_any(node, &[Kind::Table, Kind::Subquery]);
+            let joined = |at: NodeId| {
+                relation
+                    && ast[at].parent == Some(node)
+                    && ast[at].arg_key.as_deref() == Some("joins")
+            };
+            let below: Vec<NodeId> = ast.walk_pruned(node, true, joined).collect();
+            for at in below {
+                self.work += 1 + read.tables.len() / 64;
+                if self.exhausted() {
+                    read.complete = false;
+                    break;
                 }
-                Some(Named::Cte(body)) => {
-                    let found = self.reads(*body);
+                let tables = self.tables;
+                read.complete &= !tables.sites.contains(&at);
+                match tables.by_node.get(&at) {
+                    Some(Named::Table(table)) => {
+                        read.tables.insert(Rc::clone(table));
+                    }
+                    Some(Named::Cte(body)) => {
+                        let found = self.reads(*body);
+                        self.add(&mut read, &found);
+                    }
+                    None => {}
+                }
+                if self.graph.analysis.ast.is(at, Kind::Column) {
+                    self.column(at, &mut read);
+                }
+                let (windows, defined) = named_windows(self.graph.analysis.ast, [at]);
+                read.complete &= defined;
+                for window in windows {
+                    let found = self.reads(window);
                     self.add(&mut read, &found);
                 }
-                None => {}
             }
-            if self.graph.analysis.ast.is(at, Kind::Column) {
-                self.column(at, &mut read);
+            read.complete &= !self.exhausted();
+            let read = Rc::new(read);
+            let back = self.back;
+            self.back = around.min(back);
+            if back < own {
+                self.memo.insert(node, (Rc::clone(&read), Some(back)));
+                return read;
             }
-            let (windows, defined) = named_windows(self.graph.analysis.ast, [at]);
-            read.complete &= defined;
-            for window in windows {
-                let found = self.reads(window);
-                self.add(&mut read, &found);
+            // All of a cycle reads the same
+            for node in self.open.drain(own..) {
+                self.memo.insert(node, (Rc::clone(&read), None));
             }
-        }
-        read.complete &= !self.exhausted();
-        let read = Rc::new(read);
-        let back = self.back;
-        self.back = around.min(back);
-        if back < own {
-            self.memo.insert(node, (Rc::clone(&read), Some(back)));
-            return read;
-        }
-        // All of a cycle reads the same
-        for node in self.open.drain(own..) {
-            self.memo.insert(node, (Rc::clone(&read), None));
-        }
-        read
+            read
+        })
     }
 
     /// Adds what the column reference `column` takes its value from.
@@ -1407,85 +1410,86 @@ impl<'a, 'l, 't> Reader<'a, 'l, 't> {
             .collect()
     }
 
-    #[recursive::recursive]
     fn output(&mut self, scope: ScopeId, index: usize) -> Read {
-        let mut read = Read::default();
-        let output = self.graph.analysis.outputs(scope)[index].clone();
-        let query = self.graph.analysis.scopes[scope].expression;
-        self.work += 1;
-        if self.exhausted() {
-            read.complete = false;
-            return read;
-        }
-        match output.origin {
-            Origin::Projection(projection) => {
-                let found = self.reads(projection);
-                self.add(&mut read, &found);
-                if reads_rows(self.graph.analysis.ast, projection) {
-                    self.all_relations(scope, &mut read);
-                }
+        ferrosql_sql::helper::maybe_grow(|| {
+            let mut read = Read::default();
+            let output = self.graph.analysis.outputs(scope)[index].clone();
+            let query = self.graph.analysis.scopes[scope].expression;
+            self.work += 1;
+            if self.exhausted() {
+                read.complete = false;
+                return read;
             }
-            Origin::Star {
-                source,
-                column,
-                merged,
-            } => {
-                let relations = self.graph.analysis.relations(scope).unwrap_or_default();
-                match relations.iter().find(|r| r.node == source) {
-                    Some(relation) => self.relation(relation, &mut read),
-                    None => read.complete = false,
-                }
-                if let Some(column) = column.filter(|_| merged) {
-                    let (others, unsure) = self.graph.analysis.merged(scope, source, &column);
-                    for other in &others {
-                        self.relation(other, &mut read);
-                    }
-                    if !unsure.is_empty() {
-                        read.complete = false;
+            match output.origin {
+                Origin::Projection(projection) => {
+                    let found = self.reads(projection);
+                    self.add(&mut read, &found);
+                    if reads_rows(self.graph.analysis.ast, projection) {
                         self.all_relations(scope, &mut read);
                     }
                 }
-            }
-            Origin::Position { index, .. } => {
-                let operands = self.graph.analysis.scopes[scope]
-                    .set_operation_scopes
-                    .clone();
-                let widths: Vec<Option<usize>> = operands
-                    .iter()
-                    .map(|&operand| {
-                        let outputs = self.graph.analysis.outputs(operand);
-                        (!outputs.is_open()).then_some(outputs.len())
-                    })
-                    .collect();
-                if widths.iter().all(|w| w.is_some() && *w == widths[0]) {
-                    for operand in operands {
-                        let found = self.output(operand, index);
-                        self.add(&mut read, &found);
+                Origin::Star {
+                    source,
+                    column,
+                    merged,
+                } => {
+                    let relations = self.graph.analysis.relations(scope).unwrap_or_default();
+                    match relations.iter().find(|r| r.node == source) {
+                        Some(relation) => self.relation(relation, &mut read),
+                        None => read.complete = false,
                     }
-                } else {
+                    if let Some(column) = column.filter(|_| merged) {
+                        let (others, unsure) = self.graph.analysis.merged(scope, source, &column);
+                        for other in &others {
+                            self.relation(other, &mut read);
+                        }
+                        if !unsure.is_empty() {
+                            read.complete = false;
+                            self.all_relations(scope, &mut read);
+                        }
+                    }
+                }
+                Origin::Position { index, .. } => {
+                    let operands = self.graph.analysis.scopes[scope]
+                        .set_operation_scopes
+                        .clone();
+                    let widths: Vec<Option<usize>> = operands
+                        .iter()
+                        .map(|&operand| {
+                            let outputs = self.graph.analysis.outputs(operand);
+                            (!outputs.is_open()).then_some(outputs.len())
+                        })
+                        .collect();
+                    if widths.iter().all(|w| w.is_some() && *w == widths[0]) {
+                        for operand in operands {
+                            let found = self.output(operand, index);
+                            self.add(&mut read, &found);
+                        }
+                    } else {
+                        let found = self.reads(query);
+                        self.add(&mut read, &found);
+                        read.complete = false;
+                    }
+                }
+                Origin::Named => {
+                    let operands = &self.graph.analysis.scopes[scope].set_operation_scopes;
+                    for operand in operands.clone() {
+                        let outputs = self.graph.analysis.outputs(operand);
+                        if let Some(at) = outputs.iter().position(|o| o.name == output.name) {
+                            let found = self.output(operand, at);
+                            self.add(&mut read, &found);
+                        }
+                    }
+                }
+                Origin::Struct(_) | Origin::Ambiguous { .. } | Origin::Unsupported(_) => {
                     let found = self.reads(query);
                     self.add(&mut read, &found);
                     read.complete = false;
                 }
             }
-            Origin::Named => {
-                let operands = &self.graph.analysis.scopes[scope].set_operation_scopes;
-                for operand in operands.clone() {
-                    let outputs = self.graph.analysis.outputs(operand);
-                    if let Some(at) = outputs.iter().position(|o| o.name == output.name) {
-                        let found = self.output(operand, at);
-                        self.add(&mut read, &found);
-                    }
-                }
-            }
-            Origin::Struct(_) | Origin::Ambiguous { .. } | Origin::Unsupported(_) => {
-                let found = self.reads(query);
-                self.add(&mut read, &found);
-                read.complete = false;
-            }
-        }
-        read.complete &= !self.exhausted();
-        read
+            read.complete &= !self.exhausted();
+            read
+        })
     }
 
     fn predicates(&mut self, top: NodeId) -> Vec<Predicate> {

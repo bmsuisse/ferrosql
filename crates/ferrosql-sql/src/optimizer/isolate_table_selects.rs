@@ -1,4 +1,4 @@
-use super::qualify_columns::is_table_pseudocolumn;
+use super::qualify_columns::{QualifiedScopes, is_table_pseudocolumn};
 use super::schema::MappingSchema;
 use super::scope::{Source, expr_error, traverse_scope};
 use crate::ast::{Ast, Kind, NodeId};
@@ -29,13 +29,26 @@ pub fn isolate_table_selects(
     expression: NodeId,
     schema: &mut MappingSchema,
 ) -> Result<NodeId, SqlglotError> {
+    Ok(isolate_table_selects_with_scopes(ast, expression, schema, None)?.0)
+}
+
+pub(crate) fn isolate_table_selects_with_scopes(
+    ast: &mut Ast,
+    expression: NodeId,
+    schema: &mut MappingSchema,
+    prebuilt: Option<QualifiedScopes>,
+) -> Result<(NodeId, Option<QualifiedScopes>), SqlglotError> {
     let pseudocolumns = schema.dialect.table_pseudocolumns;
-    let (mut scopes, order) = traverse_scope(ast, expression)?;
-    for scope in order {
-        let selected = scopes.selected_sources(ast, scope)?;
-        if selected.0.len() == 1 {
+    let (mut scopes, order) = match prebuilt {
+        Some(pair) => pair,
+        None => traverse_scope(ast, expression)?,
+    };
+    let mut mutated = false;
+    for &scope in &order {
+        if scopes.ensure_selected_sources(ast, scope)?.0.len() == 1 {
             continue;
         }
+        let selected = scopes.selected_sources(ast, scope)?;
         // A SELECT * wrapper hides the pseudocolumns of the table below
         if !pseudocolumns.is_empty()
             && scopes
@@ -52,7 +65,7 @@ pub fn isolate_table_selects(
             let Some(parent) = ast[source].parent else {
                 continue;
             };
-            if schema.column_names(ast, source, false)?.is_empty()
+            if !schema.has_columns(ast, source)?
                 || ast.is(parent, Kind::Subquery)
                 || ast[parent]
                     .parent
@@ -77,7 +90,8 @@ pub fn isolate_table_selects(
                 .subquery(select, Some(Name::Str(&alias)), false)
                 .map_err(expr_error)?;
             ast.replace(source, subquery);
+            mutated = true;
         }
     }
-    Ok(expression)
+    Ok((expression, (!mutated).then_some((scopes, order))))
 }

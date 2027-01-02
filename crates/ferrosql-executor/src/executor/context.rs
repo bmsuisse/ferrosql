@@ -234,178 +234,180 @@ impl Context {
     }
 
     // py: executor/context.py::Context.eval
-    #[recursive::recursive]
     pub(crate) fn eval(
         &self,
         executor: &mut PythonExecutor<'_>,
         code: &Code,
     ) -> Result<Value, PyError> {
-        self.eval_in(executor, code, &[])
+        ferrosql_sql::helper::maybe_grow(|| self.eval_in(executor, code, &[]))
     }
 
-    #[recursive::recursive]
     fn eval_in(
         &self,
         executor: &mut PythonExecutor<'_>,
         code: &Code,
         locals: &[(String, Value)],
     ) -> Result<Value, PyError> {
-        macro_rules! eval {
-            ($code:expr) => {
-                self.eval_in(executor, $code, locals)?
-            };
-        }
-        Ok(match code {
-            Code::Const(value) => value.clone(),
-            Code::Column(table, column) => {
-                let column = eval!(column);
-                self.column(table.as_deref(), &column)?
-            }
-            Code::Name(name) => locals
-                .iter()
-                .rev()
-                .find(|(local, _)| local == name)
-                .map(|(_, value)| value.clone())
-                .ok_or_else(|| error(PyErrorKind::Name, format!("name '{name}' is not defined")))?,
-            Code::Raise(raised) => return Err(raised.clone()),
-            Code::Call(name, args) => {
-                let function = executor.functions.get(name.as_str()).cloned();
-                if function.is_none() && !env::is_function(name) {
-                    return Err(error(
-                        PyErrorKind::Name,
-                        format!("name '{name}' is not defined"),
-                    ));
-                }
-                let mut values = Vec::with_capacity(args.len());
-                for arg in args {
-                    values.push(eval!(arg));
-                }
-                match function {
-                    Some(function) => function(&values)?,
-                    None => env::call(name, &values)?,
-                }
-            }
-            // py: executor/env.py::sql_and
-            // py: executor/env.py::sql_or
-            Code::Logic { or, left, right } => {
-                let left = eval!(left);
-                if !left.is_none() && left.truthy() == *or {
-                    return Ok(Value::Bool(*or));
-                }
-                let right = eval!(right);
-                if !right.is_none() && right.truthy() == *or {
-                    Value::Bool(*or)
-                } else if left.is_none() || right.is_none() {
-                    Value::None
-                } else {
-                    Value::Bool(!*or)
-                }
-            }
-            Code::Is {
-                this,
-                other,
-                negate,
-                identity,
-            } => {
-                let this = eval!(this);
-                let other = eval!(other);
-                let same = match identity {
-                    // `is` holds for the same singleton only
-                    true => match (&this, &other) {
-                        (Value::None, Value::None) => true,
-                        (Value::Bool(a), Value::Bool(b)) => a == b,
-                        _ => false,
-                    },
-                    false => this == other,
+        ferrosql_sql::helper::maybe_grow(|| {
+            macro_rules! eval {
+                ($code:expr) => {
+                    self.eval_in(executor, $code, locals)?
                 };
-                Value::Bool(same != *negate)
             }
-            Code::Case(ifs, default) => {
-                for (condition, then) in ifs {
-                    if eval!(condition).truthy() {
-                        return Ok(eval!(then));
-                    }
+            Ok(match code {
+                Code::Const(value) => value.clone(),
+                Code::Column(table, column) => {
+                    let column = eval!(column);
+                    self.column(table.as_deref(), &column)?
                 }
-                eval!(default)
-            }
-            Code::Or(first, second) => {
-                let first = eval!(first);
-                match first.truthy() {
-                    true => first,
-                    false => eval!(second),
-                }
-            }
-            Code::Neg(this) => env::neg(&eval!(this))?,
-            Code::Invert(this) => env::invert(&eval!(this))?,
-            Code::Tuple(items) | Code::List(items) => {
-                let mut values = Vec::with_capacity(items.len());
-                for item in items {
-                    values.push(eval!(item));
-                }
-                match code {
-                    Code::Tuple(_) => Value::Tuple(values.into()),
-                    _ => Value::List(values.into()),
-                }
-            }
-            Code::SetOf(items) => {
-                let items = eval!(items);
-                Value::Set(env::py_set(items.items()?)?.into())
-            }
-            Code::Index(this, key) => {
-                let this = eval!(this);
-                let key = eval!(key);
-                env::index(&this, &key)?
-            }
-            Code::Slice(this, bounds) => {
-                let this = eval!(this);
-                let mut values = [None; 3];
-                for (slot, bound) in values.iter_mut().zip(bounds.iter()) {
-                    let bound = eval!(bound);
-                    *slot = match bound {
-                        Value::None => None,
-                        _ => Some(bound.int().ok_or_else(|| {
-                            error(PyErrorKind::Type, "slice indices must be integers or None")
-                        })?),
-                    };
-                }
-                let [start, end, step] = values;
-                env::slice(&this, start, end, step)?
-            }
-            // py: executor/env.py::ENV (ARRAYANY)
-            Code::ArrayAny(array, params, body) => {
-                let array = eval!(array);
-                if array.is_none() {
-                    return Ok(Value::None);
-                }
-                let mut found = false;
-                for item in array.items()? {
-                    let [param] = &params[..] else {
+                Code::Name(name) => locals
+                    .iter()
+                    .rev()
+                    .find(|(local, _)| local == name)
+                    .map(|(_, value)| value.clone())
+                    .ok_or_else(|| {
+                        error(PyErrorKind::Name, format!("name '{name}' is not defined"))
+                    })?,
+                Code::Raise(raised) => return Err(raised.clone()),
+                Code::Call(name, args) => {
+                    let function = executor.functions.get(name.as_str()).cloned();
+                    if function.is_none() && !env::is_function(name) {
                         return Err(error(
-                            PyErrorKind::Type,
-                            "<lambda>() takes a different number of arguments",
+                            PyErrorKind::Name,
+                            format!("name '{name}' is not defined"),
                         ));
-                    };
-                    let mut inner = locals.to_vec();
-                    inner.push((param.clone(), item));
-                    if self.eval_in(executor, body, &inner)?.truthy() {
-                        found = true;
-                        break;
+                    }
+                    let mut values = Vec::with_capacity(args.len());
+                    for arg in args {
+                        values.push(eval!(arg));
+                    }
+                    match function {
+                        Some(function) => function(&values)?,
+                        None => env::call(name, &values)?,
                     }
                 }
-                Value::Bool(found)
-            }
-            Code::Subquery(subquery) => {
-                let scope = self.scope();
-                let mut outer = Vec::with_capacity(subquery.outer.len());
-                for column in &subquery.outer {
-                    outer.push(eval!(column));
+                // py: executor/env.py::sql_and
+                // py: executor/env.py::sql_or
+                Code::Logic { or, left, right } => {
+                    let left = eval!(left);
+                    if !left.is_none() && left.truthy() == *or {
+                        return Ok(Value::Bool(*or));
+                    }
+                    let right = eval!(right);
+                    if !right.is_none() && right.truthy() == *or {
+                        Value::Bool(*or)
+                    } else if left.is_none() || right.is_none() {
+                        Value::None
+                    } else {
+                        Value::Bool(!*or)
+                    }
                 }
-                let value = match &subquery.value {
-                    Some(value) => eval!(value),
-                    None => Value::None,
-                };
-                executor.subquery(subquery, value, scope, outer)?
-            }
+                Code::Is {
+                    this,
+                    other,
+                    negate,
+                    identity,
+                } => {
+                    let this = eval!(this);
+                    let other = eval!(other);
+                    let same = match identity {
+                        // `is` holds for the same singleton only
+                        true => match (&this, &other) {
+                            (Value::None, Value::None) => true,
+                            (Value::Bool(a), Value::Bool(b)) => a == b,
+                            _ => false,
+                        },
+                        false => this == other,
+                    };
+                    Value::Bool(same != *negate)
+                }
+                Code::Case(ifs, default) => {
+                    for (condition, then) in ifs {
+                        if eval!(condition).truthy() {
+                            return Ok(eval!(then));
+                        }
+                    }
+                    eval!(default)
+                }
+                Code::Or(first, second) => {
+                    let first = eval!(first);
+                    match first.truthy() {
+                        true => first,
+                        false => eval!(second),
+                    }
+                }
+                Code::Neg(this) => env::neg(&eval!(this))?,
+                Code::Invert(this) => env::invert(&eval!(this))?,
+                Code::Tuple(items) | Code::List(items) => {
+                    let mut values = Vec::with_capacity(items.len());
+                    for item in items {
+                        values.push(eval!(item));
+                    }
+                    match code {
+                        Code::Tuple(_) => Value::Tuple(values.into()),
+                        _ => Value::List(values.into()),
+                    }
+                }
+                Code::SetOf(items) => {
+                    let items = eval!(items);
+                    Value::Set(env::py_set(items.items()?)?.into())
+                }
+                Code::Index(this, key) => {
+                    let this = eval!(this);
+                    let key = eval!(key);
+                    env::index(&this, &key)?
+                }
+                Code::Slice(this, bounds) => {
+                    let this = eval!(this);
+                    let mut values = [None; 3];
+                    for (slot, bound) in values.iter_mut().zip(bounds.iter()) {
+                        let bound = eval!(bound);
+                        *slot = match bound {
+                            Value::None => None,
+                            _ => Some(bound.int().ok_or_else(|| {
+                                error(PyErrorKind::Type, "slice indices must be integers or None")
+                            })?),
+                        };
+                    }
+                    let [start, end, step] = values;
+                    env::slice(&this, start, end, step)?
+                }
+                // py: executor/env.py::ENV (ARRAYANY)
+                Code::ArrayAny(array, params, body) => {
+                    let array = eval!(array);
+                    if array.is_none() {
+                        return Ok(Value::None);
+                    }
+                    let mut found = false;
+                    for item in array.items()? {
+                        let [param] = &params[..] else {
+                            return Err(error(
+                                PyErrorKind::Type,
+                                "<lambda>() takes a different number of arguments",
+                            ));
+                        };
+                        let mut inner = locals.to_vec();
+                        inner.push((param.clone(), item));
+                        if self.eval_in(executor, body, &inner)?.truthy() {
+                            found = true;
+                            break;
+                        }
+                    }
+                    Value::Bool(found)
+                }
+                Code::Subquery(subquery) => {
+                    let scope = self.scope();
+                    let mut outer = Vec::with_capacity(subquery.outer.len());
+                    for column in &subquery.outer {
+                        outer.push(eval!(column));
+                    }
+                    let value = match &subquery.value {
+                        Some(value) => eval!(value),
+                        None => Value::None,
+                    };
+                    executor.subquery(subquery, value, scope, outer)?
+                }
+            })
         })
     }
 }

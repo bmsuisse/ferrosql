@@ -38,6 +38,7 @@ mod ml;
 mod nodes;
 pub mod port;
 mod properties;
+mod push;
 mod query;
 mod types;
 
@@ -149,14 +150,79 @@ enum DispatchTransform {
 enum DispatchMethod {
     None,
     Fn(SqlFn),
+    Binary(&'static str),
+    Prefixed(&'static str),
+    Constant(&'static str),
     Missing(GeneratorClass),
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum PushKind {
+    Fallback,
+    Constant,
+    Prefixed,
+    Binary,
+    Identifier,
+    Literal,
+    Column,
+    Null,
+    Boolean,
+    Connector,
+    Paren,
+    Neg,
+    Dot,
+    Star,
+    Alias,
+    From,
+    SparkFrom,
+    Where,
+    Having,
+    Qualify,
+    Group,
+    Ordered,
+    Like,
+    Is,
+    Select,
+    DuckDbSelect,
+    Table,
+    HiveTable,
+    TableAlias,
+    Subquery,
+    Join,
+    DuckDbJoin,
+    Order,
+    Limit,
+    Between,
+    In,
+    DuckDbIn,
+    Case,
+    If,
+    Not,
+    Tuple,
+    Cast,
+    SparkCast,
+    DataTypeParam,
+    DataType,
+    DuckDbDataType,
+    HiveDataType,
+    DatabricksDataType,
+    With,
+    NoRecursiveWith,
+    Cte,
+    Func,
 }
 
 struct ClassTable {
     kinds: Vec<(DispatchTransform, DispatchMethod)>,
+    push_kinds: Vec<PushKind>,
     missing: Arc<[(&'static str, GeneratorClass)]>,
     hooks: GeneratorHooks,
     is_bigquery: bool,
+    base_offset_limit: bool,
+    base_after_limit: bool,
+    duckdb_after_limit: bool,
+    base_options_modifier: bool,
+    base_function_name: bool,
     reserved_keywords: FastSet<&'static str>,
 }
 
@@ -171,37 +237,237 @@ fn class_table(class: GeneratorClass) -> &'static ClassTable {
                 Some(methods[at.ok()?].1)
             })
         };
-        let kinds = KIND_INFO.iter().map(|info| {
-            let kind = info.kind;
-            let transform = match class.entry(|flags| flags.transforms, &kind) {
-                Some(Entry::Rename(name)) => DispatchTransform::Rename(name),
-                Some(Entry::Ported(c)) => match (crate::generators::port(c).transform)(kind)
-                    .or_else(|| crate::transforms::composed(c, kind))
-                {
-                    Some(fun) => DispatchTransform::Fn(fun),
-                    None => DispatchTransform::MissingPorted(c),
-                },
-                Some(Entry::Null) | None => DispatchTransform::None,
-                Some(entry) => DispatchTransform::MissingEntry(entry),
-            };
-            let method = match owner(kind) {
-                Some(owner) => match (crate::generators::port(owner).method)(kind) {
-                    Some(fun) => DispatchMethod::Fn(fun),
-                    None => DispatchMethod::Missing(owner),
-                },
-                None => DispatchMethod::None,
-            };
-            (transform, method)
-        });
         let mut hooks = GeneratorHooks::BASE;
         for c in class.lineage() {
             (crate::generators::port(*c).hooks)(&mut hooks);
         }
+        let base_column_parts =
+            std::ptr::fn_addr_eq(hooks.expr.column_parts, expr::HOOKS.column_parts);
+        let base_table_parts =
+            std::ptr::fn_addr_eq(hooks.query.table_parts, query::HOOKS.table_parts);
+        let base_offset_limit = std::ptr::fn_addr_eq(
+            hooks.query.offset_limit_modifiers,
+            query::HOOKS.offset_limit_modifiers,
+        );
+        let base_after_limit = std::ptr::fn_addr_eq(
+            hooks.query.after_limit_modifiers,
+            query::HOOKS.after_limit_modifiers,
+        );
+        let duckdb_after_limit =
+            crate::generators::duckdb::is_after_limit_hook(hooks.query.after_limit_modifiers);
+        let base_options_modifier =
+            std::ptr::fn_addr_eq(hooks.query.options_modifier, query::HOOKS.options_modifier);
+        let base_function_name =
+            std::ptr::fn_addr_eq(hooks.expr.function_name, expr::HOOKS.function_name);
+        let base_join = std::ptr::fn_addr_eq(hooks.query.join_sql, query::HOOKS.join_sql);
+        let duckdb_join = crate::generators::duckdb::is_join_hook(hooks.query.join_sql);
+        let base_order = std::ptr::fn_addr_eq(hooks.query.order_sql, query::HOOKS.order_sql);
+        let base_limit = std::ptr::fn_addr_eq(hooks.query.limit_sql, query::HOOKS.limit_sql);
+        let base_case = std::ptr::fn_addr_eq(hooks.expr.case_sql, expr::HOOKS.case_sql);
+        let base_cast = std::ptr::fn_addr_eq(hooks.expr.cast_sql, expr::HOOKS.cast_sql);
+        let spark_cast = crate::generators::spark2::is_cast_hook(hooks.expr.cast_sql);
+
+        let kinds: Vec<(DispatchTransform, DispatchMethod)> = KIND_INFO
+            .iter()
+            .map(|info| {
+                let kind = info.kind;
+                let transform = match class.entry(|flags| flags.transforms, &kind) {
+                    Some(Entry::Rename(name)) => DispatchTransform::Rename(name),
+                    Some(Entry::Ported(c)) => match (crate::generators::port(c).transform)(kind)
+                        .or_else(|| crate::transforms::composed(c, kind))
+                    {
+                        Some(fun) => DispatchTransform::Fn(fun),
+                        None => DispatchTransform::MissingPorted(c),
+                    },
+                    Some(Entry::Null) | None => DispatchTransform::None,
+                    Some(entry) => DispatchTransform::MissingEntry(entry),
+                };
+                let method = match owner(kind) {
+                    Some(GeneratorClass::Root) => {
+                        if let Some(op) = port::lookup(port::BINARY, kind) {
+                            DispatchMethod::Binary(op)
+                        } else if let Some(prefix) = port::lookup(port::PREFIXED, kind) {
+                            DispatchMethod::Prefixed(prefix)
+                        } else if let Some(text) = port::lookup(port::CONSTANT, kind) {
+                            DispatchMethod::Constant(text)
+                        } else {
+                            match (crate::generators::port(GeneratorClass::Root).method)(kind) {
+                                Some(fun) => DispatchMethod::Fn(fun),
+                                None => DispatchMethod::Missing(GeneratorClass::Root),
+                            }
+                        }
+                    }
+                    Some(owner) => match (crate::generators::port(owner).method)(kind) {
+                        Some(fun) => DispatchMethod::Fn(fun),
+                        None => DispatchMethod::Missing(owner),
+                    },
+                    None => DispatchMethod::None,
+                };
+                (transform, method)
+            })
+            .collect();
+
+        let push_kinds = KIND_INFO
+            .iter()
+            .zip(&kinds)
+            .map(|(info, &(transform, method))| match (transform, method) {
+                (DispatchTransform::Fn(tf), DispatchMethod::Fn(fun))
+                    if crate::generators::duckdb::is_select_transform(tf)
+                        && std::ptr::fn_addr_eq(fun, Generator::select_sql as SqlFn) =>
+                {
+                    PushKind::DuckDbSelect
+                }
+                (DispatchTransform::Fn(tf), DispatchMethod::Fn(fun))
+                    if base_table_parts
+                        && crate::generators::hive::is_table_transform(tf)
+                        && std::ptr::fn_addr_eq(fun, Generator::table_sql as SqlFn) =>
+                {
+                    PushKind::HiveTable
+                }
+                (DispatchTransform::Fn(tf), DispatchMethod::Fn(fun))
+                    if crate::generators::spark2::is_from_transform(tf)
+                        && std::ptr::fn_addr_eq(fun, Generator::from_sql as SqlFn) =>
+                {
+                    PushKind::SparkFrom
+                }
+                (DispatchTransform::None, DispatchMethod::Constant(_)) => PushKind::Constant,
+                (DispatchTransform::None, DispatchMethod::Prefixed(_)) => PushKind::Prefixed,
+                (DispatchTransform::None, DispatchMethod::Binary(_)) => PushKind::Binary,
+                (DispatchTransform::None, DispatchMethod::None)
+                    if info.kind.is_subclass(Kind::Func) =>
+                {
+                    PushKind::Func
+                }
+                (DispatchTransform::None, DispatchMethod::Fn(fun)) => {
+                    if std::ptr::fn_addr_eq(fun, Generator::identifier_sql as SqlFn) {
+                        PushKind::Identifier
+                    } else if std::ptr::fn_addr_eq(fun, Generator::literal_sql as SqlFn) {
+                        PushKind::Literal
+                    } else if base_column_parts
+                        && std::ptr::fn_addr_eq(fun, Generator::column_sql as SqlFn)
+                    {
+                        PushKind::Column
+                    } else if std::ptr::fn_addr_eq(fun, Generator::null_sql as SqlFn) {
+                        PushKind::Null
+                    } else if std::ptr::fn_addr_eq(fun, Generator::boolean_sql as SqlFn) {
+                        PushKind::Boolean
+                    } else if std::ptr::fn_addr_eq(fun, Generator::connector_sql as SqlFn) {
+                        PushKind::Connector
+                    } else if std::ptr::fn_addr_eq(fun, Generator::paren_sql as SqlFn) {
+                        PushKind::Paren
+                    } else if std::ptr::fn_addr_eq(fun, Generator::neg_sql as SqlFn) {
+                        PushKind::Neg
+                    } else if std::ptr::fn_addr_eq(fun, Generator::dot_sql as SqlFn) {
+                        PushKind::Dot
+                    } else if std::ptr::fn_addr_eq(fun, Generator::star_sql as SqlFn) {
+                        PushKind::Star
+                    } else if std::ptr::fn_addr_eq(fun, Generator::alias_sql as SqlFn) {
+                        PushKind::Alias
+                    } else if std::ptr::fn_addr_eq(fun, Generator::from_sql as SqlFn) {
+                        PushKind::From
+                    } else if std::ptr::fn_addr_eq(fun, Generator::where_sql as SqlFn) {
+                        PushKind::Where
+                    } else if std::ptr::fn_addr_eq(fun, Generator::having_sql as SqlFn) {
+                        PushKind::Having
+                    } else if std::ptr::fn_addr_eq(fun, Generator::qualify_sql as SqlFn) {
+                        PushKind::Qualify
+                    } else if std::ptr::fn_addr_eq(fun, Generator::group_sql as SqlFn) {
+                        PushKind::Group
+                    } else if std::ptr::fn_addr_eq(fun, Generator::ordered_sql as SqlFn) {
+                        PushKind::Ordered
+                    } else if std::ptr::fn_addr_eq(fun, Generator::like_sql as SqlFn) {
+                        PushKind::Like
+                    } else if std::ptr::fn_addr_eq(fun, Generator::is_sql as SqlFn) {
+                        PushKind::Is
+                    } else if std::ptr::fn_addr_eq(fun, Generator::select_sql as SqlFn) {
+                        PushKind::Select
+                    } else if base_table_parts
+                        && std::ptr::fn_addr_eq(fun, Generator::table_sql as SqlFn)
+                    {
+                        PushKind::Table
+                    } else if std::ptr::fn_addr_eq(fun, Generator::tablealias_sql as SqlFn) {
+                        PushKind::TableAlias
+                    } else if std::ptr::fn_addr_eq(fun, Generator::subquery_sql as SqlFn) {
+                        PushKind::Subquery
+                    } else if std::ptr::fn_addr_eq(fun, Generator::join_entry as SqlFn) {
+                        if base_join {
+                            PushKind::Join
+                        } else if duckdb_join {
+                            PushKind::DuckDbJoin
+                        } else {
+                            PushKind::Fallback
+                        }
+                    } else if base_order
+                        && std::ptr::fn_addr_eq(fun, Generator::order_entry as SqlFn)
+                    {
+                        PushKind::Order
+                    } else if base_limit
+                        && std::ptr::fn_addr_eq(fun, Generator::limit_entry as SqlFn)
+                    {
+                        PushKind::Limit
+                    } else if std::ptr::fn_addr_eq(fun, Generator::between_sql as SqlFn) {
+                        PushKind::Between
+                    } else if std::ptr::fn_addr_eq(fun, Generator::in_sql as SqlFn) {
+                        PushKind::In
+                    } else if crate::generators::duckdb::is_in_sql(fun) {
+                        PushKind::DuckDbIn
+                    } else if base_case && std::ptr::fn_addr_eq(fun, Generator::case_entry as SqlFn)
+                    {
+                        PushKind::Case
+                    } else if base_case && std::ptr::fn_addr_eq(fun, Generator::if_sql as SqlFn) {
+                        PushKind::If
+                    } else if std::ptr::fn_addr_eq(fun, Generator::not_sql as SqlFn) {
+                        PushKind::Not
+                    } else if std::ptr::fn_addr_eq(fun, Generator::tuple_sql as SqlFn) {
+                        PushKind::Tuple
+                    } else if std::ptr::fn_addr_eq(fun, Generator::cast_entry as SqlFn) {
+                        if base_cast {
+                            PushKind::Cast
+                        } else if spark_cast {
+                            PushKind::SparkCast
+                        } else {
+                            PushKind::Fallback
+                        }
+                    } else if std::ptr::fn_addr_eq(fun, Generator::datatypeparam_sql as SqlFn) {
+                        PushKind::DataTypeParam
+                    } else if std::ptr::fn_addr_eq(fun, Generator::datatype_sql as SqlFn) {
+                        PushKind::DataType
+                    } else if crate::generators::duckdb::is_datatype_sql(fun) {
+                        PushKind::DuckDbDataType
+                    } else if crate::generators::hive::is_datatype_sql(fun) {
+                        PushKind::HiveDataType
+                    } else if crate::generators::databricks::is_datatype_sql(fun) {
+                        PushKind::DatabricksDataType
+                    } else if std::ptr::fn_addr_eq(fun, Generator::with_sql as SqlFn) {
+                        PushKind::With
+                    } else if std::ptr::fn_addr_eq(
+                        fun,
+                        crate::dialects::helpers::no_recursive_cte_sql as SqlFn,
+                    ) {
+                        PushKind::NoRecursiveWith
+                    } else if std::ptr::fn_addr_eq(fun, Generator::cte_sql as SqlFn) {
+                        PushKind::Cte
+                    } else if std::ptr::fn_addr_eq(fun, Generator::function_fallback_sql as SqlFn) {
+                        PushKind::Func
+                    } else {
+                        PushKind::Fallback
+                    }
+                }
+                _ => PushKind::Fallback,
+            })
+            .collect();
+
         Box::new(ClassTable {
-            kinds: kinds.collect(),
+            kinds,
+            push_kinds,
             missing: Unported::new(class.lineage(), GeneratorClass::overrides, is_ported).missing,
             hooks,
             is_bigquery: class.lineage().contains(&GeneratorClass::BigQuery),
+            base_offset_limit,
+            base_after_limit,
+            duckdb_after_limit,
+            base_options_modifier,
+            base_function_name,
             reserved_keywords: class.flags().reserved_keywords.iter().copied().collect(),
         })
     })
@@ -214,6 +480,9 @@ pub struct Generator {
     pub flags: Flags,
     table: &'static ClassTable,
     fixed_kinds: &'static [bool; KIND_INFO.len()],
+    fix_dialect: fixes::FixDialect,
+    literal_escape_mask: [u64; 2],
+    literal_complex_escapes: bool,
     pub options: GeneratorOptions,
     pub ast: Ast,
     pub unsupported_messages: Vec<String>,
@@ -221,6 +490,7 @@ pub struct Generator {
     warned: Vec<&'static str>,
     pub user: Option<Arc<dyn Overrides>>,
     pub(crate) hooks: GeneratorHooks,
+    normalize_functions: Cow<'static, str>,
     escaped_quote_end: Cow<'static, str>,
     pub(crate) quote_json_path_keys: bool,
     pub(crate) escaped_identifier_end: Cow<'static, str>,
@@ -248,13 +518,13 @@ impl Generator {
     pub(crate) fn with_class(
         dialect: Dialect,
         class: GeneratorClass,
-        mut options: GeneratorOptions,
+        options: GeneratorOptions,
         ast: Ast,
     ) -> Result<Self, SqlglotError> {
-        if options.normalize_functions.is_none() {
-            options.normalize_functions =
-                Some(dialect.normalize_functions.unwrap_or("").to_owned());
-        }
+        let normalize_functions: Cow<'static, str> = match &options.normalize_functions {
+            Some(value) => Cow::Owned(value.clone()),
+            None => Cow::Borrowed(dialect.normalize_functions.unwrap_or("")),
+        };
         let escape = dialect.tokenizer_config()?.string_escapes.first();
         let esc = escape.map_or("", String::as_str);
         let escaped_quote_end: Cow<'static, str> = match (esc, dialect.quote_end) {
@@ -273,7 +543,20 @@ impl Generator {
             }
         };
         let table = class_table(class);
-        let fixed_kinds = fixes::fixed_kinds(fixes::FixDialect::of(dialect.data.name));
+        let fix_dialect = fixes::FixDialect::of(dialect.data.name);
+        let fixed_kinds = fixes::fixed_kinds(fix_dialect);
+        let mut literal_escape_mask = [0u64; 2];
+        let mut literal_complex_escapes = false;
+        if dialect.strings_support_escaped_sequences {
+            for (from, _) in dialect.escaped_sequences {
+                if from.len() == 1 && from.is_ascii() {
+                    let b = from.as_bytes()[0];
+                    literal_escape_mask[(b >> 6) as usize] |= 1u64 << (b & 63);
+                } else {
+                    literal_complex_escapes = true;
+                }
+            }
+        }
         // py: generators/bigquery.py::BigQueryGenerator.__init__
         let escaped_identifier_end: Cow<'static, str> = match table.is_bigquery {
             true => Cow::Borrowed(r"\`"),
@@ -294,6 +577,9 @@ impl Generator {
             flags,
             table,
             fixed_kinds,
+            fix_dialect,
+            literal_escape_mask,
+            literal_complex_escapes,
             user: dialect.user.clone(),
             dialect,
             class,
@@ -302,6 +588,7 @@ impl Generator {
             shown: None,
             unsupported_messages: Vec::new(),
             warned: Vec::new(),
+            normalize_functions,
             escaped_quote_end,
             quote_json_path_keys: true,
             escaped_identifier_end,
@@ -381,16 +668,32 @@ impl Generator {
         let expression = self.preprocess(root)?;
         self.unsupported_messages.clear();
         self.warned.clear();
-        let sql = self.sql(expression)?;
-        let trimmed = if self.ast.is(expression, Kind::Command) {
-            sql.trim_start_matches(is_space)
+        let sql = if !self.options.pretty
+            && self.user.is_none()
+            && !(self.options.comments && !self.ast[expression].comments.is_empty())
+        {
+            let mut out = String::with_capacity(self.ast.node_count() * 8);
+            self.push_sql(expression, &mut out)?;
+            out
         } else {
-            sql.trim_matches(is_space)
+            self.sql(expression)?
         };
-        let mut sql = if trimmed.len() == sql.len() {
+        let bytes = sql.as_bytes();
+        let needs_trim = bytes.first().is_some_and(|&b| b <= 0x20 || b >= 0x7f)
+            || bytes.last().is_some_and(|&b| b <= 0x20 || b >= 0x7f);
+        let mut sql = if !needs_trim {
             sql
         } else {
-            trimmed.to_owned()
+            let trimmed = if self.ast.is(expression, Kind::Command) {
+                sql.trim_start_matches(is_space)
+            } else {
+                sql.trim_matches(is_space)
+            };
+            if trimmed.len() == sql.len() {
+                sql
+            } else {
+                trimmed.to_owned()
+            }
         };
 
         if self.options.pretty {
@@ -428,24 +731,24 @@ impl Generator {
     fn preprocess(&mut self, expression: NodeId) -> Result<NodeId, SqlglotError> {
         // py: generator.py::Generator._move_ctes_to_top_level
         // Not out of a procedure's body: `WITH` cannot stand before `CREATE PROCEDURE`
-        let module = self.ast.is(expression, Kind::Create)
-            && ["FUNCTION", "PROCEDURE", "PROC", "TRIGGER"]
-                .iter()
-                .any(|kind| self.ast.text(expression, "kind").eq_ignore_ascii_case(kind));
-        if self.ast[expression].parent.is_none()
-            && !module
-            && self
-                .flags
-                .expressions_without_nested_ctes
-                .contains(&self.ast[expression].kind)
-            && self.ast.may_hold(Kind::With)
-            && self
-                .ast
-                .find_all(expression, &[Kind::With], true)
-                .any(|node| self.ast[node].parent != Some(expression))
-        {
-            return crate::transforms::move_ctes_to_top_level(&mut self.ast, expression)
-                .and_then(|root| self.finish_preprocess(root));
+        if self.ast.may_hold(Kind::With) && self.ast[expression].parent.is_none() {
+            let module = self.ast.is(expression, Kind::Create)
+                && ["FUNCTION", "PROCEDURE", "PROC", "TRIGGER"]
+                    .iter()
+                    .any(|kind| self.ast.text(expression, "kind").eq_ignore_ascii_case(kind));
+            if !module
+                && self
+                    .flags
+                    .expressions_without_nested_ctes
+                    .contains(&self.ast[expression].kind)
+                && self
+                    .ast
+                    .find_all(expression, &[Kind::With], true)
+                    .any(|node| self.ast[node].parent != Some(expression))
+            {
+                return crate::transforms::move_ctes_to_top_level(&mut self.ast, expression)
+                    .and_then(|root| self.finish_preprocess(root));
+            }
         }
         self.finish_preprocess(expression)
     }
@@ -532,9 +835,27 @@ impl Generator {
         self.class_method_sql(kind, id)
     }
 
+    pub(crate) fn prefixed_sql(&mut self, id: NodeId, prefix: &str) -> Sql {
+        let this = self.sql_key(id, "this")?;
+        // `~~` is LIKE and `~-` one operator to DuckDB and Postgres
+        let sep = if prefix == "~" && this.starts_with(['~', '-']) {
+            " "
+        } else {
+            ""
+        };
+        let mut out = String::with_capacity(prefix.len() + sep.len() + this.len());
+        out.push_str(prefix);
+        out.push_str(sep);
+        out.push_str(&this);
+        Ok(out)
+    }
+
     pub(crate) fn class_method_sql(&mut self, kind: Kind, id: NodeId) -> Option<Sql> {
         match self.table.kinds[kind as usize].1 {
             DispatchMethod::Fn(method) => Some(method(self, id)),
+            DispatchMethod::Binary(op) => Some(self.binary(id, op)),
+            DispatchMethod::Prefixed(prefix) => Some(self.prefixed_sql(id, prefix)),
+            DispatchMethod::Constant(text) => Some(Ok(text.to_owned())),
             DispatchMethod::None => None,
             DispatchMethod::Missing(owner) => Some(Err(not_ported(&format!(
                 "{owner:?}Generator.{}_sql",
@@ -548,29 +869,30 @@ impl Generator {
         self.sql_comment(id, true)
     }
 
-    #[recursive::recursive]
     pub fn sql_comment(&mut self, id: NodeId, comment: bool) -> Sql {
-        if self.depth >= MAX_DEPTH || self.ast.over_limit() {
-            return Err(too_deep());
-        }
-        let warnings = self.unsupported_messages.len();
-        self.depth += 1;
-        let sql = self.dispatch(id);
-        self.depth -= 1;
-        let mut sql = sql?;
-        // a function the target cannot write stays a call: never a gap in the list around it
-        if sql.is_empty()
-            && self.unsupported_messages.len() > warnings
-            && self.user.is_none()
-            && self.ast[id].parent.is_some()
-            && self.ast.is(id, Kind::Func)
-        {
-            sql = self.function_fallback_sql(id)?;
-        }
-        if self.options.comments && comment && !self.ast[id].comments.is_empty() {
-            return Ok(self.maybe_comment(sql, id));
-        }
-        Ok(sql)
+        ferrosql_base::helper::maybe_grow(|| {
+            if self.depth >= MAX_DEPTH || self.ast.over_limit() {
+                return Err(too_deep());
+            }
+            let warnings = self.unsupported_messages.len();
+            self.depth += 1;
+            let sql = self.dispatch(id);
+            self.depth -= 1;
+            let mut sql = sql?;
+            // a function the target cannot write stays a call: never a gap in the list around it
+            if sql.is_empty()
+                && self.unsupported_messages.len() > warnings
+                && self.user.is_none()
+                && self.ast[id].parent.is_some()
+                && self.ast.is(id, Kind::Func)
+            {
+                sql = self.function_fallback_sql(id)?;
+            }
+            if self.options.comments && comment && !self.ast[id].comments.is_empty() {
+                return Ok(self.maybe_comment(sql, id));
+            }
+            Ok(sql)
+        })
     }
 
     pub fn sql_value(&mut self, value: &Value) -> Sql {
@@ -788,15 +1110,15 @@ impl Generator {
     }
 
     pub(crate) fn normalize_func_cow<'a>(&self, name: &'a str) -> Cow<'a, str> {
-        match self.options.normalize_functions.as_deref() {
-            Some("upper")
+        match self.normalize_functions.as_ref() {
+            "upper"
                 if name
                     .bytes()
                     .any(|b| b.is_ascii_lowercase() || !b.is_ascii()) =>
             {
                 Cow::Owned(name.to_uppercase())
             }
-            Some("lower")
+            "lower"
                 if name
                     .bytes()
                     .any(|b| b.is_ascii_uppercase() || !b.is_ascii()) =>
@@ -845,59 +1167,6 @@ impl Generator {
         out.push_str(&args);
         out.push(')');
         Ok(out)
-    }
-
-    pub(crate) fn push_sql(&mut self, id: NodeId, out: &mut String) -> Result<(), SqlglotError> {
-        if self.user.is_none()
-            && self.depth < MAX_DEPTH
-            && !self.ast.over_limit()
-            && !(self.options.comments && !self.ast[id].comments.is_empty())
-        {
-            let kind = self.ast[id].kind;
-            let (transform, method) = self.table.kinds[kind as usize];
-            if matches!(transform, DispatchTransform::None)
-                && let DispatchMethod::Fn(fun) = method
-            {
-                if std::ptr::fn_addr_eq(fun, Generator::identifier_sql as SqlFn) {
-                    self.depth += 1;
-                    self.push_identifier_sql(id, out);
-                    self.depth -= 1;
-                    return Ok(());
-                }
-                if std::ptr::fn_addr_eq(fun, Generator::literal_sql as SqlFn) {
-                    self.depth += 1;
-                    self.push_literal_sql(id, out);
-                    self.depth -= 1;
-                    return Ok(());
-                }
-                if std::ptr::fn_addr_eq(fun, Generator::column_sql as SqlFn)
-                    && std::ptr::fn_addr_eq(self.hooks.expr.column_parts, expr::HOOKS.column_parts)
-                    && !self.flag(id, "join_mark")
-                    && !(!self.ast[id].meta.is_empty()
-                        && self.marked(id, crate::ast::UNREACHED_TABLE))
-                {
-                    self.depth += 1;
-                    let res = self.push_column_sql(id, out);
-                    self.depth -= 1;
-                    return res;
-                }
-                if std::ptr::fn_addr_eq(fun, Generator::null_sql as SqlFn) {
-                    out.push_str("NULL");
-                    return Ok(());
-                }
-                if std::ptr::fn_addr_eq(fun, Generator::boolean_sql as SqlFn) {
-                    self.reach("boolean_sql");
-                    out.push_str(if self.flag(id, "this") {
-                        "TRUE"
-                    } else {
-                        "FALSE"
-                    });
-                    return Ok(());
-                }
-            }
-        }
-        out.push_str(&self.sql(id)?);
-        Ok(())
     }
 
     pub(crate) fn push_sql_value(
@@ -1007,34 +1276,76 @@ impl Generator {
         self.join_expressions(&items, args)
     }
 
+    pub(crate) fn push_expressions(
+        &mut self,
+        id: NodeId,
+        args: Expressions,
+        out: &mut String,
+    ) -> Result<(), SqlglotError> {
+        let items = self.ast.get(id, args.key).items();
+        if items.is_empty() {
+            return Ok(());
+        }
+        if !self.options.pretty && items.len() <= 16 {
+            let mut nodes = [id; 16];
+            let mut all_nodes = true;
+            for (slot, item) in nodes.iter_mut().zip(items.iter()) {
+                match item.as_node() {
+                    Some(node) => *slot = node,
+                    None => {
+                        all_nodes = false;
+                        break;
+                    }
+                }
+            }
+            if all_nodes {
+                return self.join_node_expressions_into(&nodes[..items.len()], args, out);
+            }
+        }
+        let s = self.expressions(id, args)?;
+        out.push_str(&s);
+        Ok(())
+    }
+
     fn join_node_expressions(&mut self, nodes: &[NodeId], args: Expressions) -> Sql {
         if nodes.is_empty() {
             return Ok(String::new());
         }
+        let mut out = String::with_capacity(nodes.len() * 8);
+        self.join_node_expressions_into(nodes, args, &mut out)?;
+        Ok(out)
+    }
+
+    pub(crate) fn join_node_expressions_into(
+        &mut self,
+        nodes: &[NodeId],
+        args: Expressions,
+        out: &mut String,
+    ) -> Result<(), SqlglotError> {
+        if nodes.is_empty() {
+            return Ok(());
+        }
         if args.flat {
             if nodes.len() == 1 {
-                return self.sql(nodes[0]);
+                return self.push_sql(nodes[0], out);
             }
-            let mut out = String::with_capacity(nodes.len() * 8);
+            let base = out.len();
             for &node in nodes {
-                let sql = self.sql(node)?;
-                if !sql.is_empty() {
-                    if !out.is_empty() {
-                        out.push_str(args.sep);
-                    }
-                    out.push_str(&sql);
+                let start = out.len();
+                self.push_sql(node, out)?;
+                if out.len() > start && start > base {
+                    out.insert_str(start, args.sep);
                 }
             }
-            return Ok(out);
+            return Ok(());
         }
         if nodes.len() == 1
             && args.prefix.is_empty()
             && !(self.options.comments && !self.ast[nodes[0]].comments.is_empty())
         {
-            return self.sql_comment(nodes[0], false);
+            return self.push_sql(nodes[0], out);
         }
         let count = nodes.len();
-        let mut out = String::with_capacity(count * 8);
         for (i, &node) in nodes.iter().enumerate() {
             let start = out.len();
             let has_comments = self.options.comments && !self.ast[node].comments.is_empty();
@@ -1043,7 +1354,7 @@ impl Generator {
             if has_comments {
                 out.push_str(&self.sql_comment(node, false)?);
             } else {
-                self.push_sql(node, &mut out)?;
+                self.push_sql(node, out)?;
             }
             if out.len() == sql_start {
                 out.truncate(start);
@@ -1056,7 +1367,7 @@ impl Generator {
                 out.push_str(args.sep);
             }
         }
-        Ok(out)
+        Ok(())
     }
 
     // py: generator.py::Generator.expressions
@@ -1096,18 +1407,22 @@ impl Generator {
             let mut out = String::with_capacity(count * 8);
             for (i, item) in items.iter().enumerate() {
                 let node = item.as_node();
-                let sql = match node {
-                    Some(node) => self.sql_comment(node, false)?,
-                    None => self.sql_value(item)?,
-                };
-                if sql.is_empty() {
+                let start = out.len();
+                let has_comments =
+                    node.is_some_and(|n| self.options.comments && !self.ast[n].comments.is_empty());
+                out.push_str(args.prefix);
+                let sql_start = out.len();
+                match node {
+                    Some(node) if has_comments => out.push_str(&self.sql_comment(node, false)?),
+                    Some(node) => self.push_sql(node, &mut out)?,
+                    None => out.push_str(&self.sql_value(item)?),
+                }
+                if out.len() == sql_start {
+                    out.truncate(start);
                     continue;
                 }
-                out.push_str(args.prefix);
-                out.push_str(&sql);
                 if let Some(node) = node
-                    && self.options.comments
-                    && !self.ast[node].comments.is_empty()
+                    && has_comments
                 {
                     out.push_str(&self.maybe_comment(String::new(), node));
                 }

@@ -99,11 +99,12 @@ pub fn normalize_identifiers(
     }
     let nodes: Vec<NodeId> = ast
         .walk_pruned(expression, true, |node| is_case_sensitive(ast, node))
+        .filter(|&node| {
+            !is_case_sensitive(ast, node)
+                && (ast.is(node, Kind::Identifier) || ast.is_any(node, &[Kind::Column, Kind::Dot]))
+        })
         .collect();
     for node in nodes {
-        if is_case_sensitive(ast, node) {
-            continue;
-        }
         let parent_is_dot = ast[node].parent.is_some_and(|p| ast.is(p, Kind::Dot));
         if ast.is_any(node, &[Kind::Column, Kind::Dot]) && !parent_is_dot {
             store_dot_parts(ast, node);
@@ -116,9 +117,27 @@ pub fn normalize_identifiers(
 }
 
 fn part_names(ast: &mut Ast, column: NodeId) -> Vec<Value> {
-    let parts = ["catalog", "db", "table", "this"];
-    let parts = parts.iter().filter_map(|key| ast.child(column, key));
-    parts.map(|part| Value::from(ast.name(part))).collect()
+    let (mut catalog, mut db, mut table, mut this) = (None, None, None, None);
+    for (key, value) in ast[column].args.entries() {
+        let Value::Node(node) = value else { continue };
+        match key.as_ref() {
+            "catalog" => catalog = Some(*node),
+            "db" => db = Some(*node),
+            "table" => table = Some(*node),
+            "this" => this = Some(*node),
+            _ => {}
+        }
+    }
+    let mut out = Vec::with_capacity(
+        usize::from(catalog.is_some())
+            + usize::from(db.is_some())
+            + usize::from(table.is_some())
+            + usize::from(this.is_some()),
+    );
+    for part in [catalog, db, table, this].into_iter().flatten() {
+        out.push(Value::from(ast.name(part)));
+    }
+    out
 }
 
 fn store_dot_parts(ast: &mut Ast, node: NodeId) {

@@ -8,7 +8,7 @@ pub const PORT: GeneratorPort = GeneratorPort {
     ..GeneratorPort::NONE
 };
 
-const BINARY: &[(Kind, &str)] = &[
+pub(super) const BINARY: &[(Kind, &str)] = &[
     (Kind::Add, "+"),
     (Kind::Adjacent, "-|-"),
     (Kind::ArrayContainedBy, "<@"),
@@ -47,7 +47,7 @@ const BINARY: &[(Kind, &str)] = &[
     (Kind::Sub, "-"),
 ];
 
-const PREFIXED: &[(Kind, &str)] = &[
+pub(super) const PREFIXED: &[(Kind, &str)] = &[
     (Kind::BitwiseNot, "~"),
     (Kind::ConnectByRoot, "CONNECT_BY_ROOT "),
     (Kind::NetFunc, "NET."),
@@ -60,7 +60,7 @@ const PREFIXED: &[(Kind, &str)] = &[
     (Kind::Variadic, "VARIADIC "),
 ];
 
-const CONSTANT: &[(Kind, &str)] = &[
+pub(super) const CONSTANT: &[(Kind, &str)] = &[
     (Kind::CurrentCatalog, "CURRENT_CATALOG"),
     (Kind::EndStatement, "END"),
     (Kind::SessionUser, "SESSION_USER"),
@@ -79,29 +79,24 @@ fn from_table(kind: Kind) -> Option<SqlFn> {
     }
 }
 
+pub(super) fn lookup(table: &'static [(Kind, &str)], kind: Kind) -> Option<&'static str> {
+    table
+        .iter()
+        .find(|(entry, _)| *entry == kind)
+        .map(|(_, text)| *text)
+}
+
 fn text(table: &'static [(Kind, &str)], kind: Kind) -> &'static str {
-    let found = table.iter().find(|(entry, _)| *entry == kind);
-    found.map_or("", |(_, text)| text)
+    lookup(table, kind).unwrap_or("")
+}
+
+pub(super) fn prefixed_entry(generator: &mut Generator, id: NodeId) -> Sql {
+    let prefix = text(PREFIXED, generator.ast[id].kind);
+    generator.prefixed_sql(id, prefix)
 }
 
 fn binary_entry(generator: &mut Generator, id: NodeId) -> Sql {
     generator.binary(id, text(BINARY, generator.ast[id].kind))
-}
-
-fn prefixed_entry(generator: &mut Generator, id: NodeId) -> Sql {
-    let prefix = text(PREFIXED, generator.ast[id].kind);
-    let this = generator.sql_key(id, "this")?;
-    // `~~` is LIKE and `~-` one operator to DuckDB and Postgres
-    let sep = if prefix == "~" && this.starts_with(['~', '-']) {
-        " "
-    } else {
-        ""
-    };
-    let mut out = String::with_capacity(prefix.len() + sep.len() + this.len());
-    out.push_str(prefix);
-    out.push_str(sep);
-    out.push_str(&this);
-    Ok(out)
 }
 
 fn constant_entry(generator: &mut Generator, id: NodeId) -> Sql {

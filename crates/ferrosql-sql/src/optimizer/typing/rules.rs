@@ -200,34 +200,35 @@ pub(super) fn zip_with(a: A, e: NodeId) -> Res<()> {
 }
 
 // py: typing/__init__.py::coerce_element_types
-#[recursive::recursive]
 fn coerce_element_types(a: A, type1: Ty, type2: Ty) -> Ty {
-    let first = a.data_type(type1);
-    let second = a.data_type(type2);
-    let null = Some(DType::NULL);
-    let member = |a: &TypeAnnotator<'_>, t| a.ast.this(t).as_dtype();
-    if a.ast.eq(first, second) || member(a, second) == null {
-        return Ty::N(first);
-    }
-    if member(a, first) == null {
-        return Ty::N(second);
-    }
-    if a.is_type(first, &[DType::ARRAY]) && a.is_type(second, &[DType::ARRAY]) {
-        let element1 = Ty::from(a.type_arg(first, 0));
-        let element2 = Ty::from(a.type_arg(second, 0));
-        let element = coerce_element_types(a, element1, element2);
-        let element = a.build(element);
-        return Ty::N(a.nested(DType::ARRAY, vec![element]));
-    }
-    if !a.ast.expressions(first).is_empty() || !a.ast.expressions(second).is_empty() {
-        return Ty::D(DType::UNKNOWN);
-    }
-    let pair = member(a, first).zip(member(a, second));
-    match pair {
-        Some((t1, t2)) if a.coerces_into(t1, t2) => Ty::N(second),
-        Some((t1, t2)) if a.coerces_into(t2, t1) => Ty::N(first),
-        _ => Ty::D(DType::UNKNOWN),
-    }
+    ferrosql_base::helper::maybe_grow(|| {
+        let first = a.data_type(type1);
+        let second = a.data_type(type2);
+        let null = Some(DType::NULL);
+        let member = |a: &TypeAnnotator<'_>, t| a.ast.this(t).as_dtype();
+        if a.ast.eq(first, second) || member(a, second) == null {
+            return Ty::N(first);
+        }
+        if member(a, first) == null {
+            return Ty::N(second);
+        }
+        if a.is_type(first, &[DType::ARRAY]) && a.is_type(second, &[DType::ARRAY]) {
+            let element1 = Ty::from(a.type_arg(first, 0));
+            let element2 = Ty::from(a.type_arg(second, 0));
+            let element = coerce_element_types(a, element1, element2);
+            let element = a.build(element);
+            return Ty::N(a.nested(DType::ARRAY, vec![element]));
+        }
+        if !a.ast.expressions(first).is_empty() || !a.ast.expressions(second).is_empty() {
+            return Ty::D(DType::UNKNOWN);
+        }
+        let pair = member(a, first).zip(member(a, second));
+        match pair {
+            Some((t1, t2)) if a.coerces_into(t1, t2) => Ty::N(second),
+            Some((t1, t2)) if a.coerces_into(t2, t1) => Ty::N(first),
+            _ => Ty::D(DType::UNKNOWN),
+        }
+    })
 }
 
 // py: typing/__init__.py::_common_element_type

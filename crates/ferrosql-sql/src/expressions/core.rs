@@ -90,9 +90,8 @@ impl Ast {
     }
 
     // py: expressions/core.py::convert
-    #[recursive::recursive]
     pub fn convert(&mut self, value: &Convert, copy: bool) -> NodeId {
-        match value {
+        ferrosql_base::helper::maybe_grow(|| match value {
             Convert::Node(id) => self.maybe_copy(*id, copy),
             Convert::Str(text) => self.literal_string(text),
             Convert::Bool(value) => make!(self, Kind::Boolean, this = *value),
@@ -135,13 +134,14 @@ impl Ast {
                     .collect();
                 make!(self, Kind::Struct, expressions = Ast::list(&fields))
             }
-        }
+        })
     }
 
-    #[recursive::recursive]
     fn convert_all(&mut self, kind: Kind, values: &[Convert], copy: bool) -> NodeId {
-        let values: Vec<_> = values.iter().map(|v| self.convert(v, copy)).collect();
-        make!(self, kind, expressions = Ast::list(&values))
+        ferrosql_base::helper::maybe_grow(|| {
+            let values: Vec<_> = values.iter().map(|v| self.convert(v, copy)).collect();
+            make!(self, kind, expressions = Ast::list(&values))
+        })
     }
 
     // py: expressions/core.py::Literal.string
@@ -208,53 +208,54 @@ impl Ast {
     // py: expressions/core.py::Null.to_py
     // py: expressions/core.py::Boolean.to_py
     // py: expressions/core.py::Expression.to_py
-    #[recursive::recursive]
     pub fn to_py(&self, id: NodeId) -> Result<PyScalar, ExprError> {
-        let cannot = || invalid("cannot be converted to a Python object.");
-        match self[id].kind {
-            Kind::Null => Ok(PyScalar::None),
-            Kind::Boolean => Ok(match self.this(id) {
-                Value::Bool(value) => PyScalar::Bool(*value),
-                Value::Int(value) => PyScalar::Int(value.to_string()),
-                Value::BigInt(value) => PyScalar::Int(value.clone()),
-                Value::Str(value) => PyScalar::Str(value.to_string()),
-                _ => PyScalar::None,
-            }),
-            Kind::Literal => {
-                let text = match self.this(id) {
-                    Value::Str(text) => text.to_string(),
-                    Value::Int(value) => return Ok(PyScalar::Int(value.to_string())),
-                    Value::BigInt(value) => return Ok(PyScalar::Int(value.clone())),
-                    // `int(True)` is 1
-                    &Value::Bool(value) => {
-                        return Ok(match self.is_number(id) {
-                            true => PyScalar::Int(u8::from(value).to_string()),
-                            false => PyScalar::Bool(value),
-                        });
+        ferrosql_base::helper::maybe_grow(|| {
+            let cannot = || invalid("cannot be converted to a Python object.");
+            match self[id].kind {
+                Kind::Null => Ok(PyScalar::None),
+                Kind::Boolean => Ok(match self.this(id) {
+                    Value::Bool(value) => PyScalar::Bool(*value),
+                    Value::Int(value) => PyScalar::Int(value.to_string()),
+                    Value::BigInt(value) => PyScalar::Int(value.clone()),
+                    Value::Str(value) => PyScalar::Str(value.to_string()),
+                    _ => PyScalar::None,
+                }),
+                Kind::Literal => {
+                    let text = match self.this(id) {
+                        Value::Str(text) => text.to_string(),
+                        Value::Int(value) => return Ok(PyScalar::Int(value.to_string())),
+                        Value::BigInt(value) => return Ok(PyScalar::Int(value.clone())),
+                        // `int(True)` is 1
+                        &Value::Bool(value) => {
+                            return Ok(match self.is_number(id) {
+                                true => PyScalar::Int(u8::from(value).to_string()),
+                                false => PyScalar::Bool(value),
+                            });
+                        }
+                        _ => return Err(cannot()),
+                    };
+                    if !self.is_number(id) {
+                        return Ok(PyScalar::Str(text));
                     }
-                    _ => return Err(cannot()),
-                };
-                if !self.is_number(id) {
-                    return Ok(PyScalar::Str(text));
+                    let number = self.literal_to_py(&text);
+                    number.ok_or_else(|| invalid(format!("Invalid numeric literal: '{text}'")))
                 }
-                let number = self.literal_to_py(&text);
-                number.ok_or_else(|| invalid(format!("Invalid numeric literal: '{text}'")))
-            }
-            Kind::Neg if self.is_number(id) => match self.to_py(self.require(id, "this")?)? {
-                PyScalar::Int(value) => Ok(PyScalar::Int(match value.strip_prefix('-') {
-                    Some(positive) => positive.to_owned(),
-                    None if value == "0" => value,
-                    None => format!("-{value}"),
-                })),
-                PyScalar::Decimal(value) => {
-                    let decimal = Decimal::parse(&value).and_then(Decimal::negated);
-                    let decimal = decimal.ok_or_else(cannot)?;
-                    Ok(PyScalar::Decimal(decimal.to_string()))
-                }
+                Kind::Neg if self.is_number(id) => match self.to_py(self.require(id, "this")?)? {
+                    PyScalar::Int(value) => Ok(PyScalar::Int(match value.strip_prefix('-') {
+                        Some(positive) => positive.to_owned(),
+                        None if value == "0" => value,
+                        None => format!("-{value}"),
+                    })),
+                    PyScalar::Decimal(value) => {
+                        let decimal = Decimal::parse(&value).and_then(Decimal::negated);
+                        let decimal = decimal.ok_or_else(cannot)?;
+                        Ok(PyScalar::Decimal(decimal.to_string()))
+                    }
+                    _ => Err(cannot()),
+                },
                 _ => Err(cannot()),
-            },
-            _ => Err(cannot()),
-        }
+            }
+        })
     }
 
     pub(crate) fn identifier(&mut self, name: &str, quoted: Option<bool>) -> NodeId {

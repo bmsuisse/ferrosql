@@ -213,6 +213,9 @@ impl Generator {
     /// Whether the statement divides integers. Databricks' `DIV` rejects the DOUBLE that DuckDB's
     /// `avg` and `epoch` give, through subqueries too, so those are then left as they are.
     pub(super) fn divides(&mut self, id: NodeId) -> Result<bool, SqlglotError> {
+        if !self.ast.may_hold(Kind::IntDiv) {
+            return Ok(false);
+        }
         let root = self.ast.ancestors(id).last().unwrap_or(id);
         let divides = self.ast.find(root, &[Kind::IntDiv], true).is_some();
         if divides {

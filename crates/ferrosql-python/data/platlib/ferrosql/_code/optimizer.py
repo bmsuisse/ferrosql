@@ -858,11 +858,36 @@ def optimize(
     copy=True,
     **kwargs,
 ):
+    if (
+        not (kwargs.keys() - _FAST_OPTIMIZE_KWARGS)
+        and (rules is RULES or all(rule in _RULE_NAMES for rule in rules))
+        and isinstance(expression, (str, exp.Expr))
+        and (isinstance(schema, Schema) or schema is None or type(schema) is dict)
+    ):
+        rule_names = None if rules is RULES else [_RULE_NAMES[rule] for rule in rules]
+        fast = exp._optimize(
+            expression,
+            schema,
+            dialect,
+            (db, catalog, sql),
+            (
+                kwargs.get("isolate_tables", True),
+                kwargs.get("quote_identifiers", False),
+                kwargs.get("identify", True),
+                kwargs.get("validate_qualify_columns", True),
+                kwargs.get("leave_tables_isolated", False),
+                copy,
+            ),
+            rule_names,
+        )
+        if fast is not None:
+            return fast
     ensured_schema = ensure_schema(schema, dialect=dialect)
     if (
         not (kwargs.keys() - _FAST_OPTIMIZE_KWARGS)
         and (rules is RULES or all(rule in _RULE_NAMES for rule in rules))
         and isinstance(expression, (str, exp.Expr))
+        and ensured_schema is not schema
     ):
         rule_names = None if rules is RULES else [_RULE_NAMES[rule] for rule in rules]
         fast = exp._optimize(

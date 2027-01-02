@@ -179,7 +179,9 @@ pub fn render(sql: &str, tokens: &[Token], dialect: &str) -> Option<String> {
         .iter()
         .map(|(start, end)| (start.as_str(), end.as_deref()))
         .collect();
-    comments.sort_by_cached_key(|(start, _)| std::cmp::Reverse(start.chars().count()));
+    ferrosql_sql::helper::insertion_sort_by(&mut comments, |a, b| {
+        b.0.chars().count().cmp(&a.0.chars().count())
+    });
 
     // Quotes, format strings and identifiers share one map: a later entry replaces an earlier one.
     let formats = tokenizer.format_strings.iter();
@@ -197,8 +199,8 @@ pub fn render(sql: &str, tokens: &[Token], dialect: &str) -> Option<String> {
         .map(|(open, close)| (open.as_str(), close.as_str()))
         .collect();
     // Opens of one length are distinct, so their order among themselves cannot matter.
-    quotes.sort_by_cached_key(|(open, close)| {
-        std::cmp::Reverse((open.chars().count(), close.chars().count()))
+    ferrosql_sql::helper::insertion_sort_by(&mut quotes, |a, b| {
+        (b.0.chars().count(), b.1.chars().count()).cmp(&(a.0.chars().count(), a.1.chars().count()))
     });
 
     let chars: Vec<char> = sql.chars().collect();

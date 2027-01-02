@@ -50,6 +50,8 @@ pub(crate) use optimizer::with_schema;
 pub mod overrides;
 #[path = "redact.rs"]
 pub(crate) mod redact;
+#[path = "schema_ingest.rs"]
+pub(crate) mod schema_ingest;
 #[path = "template.rs"]
 mod template;
 #[path = "transforms.rs"]
@@ -154,6 +156,7 @@ fn class_of(cls: &Bound<'_, PyType>) -> PyResult<(Kind, Option<&'static Subclass
 #[pyclass(frozen, subclass, weakref, module = "ferrosql.expressions")]
 pub(crate) struct Node {
     handle: OnceLock<Handle>,
+    compact: Mutex<Option<Box<ferrosql_core::compact::CompactTree>>>,
     /// The next object of the ring; `None` if this one is alone.
     next: Mutex<Option<Py<Node>>>,
     set: Mutex<Option<Arc<Set>>>,
@@ -282,6 +285,31 @@ fn handle(node: &Bound<'_, Node>) -> PyResult<Handle> {
         }
         return Ok(handle.clone());
     }
+    {
+        let mut compact = lock(&node.get().compact);
+        if let Some(handle) = node.get().handle.get() {
+            return Ok(handle.clone());
+        }
+        if let Some(tree) = compact.as_ref() {
+            let (ast, root) = Dialect::get_or_raise(tree.read_dialect())
+                .and_then(|d| {
+                    d.parse_one(
+                        tree.sql_source(),
+                        ferrosql_core::parser::ParserOptions::default(),
+                    )
+                })
+                .map_err(|error| to_py(node.py(), &error))?;
+            let handle = node
+                .get()
+                .handle
+                .get_or_init(|| Handle::new(ast, root))
+                .clone();
+            *compact = None;
+            drop(compact);
+            remember(node, handle.clone())?;
+            return Ok(handle);
+        }
+    }
     let (kind, subclass) = class_of(&node.get_type())?;
     let mut ast = Ast::new();
     let id = ast.push(kind);
@@ -342,12 +370,10 @@ fn live_object<'py>(py: Python<'py>, handle: &Handle) -> PyResult<Option<Bound<'
         .transpose()
 }
 
-fn wrap_new<'py>(
+fn new_node<'py>(
     py: Python<'py>,
-    handle: &Handle,
     kind: Kind,
     subclass: Option<&'static Subclass>,
-    above: Option<Bound<'py, Node>>,
 ) -> PyResult<Bound<'py, Node>> {
     static NODE_NEW: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
     let cls = registered(py, kind, subclass)?;
@@ -358,13 +384,36 @@ fn wrap_new<'py>(
                 .unbind(),
         )
     })?;
-    let node = node_new.bind(py).call1((cls,))?;
-    let node: Bound<'py, Node> = node.cast_into()?;
+    node_new
+        .bind(py)
+        .call1((cls,))?
+        .cast_into()
+        .map_err(Into::into)
+}
+
+fn wrap_new<'py>(
+    py: Python<'py>,
+    handle: &Handle,
+    kind: Kind,
+    subclass: Option<&'static Subclass>,
+    above: Option<Bound<'py, Node>>,
+) -> PyResult<Bound<'py, Node>> {
+    let node = new_node(py, kind, subclass)?;
     node.get().handle.get_or_init(|| handle.clone());
     let node = remember(&node, handle.clone())?;
     if let Some(above) = above {
         join(&node, &above);
     }
+    Ok(node)
+}
+
+/// Wraps a lazily parsed [`ferrosql_core::compact::CompactTree`] without building a full `Ast`.
+pub(crate) fn wrap_compact_root<'py>(
+    py: Python<'py>,
+    tree: ferrosql_core::compact::CompactTree,
+) -> PyResult<Bound<'py, Node>> {
+    let node = new_node(py, tree.root_kind(), None)?;
+    *lock(&node.get().compact) = Some(Box::new(tree));
     Ok(node)
 }
 
@@ -477,9 +526,8 @@ enum Input {
 
 impl Input {
     /// `ids` are the ids of the collected handles, in the arena the value goes into.
-    #[recursive::recursive]
     fn resolve(self, ids: &[NodeId]) -> Value {
-        match self {
+        ferrosql_core::helper::maybe_grow(|| match self {
             Input::Value(value) => value,
             Input::Node(at) => Value::Node(ids[at]),
             Input::List(items) => {
@@ -488,7 +536,7 @@ impl Input {
             Input::Tuple(items) => {
                 Value::Tuple(items.into_iter().map(|item| item.resolve(ids)).collect())
             }
-        }
+        })
     }
 }
 
@@ -507,68 +555,70 @@ fn dtype_of(value: &Bound<'_, PyAny>) -> Option<ast::DType> {
 
 /// Converts exactly the types the core distinguishes; anything else is kept as it is.
 /// Lists in `meta` are not converted: they must stay the caller's objects.
-#[recursive::recursive]
 fn input(value: &Bound<'_, PyAny>, space: Space, handles: &mut Vec<Handle>) -> PyResult<Input> {
-    let _nesting = Nesting::enter()?;
-    let py = value.py();
-    let scalar = |value| Ok(Input::Value(value));
-    if value.is_none() {
-        return scalar(Value::None);
-    }
-    if let Ok(node) = value.cast::<Node>() {
-        handles.push(handle(node)?);
-        return Ok(Input::Node(handles.len() - 1));
-    }
-    if value.is_exact_instance_of::<PyBool>() {
-        return scalar(Value::Bool(value.extract()?));
-    }
-    if value.is_exact_instance_of::<PyInt>() {
-        return scalar(match value.extract() {
-            Ok(number) => Value::Int(number),
-            Err(_) => Value::BigInt(value.str()?.to_string()),
-        });
-    }
-    if value.is_exact_instance_of::<PyString>()
-        && let Ok(text) = value.extract::<String>()
-    {
-        return scalar(Value::from(text));
-    }
-    if let Some(dtype) = dtype_of(value) {
-        return scalar(Value::DType(dtype));
-    }
-    if space == Space::Args {
-        let mut items = || {
-            let items = value.try_iter()?;
-            items
-                .map(|item| input(&item?, space, handles))
-                .collect::<PyResult<Vec<_>>>()
-        };
-        // sqlglot keeps an iterator as it is until it is read; reading it here could not end
-        if value.cast::<PyIterator>().is_ok() {
-            let message = "an iterator as an arg is not ported: pass list(..) of it";
-            return Err(PyTypeError::new_err(message));
+    ferrosql_core::helper::maybe_grow(|| {
+        let _nesting = Nesting::enter()?;
+        let py = value.py();
+        let scalar = |value| Ok(Input::Value(value));
+        if value.is_none() {
+            return scalar(Value::None);
         }
-        // A live view of a list passes `isinstance` but not `cast`
-        if value.cast::<PyList>().is_ok() || value.getattr("__class__")?.is(py.get_type::<PyList>())
-        {
-            return Ok(Input::List(items()?));
+        if let Ok(node) = value.cast::<Node>() {
+            handles.push(handle(node)?);
+            return Ok(Input::Node(handles.len() - 1));
         }
-        // sqlglot keeps these as they are and only iterates them: they read as a tuple
-        if value.cast::<PyTuple>().is_ok() || is_iterated(value)? {
-            return Ok(Input::Tuple(items()?));
+        if value.is_exact_instance_of::<PyBool>() {
+            return scalar(Value::Bool(value.extract()?));
         }
-        // Subclasses, `str` enums too, as their value: a node holds no Python object for text
-        if let Ok(text) = value.cast::<PyString>() {
-            return scalar(Value::from(text.to_cow()?.as_ref()));
-        }
-        if value.cast::<PyInt>().is_ok() {
+        if value.is_exact_instance_of::<PyInt>() {
             return scalar(match value.extract() {
                 Ok(number) => Value::Int(number),
                 Err(_) => Value::BigInt(value.str()?.to_string()),
             });
         }
-    }
-    scalar(Value::Host(Arc::new(host(value)?)))
+        if value.is_exact_instance_of::<PyString>()
+            && let Ok(text) = value.extract::<String>()
+        {
+            return scalar(Value::from(text));
+        }
+        if let Some(dtype) = dtype_of(value) {
+            return scalar(Value::DType(dtype));
+        }
+        if space == Space::Args {
+            let mut items = || {
+                let items = value.try_iter()?;
+                items
+                    .map(|item| input(&item?, space, handles))
+                    .collect::<PyResult<Vec<_>>>()
+            };
+            // sqlglot keeps an iterator as it is until it is read; reading it here could not end
+            if value.cast::<PyIterator>().is_ok() {
+                let message = "an iterator as an arg is not ported: pass list(..) of it";
+                return Err(PyTypeError::new_err(message));
+            }
+            // A live view of a list passes `isinstance` but not `cast`
+            if value.cast::<PyList>().is_ok()
+                || value.getattr("__class__")?.is(py.get_type::<PyList>())
+            {
+                return Ok(Input::List(items()?));
+            }
+            // sqlglot keeps these as they are and only iterates them: they read as a tuple
+            if value.cast::<PyTuple>().is_ok() || is_iterated(value)? {
+                return Ok(Input::Tuple(items()?));
+            }
+            // Subclasses, `str` enums too, as their value: a node holds no Python object for text
+            if let Ok(text) = value.cast::<PyString>() {
+                return scalar(Value::from(text.to_cow()?.as_ref()));
+            }
+            if value.cast::<PyInt>().is_ok() {
+                return scalar(match value.extract() {
+                    Ok(number) => Value::Int(number),
+                    Err(_) => Value::BigInt(value.str()?.to_string()),
+                });
+            }
+        }
+        scalar(Value::Host(Arc::new(host(value)?)))
+    })
 }
 
 /// A set or a view of a dict.
@@ -602,14 +652,13 @@ enum Output {
     Tuple(Vec<Output>),
 }
 
-#[recursive::recursive]
 fn output(tree: &mut Session, value: &Value) -> Output {
-    match value {
+    ferrosql_core::helper::maybe_grow(|| match value {
         Value::Node(id) => Output::Node(tree.handle(*id)),
         Value::List(values) => Output::List(values.iter().map(|v| output(tree, v)).collect()),
         Value::Tuple(values) => Output::Tuple(values.iter().map(|v| output(tree, v)).collect()),
         value => Output::Value(value.clone()),
-    }
+    })
 }
 
 fn host_object(host: &Host) -> Option<&Py<PyAny>> {
@@ -617,35 +666,36 @@ fn host_object(host: &Host) -> Option<&Py<PyAny>> {
     object.downcast_ref()
 }
 
-#[recursive::recursive]
 fn object<'py>(py: Python<'py>, value: Output) -> PyResult<Bound<'py, PyAny>> {
-    Ok(match value {
-        Output::Node(handle) => wrap(py, &handle)?.into_any(),
-        Output::List(values) => {
-            let values: PyResult<Vec<_>> = values.into_iter().map(|v| object(py, v)).collect();
-            PyList::new(py, values?)?.into_any()
-        }
-        Output::Tuple(values) => {
-            let values: PyResult<Vec<_>> = values.into_iter().map(|v| object(py, v)).collect();
-            PyTuple::new(py, values?)?.into_any()
-        }
-        Output::Value(value) => match value {
-            Value::Bool(value) => value.into_pyobject(py)?.to_owned().into_any(),
-            Value::Int(value) => value.into_pyobject(py)?.into_any(),
-            Value::Str(value) => PyString::new(py, &value).into_any(),
-            Value::BigInt(digits) => py.get_type::<PyInt>().call1((digits,))?,
-            Value::DType(value) => DTYPE_MEMBERS
-                .get(py)
-                .and_then(|members| members.get(value as usize))
-                .map_or_else(|| py.None(), |member| member.clone_ref(py))
-                .into_bound(py),
-            Value::Host(host) => host_object(&host)
-                .map_or_else(|| py.None(), |object| object.clone_ref(py))
-                .into_bound(py),
-            Value::None | Value::Node(_) | Value::List(_) | Value::Tuple(_) => {
-                py.None().into_bound(py)
+    ferrosql_core::helper::maybe_grow(|| {
+        Ok(match value {
+            Output::Node(handle) => wrap(py, &handle)?.into_any(),
+            Output::List(values) => {
+                let values: PyResult<Vec<_>> = values.into_iter().map(|v| object(py, v)).collect();
+                PyList::new(py, values?)?.into_any()
             }
-        },
+            Output::Tuple(values) => {
+                let values: PyResult<Vec<_>> = values.into_iter().map(|v| object(py, v)).collect();
+                PyTuple::new(py, values?)?.into_any()
+            }
+            Output::Value(value) => match value {
+                Value::Bool(value) => value.into_pyobject(py)?.to_owned().into_any(),
+                Value::Int(value) => value.into_pyobject(py)?.into_any(),
+                Value::Str(value) => PyString::new(py, &value).into_any(),
+                Value::BigInt(digits) => py.get_type::<PyInt>().call1((digits,))?,
+                Value::DType(value) => DTYPE_MEMBERS
+                    .get(py)
+                    .and_then(|members| members.get(value as usize))
+                    .map_or_else(|| py.None(), |member| member.clone_ref(py))
+                    .into_bound(py),
+                Value::Host(host) => host_object(&host)
+                    .map_or_else(|| py.None(), |object| object.clone_ref(py))
+                    .into_bound(py),
+                Value::None | Value::Node(_) | Value::List(_) | Value::Tuple(_) => {
+                    py.None().into_bound(py)
+                }
+            },
+        })
     })
 }
 
@@ -786,6 +836,7 @@ impl Node {
     fn new(_args: &Bound<'_, PyTuple>, _kwargs: Option<&Bound<'_, PyDict>>) -> Self {
         Self {
             handle: OnceLock::new(),
+            compact: Mutex::default(),
             next: Mutex::default(),
             set: Mutex::default(),
         }
@@ -800,6 +851,7 @@ impl Node {
     }
 
     fn __clear__(&self) {
+        *lock(&self.compact) = None;
         // The whole ring is garbage: undone here one by one, as dropping one link would
         // free the objects recursively and overflow the stack
         let mut next = lock(&self.next).take();
@@ -1101,6 +1153,15 @@ impl Node {
     ) -> PyResult<String> {
         let dialect = resolve(dialect)?;
         let options = generator_options(slf.py(), opts)?;
+        if slf.get().handle.get().is_none()
+            && dialect.user.is_none()
+            && let Some(out) = lock(&slf.get().compact)
+                .as_ref()
+                .and_then(|tree| tree.write(&dialect, &options))
+        {
+            emit_logs(slf.py())?;
+            return Ok(out);
+        }
         // An override runs Python, so then the generator gets a copy outside the lock, whatever
         // `copy` says
         let sql = match dialect.user.is_some() {
@@ -1116,7 +1177,7 @@ impl Node {
                     false => dialect.generate_in_place(tree.ast, id, opts),
                 };
                 // Avoid GIL detach/reattach on small uncontended trees; fall back when busy/large.
-                match handle.try_with_small(512, |tree, id| run(tree, id, options.clone())) {
+                match handle.try_with_small(4096, |tree, id| run(tree, id, options.clone())) {
                     Some(sql) => sql,
                     None => slf
                         .py()

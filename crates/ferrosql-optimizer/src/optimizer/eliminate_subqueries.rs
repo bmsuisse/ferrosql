@@ -41,107 +41,108 @@ impl ExistingCtes {
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 // py: optimizer/eliminate_subqueries.py::eliminate_subqueries
-#[recursive::recursive]
 pub fn eliminate_subqueries(ast: &mut Ast, expression: NodeId) -> Res<NodeId> {
-    // It's possible to have subqueries at the root, e.g. (SELECT * FROM x) LIMIT 1
-    if ast.is(expression, Kind::Subquery) {
-        if let Some(this) = ast.child(expression, "this") {
-            eliminate_subqueries(ast, this)?;
-        }
-        return Ok(expression);
-    }
-    let Some((mut scopes, root)) = build_scope(ast, expression)? else {
-        return Ok(expression);
-    };
-    // Every alias already used, so that no new CTE takes it
-    let mut taken: Dict<()> = Dict::default();
-    for &scope in &scopes[root].cte_scopes.clone() {
-        if let Some(parent) = ast[scopes[scope].expression].parent {
-            taken.set(ast.alias(parent), ());
-        }
-    }
-    for scope in scopes.traverse(root) {
-        for (_, source) in &scopes[scope].sources.0 {
-            if let Source::Table(table) = source {
-                taken.set(ast.name(*table), ());
+    ferrosql_sql::helper::maybe_grow(|| {
+        // It's possible to have subqueries at the root, e.g. (SELECT * FROM x) LIMIT 1
+        if ast.is(expression, Kind::Subquery) {
+            if let Some(this) = ast.child(expression, "this") {
+                eliminate_subqueries(ast, this)?;
             }
+            return Ok(expression);
         }
-        for (table, source) in scopes.table_argument_sources(ast, scope) {
-            if source == Source::Table(table) && ast.text(table, "db").is_empty() {
-                taken.set(ast.name(table), ());
-            }
-        }
-    }
-    let mut existing = ExistingCtes(Vec::new());
-    let root_expression = scopes[root].expression;
-    let mut recursive = Some(false);
-    if let Some(with) = ast.child(root_expression, "with_") {
-        recursive = match ast.get(with, "recursive") {
-            Value::Bool(flag) => Some(*flag),
-            _ => None,
+        let Some((mut scopes, root)) = build_scope(ast, expression)? else {
+            return Ok(expression);
         };
-        for cte in ast.expressions(with).iter().filter_map(Value::as_node) {
-            if let Some(this) = ast.child(cte, "this") {
-                existing.set(ast, this, ast.alias(cte).to_owned());
+        // Every alias already used, so that no new CTE takes it
+        let mut taken: Dict<()> = Dict::default();
+        for &scope in &scopes[root].cte_scopes.clone() {
+            if let Some(parent) = ast[scopes[scope].expression].parent {
+                taken.set(ast.alias(parent), ());
             }
         }
-    }
-    let mut new_ctes = Vec::new();
-    // Derived tables within an existing CTE need to come before it, to keep the DAG order
-    for cte_scope in scopes[root].cte_scopes.clone() {
-        for scope in scopes.traverse(cte_scope) {
-            if scope != cte_scope {
+        for scope in scopes.traverse(root) {
+            for (_, source) in &scopes[scope].sources.0 {
+                if let Source::Table(table) = source {
+                    taken.set(ast.name(*table), ());
+                }
+            }
+            for (table, source) in scopes.table_argument_sources(ast, scope) {
+                if source == Source::Table(table) && ast.text(table, "db").is_empty() {
+                    taken.set(ast.name(table), ());
+                }
+            }
+        }
+        let mut existing = ExistingCtes(Vec::new());
+        let root_expression = scopes[root].expression;
+        let mut recursive = Some(false);
+        if let Some(with) = ast.child(root_expression, "with_") {
+            recursive = match ast.get(with, "recursive") {
+                Value::Bool(flag) => Some(*flag),
+                _ => None,
+            };
+            for cte in ast.expressions(with).iter().filter_map(Value::as_node) {
+                if let Some(this) = ast.child(cte, "this") {
+                    existing.set(ast, this, ast.alias(cte).to_owned());
+                }
+            }
+        }
+        let mut new_ctes = Vec::new();
+        // Derived tables within an existing CTE need to come before it, to keep the DAG order
+        for cte_scope in scopes[root].cte_scopes.clone() {
+            for scope in scopes.traverse(cte_scope) {
+                if scope != cte_scope {
+                    new_ctes.extend(eliminate(
+                        ast,
+                        &mut scopes,
+                        scope,
+                        &mut existing,
+                        &mut taken,
+                        &mut recursive,
+                    )?);
+                }
+            }
+            new_ctes.extend(ast[scopes[cte_scope].expression].parent);
+        }
+        let found = &scopes[root];
+        let rest: Vec<ScopeId> = [
+            &found.set_operation_scopes,
+            &found.subquery_scopes,
+            &found.table_scopes,
+        ]
+        .into_iter()
+        .flatten()
+        .copied()
+        .collect();
+        for scope in rest {
+            for child in scopes.traverse(scope) {
                 new_ctes.extend(eliminate(
                     ast,
                     &mut scopes,
-                    scope,
+                    child,
                     &mut existing,
                     &mut taken,
                     &mut recursive,
                 )?);
             }
         }
-        new_ctes.extend(ast[scopes[cte_scope].expression].parent);
-    }
-    let found = &scopes[root];
-    let rest: Vec<ScopeId> = [
-        &found.set_operation_scopes,
-        &found.subquery_scopes,
-        &found.table_scopes,
-    ]
-    .into_iter()
-    .flatten()
-    .copied()
-    .collect();
-    for scope in rest {
-        for child in scopes.traverse(scope) {
-            new_ctes.extend(eliminate(
-                ast,
-                &mut scopes,
-                child,
-                &mut existing,
-                &mut taken,
-                &mut recursive,
-            )?);
+        if !new_ctes.is_empty() {
+            let query = match ast.is(expression, Kind::DDL) {
+                true => ast.child(expression, "expression"),
+                false => Some(expression),
+            };
+            // DMLs shouldn't hold the WITH clause: attach it to the root query
+            let query = match query.filter(|&query| ast.is(query, Kind::Query)) {
+                Some(query) => query,
+                None => ast.unnest(root_expression),
+            };
+            let with = ast.create(Kind::With, [("expressions", new_ctes.into())]);
+            if let Some(recursive) = recursive {
+                ast.set(with, "recursive", recursive);
+            }
+            ast.set(query, "with_", with);
         }
-    }
-    if !new_ctes.is_empty() {
-        let query = match ast.is(expression, Kind::DDL) {
-            true => ast.child(expression, "expression"),
-            false => Some(expression),
-        };
-        // DMLs shouldn't hold the WITH clause: attach it to the root query
-        let query = match query.filter(|&query| ast.is(query, Kind::Query)) {
-            Some(query) => query,
-            None => ast.unnest(root_expression),
-        };
-        let with = ast.create(Kind::With, [("expressions", new_ctes.into())]);
-        if let Some(recursive) = recursive {
-            ast.set(with, "recursive", recursive);
-        }
-        ast.set(query, "with_", with);
-    }
-    Ok(expression)
+        Ok(expression)
+    })
 }
 
 // py: optimizer/eliminate_subqueries.py::_eliminate
@@ -171,7 +172,8 @@ fn eliminate_derived_table(
     // Neither drop the pivots of a subquery nor eliminate a lateral correlated one
     let parent = scopes[scope].parent;
     if parent.is_some_and(|parent| {
-        !scopes.pivots(ast, parent).is_empty() || ast.is(scopes[parent].expression, Kind::Lateral)
+        !scopes.ensure_pivots(ast, parent).is_empty()
+            || ast.is(scopes[parent].expression, Kind::Lateral)
     }) {
         return Ok(None);
     }

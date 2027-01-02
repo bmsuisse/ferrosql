@@ -144,17 +144,31 @@ impl Handle {
         max_nodes: usize,
         fun: impl FnOnce(&mut Session, NodeId) -> R,
     ) -> Option<R> {
-        self.assert_free();
-        let tree = self.tree();
+        let tree = {
+            let place = lock(&self.0);
+            let ptr = Arc::as_ptr(&place.tree);
+            assert!(
+                !HELD.with_borrow(|held| held.contains(&ptr)),
+                "Handle::with re-entered for a locked tree"
+            );
+            Arc::clone(&place.tree)
+        };
         let mut guard = tree.try_lock().ok()?;
-        if !self.is_in(&tree) || guard.ast.nodes.len() > max_nodes {
+        if guard.ast.nodes.len() > max_nodes {
             return None;
         }
+        let id = {
+            let place = lock(&self.0);
+            if !Arc::ptr_eq(&place.tree, &tree) {
+                return None;
+            }
+            place.id
+        };
         let Tree { ast, handles, .. } = &mut *guard;
         HELD.with_borrow_mut(|held| held.push(Arc::as_ptr(&tree)));
         let held = Held;
         let tree = &tree;
-        let result = fun(&mut Session { ast, handles, tree }, self.id());
+        let result = fun(&mut Session { ast, handles, tree }, id);
         drop(held);
         if guard.ast.nodes.len() > guard.limit {
             guard.collect();

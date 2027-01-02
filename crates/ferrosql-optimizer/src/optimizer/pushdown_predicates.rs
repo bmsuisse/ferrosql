@@ -16,11 +16,23 @@ use crate::errors::SqlglotError;
 type Res<T> = Result<T, SqlglotError>;
 type Sources = Dict<(NodeId, Source)>;
 
+struct AliasEntry {
+    replacement: Option<NodeId>,
+    unsafe_to_push: bool,
+}
+
+struct SelectInfo {
+    has_blocking_window: bool,
+    aliases: HashMap<String, AliasEntry>,
+    is_scalar_aggregate: Option<bool>,
+}
+
 /// What the pushdown reads beside the tree.
 struct Context<'a> {
     scopes: &'a Scopes,
-    ref_count: std::collections::HashMap<Source, usize>,
-    dialect: &'a Dialect,
+    ref_count: &'a std::collections::HashMap<Source, usize>,
+    simplifier: &'a Simplifier<'a>,
+    cache: &'a std::cell::RefCell<HashMap<NodeId, SelectInfo>>,
 }
 
 /// Moves predicates into the FROM and JOIN clauses they filter.
@@ -46,28 +58,57 @@ pub fn pushdown_predicates(ast: &mut Ast, expression: NodeId, dialect: &Dialect)
     let lineage = dialect.data.generator.lineage();
     let unnest_requires_cross_join = lineage.contains(&GeneratorClass::Presto);
     let ref_count = scopes.ref_count(ast, root)?;
+    let mut simplifier = Simplifier::new(dialect, true);
+    simplifier.moves_constants = false;
+    let cache = std::cell::RefCell::new(HashMap::default());
     for scope in scopes.traverse(root).into_iter().rev() {
         let select = scopes[scope].expression;
         let where_ = ast.child(select, "where");
         let joins = nodes(ast, select, "joins");
         // Filtering join inputs can change which rows these joins pair or select.
-        let pairing = walk_in_scope(ast, select).into_iter().any(|join| {
-            ast.is(join, Kind::Join)
-                && (["ASOF", "POSITIONAL"].contains(&ast.join_method(join).as_str())
-                    || ["ASOF", "ANY", "PASTE"]
-                        .contains(&ast.text(join, "kind").to_uppercase().as_str())
-                    || ast.get(join, "nearest").truthy())
-        });
+        let is_pairing_join = |join: NodeId| {
+            let method = ast.text(join, "method");
+            let kind = ast.text(join, "kind");
+            method.eq_ignore_ascii_case("ASOF")
+                || method.eq_ignore_ascii_case("POSITIONAL")
+                || kind.eq_ignore_ascii_case("ASOF")
+                || kind.eq_ignore_ascii_case("ANY")
+                || kind.eq_ignore_ascii_case("PASTE")
+                || ast.get(join, "nearest").truthy()
+        };
+        let mut pairing = joins.iter().copied().any(is_pairing_join);
+        if !pairing
+            && let Some(from_this) = ast
+                .child(select, "from_")
+                .and_then(|f| ast.child(f, "this"))
+            && ast.get(from_this, "joins").truthy()
+        {
+            pairing = has_nested_pairing_join(ast, from_this, &is_pairing_join);
+        }
+        if !pairing {
+            for &join in &joins {
+                if let Some(join_this) = ast.child(join, "this")
+                    && ast.get(join_this, "joins").truthy()
+                    && has_nested_pairing_join(ast, join_this, &is_pairing_join)
+                {
+                    pairing = true;
+                    break;
+                }
+            }
+        }
         if pairing {
             continue;
         }
         if let Some(where_) = where_ {
-            let selected = scopes.selected_sources(ast, scope)?;
+            let selected = scopes.ensure_selected_sources(ast, scope)?;
             let mut positions: HashMap<String, isize> = HashMap::default();
             // A RIGHT or FULL join can supply unmatched rows for everything to its left.
             let last_null_extending = joins
                 .iter()
-                .rposition(|&join| ["RIGHT", "FULL"].contains(&ast.side(join).as_str()))
+                .rposition(|&join| {
+                    let side = ast.text(join, "side");
+                    side.eq_ignore_ascii_case("RIGHT") || side.eq_ignore_ascii_case("FULL")
+                })
                 .map_or(-1, |at| at as isize);
             let mut allowed = true;
             let mut reachable = Sources::default();
@@ -99,8 +140,9 @@ pub fn pushdown_predicates(ast: &mut Ast, expression: NodeId, dialect: &Dialect)
             if allowed {
                 let context = Context {
                     scopes: &scopes,
-                    ref_count: ref_count.clone(),
-                    dialect,
+                    ref_count: &ref_count,
+                    simplifier: &simplifier,
+                    cache: &cache,
                 };
                 let condition = ast.child(where_, "this");
                 pushdown(ast, &context, condition, &reachable, Some(&positions))?;
@@ -108,11 +150,16 @@ pub fn pushdown_predicates(ast: &mut Ast, expression: NodeId, dialect: &Dialect)
         }
         // Joins only push down into themselves
         for join in joins {
-            let name = ast.alias_or_name(join).to_owned();
-            if ["RIGHT", "FULL"].contains(&ast.side(join).as_str()) {
+            let on = ast.child(join, "on");
+            let side = ast.text(join, "side");
+            if on.is_none()
+                || side.eq_ignore_ascii_case("RIGHT")
+                || side.eq_ignore_ascii_case("FULL")
+            {
                 continue;
             }
-            let selected = scopes.selected_sources(ast, scope)?;
+            let name = ast.alias_or_name(join).to_owned();
+            let selected = scopes.ensure_selected_sources(ast, scope)?;
             let Some(&entry) = selected.get(&name) else {
                 continue;
             };
@@ -120,10 +167,10 @@ pub fn pushdown_predicates(ast: &mut Ast, expression: NodeId, dialect: &Dialect)
             sources.set(&name, entry);
             let context = Context {
                 scopes: &scopes,
-                ref_count: ref_count.clone(),
-                dialect,
+                ref_count: &ref_count,
+                simplifier: &simplifier,
+                cache: &cache,
             };
-            let on = ast.child(join, "on");
             pushdown(ast, &context, on, &sources, None)?;
         }
     }
@@ -136,13 +183,23 @@ fn has_nested_right_or_full_join(ast: &Ast, mut source: Option<NodeId>) -> bool 
     while let Some(node) =
         source.filter(|node| ast.is_any(*node, &[Kind::Subquery, Kind::Table, Kind::Final]))
     {
-        let nested = nodes(ast, node, "joins")
-            .into_iter()
-            .any(|join| ["RIGHT", "FULL"].contains(&ast.side(join).as_str()));
+        let nested = nodes(ast, node, "joins").into_iter().any(|join| {
+            let side = ast.text(join, "side");
+            side.eq_ignore_ascii_case("RIGHT") || side.eq_ignore_ascii_case("FULL")
+        });
         if nested {
             return true;
         }
         source = ast.child(node, "this");
+    }
+    false
+}
+
+fn has_nested_pairing_join(ast: &Ast, root: NodeId, is_pairing: &impl Fn(NodeId) -> bool) -> bool {
+    for node in walk_in_scope(ast, root) {
+        if ast.is(node, Kind::Join) && is_pairing(node) {
+            return true;
+        }
     }
     false
 }
@@ -158,9 +215,7 @@ fn pushdown(
     let Some(condition) = condition else {
         return Ok(());
     };
-    let mut simplifier = Simplifier::new(context.dialect, true);
-    simplifier.moves_constants = false;
-    let simple = simplifier.simplify(ast, condition, false, false)?;
+    let simple = context.simplifier.simplify(ast, condition, false, false)?;
     ast.replace(condition, simple);
     let cnf_like = normalized(ast, simple, false) || !normalized(ast, simple, true);
     let connector = if cnf_like { Kind::And } else { Kind::Or };
@@ -191,9 +246,25 @@ fn precedes(
 }
 
 /// `replace_aliases` of `predicate`, then `having` or `where` of `select`.
-fn filter(ast: &mut Ast, select: NodeId, predicate: NodeId) -> Res<()> {
-    let inner = replace_aliases(ast, select, predicate)?;
-    if is_scalar_aggregate(ast, select)? {
+fn filter(ast: &mut Ast, context: &Context<'_>, select: NodeId, predicate: NodeId) -> Res<()> {
+    ensure_select_info(ast, context, select)?;
+    let inner = replace_aliases_cached(ast, context, select, predicate)?;
+    let cached_agg = context
+        .cache
+        .borrow()
+        .get(&select)
+        .and_then(|info| info.is_scalar_aggregate);
+    let scalar = match cached_agg {
+        Some(scalar) => scalar,
+        None => {
+            let scalar = is_scalar_aggregate(ast, select)?;
+            if let Some(info) = context.cache.borrow_mut().get_mut(&select) {
+                info.is_scalar_aggregate = Some(scalar);
+            }
+            scalar
+        }
+    };
+    if scalar {
         ast.having(select, &[inner], true, false)?;
     } else {
         ast.where_(select, &[inner], true, false)?;
@@ -225,7 +296,7 @@ fn pushdown_cnf(
             if ast.is(node, Kind::Select) {
                 let replacement = truth(ast);
                 ast.replace(predicate, replacement);
-                filter(ast, node, predicate)?;
+                filter(ast, context, node, predicate)?;
             }
         }
     }
@@ -255,12 +326,18 @@ fn pushdown_dnf(
         }
     }
     tables.sort();
+    if tables.is_empty() {
+        return Ok(());
+    }
+    let mut pred_nodes: Vec<Vec<(String, NodeId)>> = Vec::with_capacity(predicates.len());
+    for &predicate in predicates {
+        pred_nodes.push(nodes_for_predicate(ast, context, predicate, sources)?);
+    }
     for table in tables {
         let mut table_node = None;
         let mut condition = None;
         let mut incomplete = false;
-        for &predicate in predicates {
-            let found = nodes_for_predicate(ast, context, predicate, sources)?;
+        for (&predicate, found) in predicates.iter().zip(&pred_nodes) {
             // An arm that can't be pushed would leave an incomplete OR: skip this table
             let Some(&(_, node)) = found.iter().find(|(name, _)| *name == table) else {
                 incomplete = true;
@@ -283,7 +360,7 @@ fn pushdown_dnf(
             }
             ast.on(node, &[predicate], true, false)?;
         } else if ast.is(node, Kind::Select) {
-            filter(ast, node, predicate)?;
+            filter(ast, context, node, predicate)?;
         }
     }
     Ok(())
@@ -298,13 +375,36 @@ fn nodes_for_predicate(
 ) -> Res<Vec<(String, NodeId)>> {
     let mut found: Vec<(String, NodeId)> = Vec::new();
     let columns: Vec<NodeId> = ast.find_all(predicate, &[Kind::Column], true).collect();
-    let mut tables: Vec<String> = columns
-        .iter()
-        .map(|&column| ast.text(column, "table").to_owned())
-        .filter(|table| !table.is_empty())
-        .collect();
-    tables.sort();
-    tables.dedup();
+    let mut single_table: Option<&str> = None;
+    let mut multi = false;
+    for &column in &columns {
+        let table = ast.text(column, "table");
+        if table.is_empty() {
+            continue;
+        }
+        match single_table {
+            None => single_table = Some(table),
+            Some(prev) if prev == table => {}
+            Some(_) => {
+                multi = true;
+                break;
+            }
+        }
+    }
+    let tables: Vec<String> = if multi {
+        let mut all: Vec<String> = columns
+            .iter()
+            .map(|&column| ast.text(column, "table").to_owned())
+            .filter(|table| !table.is_empty())
+            .collect();
+        all.sort();
+        all.dedup();
+        all
+    } else if let Some(only) = single_table {
+        vec![only.to_owned()]
+    } else {
+        Vec::new()
+    };
     let where_condition = ast
         .find_ancestor(predicate, &[Kind::Join, Kind::Where])
         .is_some_and(|node| ast.is(node, Kind::Where));
@@ -331,7 +431,7 @@ fn nodes_for_predicate(
             node = Some(context.scopes[scope].expression);
         }
         if let Some(join) = node.filter(|node| ast.is(*node, Kind::Join)) {
-            let side = ast.side(join);
+            let side = ast.text(join, "side");
             if side.is_empty() {
                 found.push((table.clone(), join));
             } else {
@@ -340,7 +440,7 @@ fn nodes_for_predicate(
                 let Source::Scope(scope) = source else {
                     return Ok(Vec::new());
                 };
-                if side != "RIGHT" {
+                if !side.eq_ignore_ascii_case("RIGHT") {
                     return Ok(Vec::new());
                 }
                 node = Some(context.scopes[scope].expression);
@@ -361,7 +461,7 @@ fn nodes_for_predicate(
             && !ast.get(select, "qualify").truthy()
             && !distinct_on
             && !captures(ast, select, predicate, table)?
-            && projections_allow_pushdown(ast, select, &columns)?
+            && projections_allow_pushdown(ast, context, select, &columns)?
         {
             match found.iter_mut().find(|(name, _)| name == table) {
                 Some(entry) => entry.1 = select,
@@ -394,35 +494,98 @@ fn captures(ast: &mut Ast, select: NodeId, predicate: NodeId, table: &str) -> Re
     Ok(shadows || unqualified)
 }
 
-// py: optimizer/pushdown_predicates.py::_projections_allow_pushdown
-fn projections_allow_pushdown(ast: &mut Ast, select: NodeId, columns: &[NodeId]) -> Res<bool> {
-    let mut seen: Vec<String> = Vec::new();
+fn ensure_select_info(ast: &mut Ast, context: &Context<'_>, select: NodeId) -> Res<()> {
+    if context.cache.borrow().contains_key(&select) {
+        return Ok(());
+    }
     let windowed = [
         Kind::Window,
         Kind::Anonymous,
         Kind::UDTF,
         Kind::ExplodingGenerateSeries,
     ];
+    let volatile = [Kind::Rand, Kind::Randn, Kind::Uuid];
+    let mut has_blocking_window = false;
+    let mut aliases: HashMap<String, AliasEntry> = HashMap::default();
     for projection in ast.selects(select).map_err(expr_error)? {
-        let nodes = walk_in_scope(ast, projection);
-        if nodes.iter().any(|&node| ast.is_any(node, &windowed)) {
-            return Ok(false);
-        }
-        let name = ast.alias_or_name(projection).to_owned();
-        if columns.iter().any(|&column| ast.name(column) == name) {
-            // Substitution needs a unique output and would evaluate its expression again.
-            let volatile = [Kind::Rand, Kind::Randn, Kind::Uuid];
-            if seen.contains(&name) || ast.find(projection, &volatile, true).is_some() {
-                return Ok(false);
+        let is_alias = ast.is(projection, Kind::Alias);
+        let replacement = if is_alias {
+            ast.child(projection, "this")
+        } else {
+            Some(projection)
+        };
+        let is_plain_col = replacement.is_some_and(|r| ast[r].kind == Kind::Column);
+        let is_volatile = if is_plain_col {
+            false
+        } else {
+            let nodes = walk_in_scope(ast, projection);
+            if nodes.iter().any(|&node| ast.is_any(node, &windowed)) {
+                has_blocking_window = true;
+                break;
             }
-            seen.push(name);
+            ast.find(projection, &volatile, true).is_some()
+        };
+        let name = if is_alias {
+            ast.alias(projection).to_owned()
+        } else {
+            ast.name(projection).to_owned()
+        };
+        match aliases.get_mut(&name) {
+            Some(entry) => {
+                if let Some(target) = replacement {
+                    entry.replacement = Some(target);
+                }
+                entry.unsafe_to_push = true;
+            }
+            None => {
+                aliases.insert(
+                    name,
+                    AliasEntry {
+                        replacement,
+                        unsafe_to_push: is_volatile,
+                    },
+                );
+            }
         }
     }
-    // A window in ORDER BY ranks the rows before the filter, which decides what LIMIT keeps.
-    let ranked = [Kind::Window, Kind::UDTF, Kind::ExplodingGenerateSeries];
-    Ok(!ast.child(select, "order").is_some_and(|order| {
-        let nodes = walk_in_scope(ast, order);
-        nodes.iter().any(|&node| ast.is_any(node, &ranked))
+    if !has_blocking_window {
+        // A window in ORDER BY ranks the rows before the filter, which decides what LIMIT keeps.
+        let ranked = [Kind::Window, Kind::UDTF, Kind::ExplodingGenerateSeries];
+        has_blocking_window = ast.child(select, "order").is_some_and(|order| {
+            let nodes = walk_in_scope(ast, order);
+            nodes.iter().any(|&node| ast.is_any(node, &ranked))
+        });
+    }
+    context.cache.borrow_mut().insert(
+        select,
+        SelectInfo {
+            has_blocking_window,
+            aliases,
+            is_scalar_aggregate: None,
+        },
+    );
+    Ok(())
+}
+
+// py: optimizer/pushdown_predicates.py::_projections_allow_pushdown
+fn projections_allow_pushdown(
+    ast: &mut Ast,
+    context: &Context<'_>,
+    select: NodeId,
+    columns: &[NodeId],
+) -> Res<bool> {
+    ensure_select_info(ast, context, select)?;
+    let cache = context.cache.borrow();
+    let Some(info) = cache.get(&select) else {
+        return Ok(false);
+    };
+    if info.has_blocking_window {
+        return Ok(false);
+    }
+    Ok(!columns.iter().any(|&column| {
+        info.aliases
+            .get(ast.name(column))
+            .is_some_and(|entry| entry.unsafe_to_push)
     }))
 }
 
@@ -433,6 +596,14 @@ fn is_scalar_aggregate(ast: &mut Ast, select: NodeId) -> Res<bool> {
     }
     let windows = nodes(ast, select, "windows");
     for projection in ast.selects(select).map_err(expr_error)? {
+        if ast[projection].kind == Kind::Column
+            || (ast[projection].kind == Kind::Alias
+                && ast
+                    .child(projection, "this")
+                    .is_some_and(|t| ast[t].kind == Kind::Column))
+        {
+            continue;
+        }
         if projection_has_aggregate(ast, projection, &windows, None) {
             return Ok(true);
         }
@@ -444,24 +615,27 @@ fn is_scalar_aggregate(ast: &mut Ast, select: NodeId) -> Res<bool> {
 }
 
 // py: optimizer/pushdown_predicates.py::replace_aliases
-fn replace_aliases(ast: &mut Ast, source: NodeId, predicate: NodeId) -> Res<NodeId> {
-    let mut aliases: HashMap<String, NodeId> = HashMap::default();
-    for select in ast.selects(source).map_err(expr_error)? {
-        if ast.is(select, Kind::Alias) {
-            if let Some(this) = ast.child(select, "this") {
-                aliases.insert(ast.alias(select).to_owned(), this);
-            }
-        } else {
-            aliases.insert(ast.name(select).to_owned(), select);
-        }
-    }
+fn replace_aliases_cached(
+    ast: &mut Ast,
+    context: &Context<'_>,
+    source: NodeId,
+    predicate: NodeId,
+) -> Res<NodeId> {
     let operators = [Kind::Binary, Kind::Unary, Kind::Predicate];
     let copy = ast.copy(predicate);
+    let cache = context.cache.borrow();
+    let Some(info) = cache.get(&source) else {
+        return Ok(copy);
+    };
     let result = ast.transform(copy, |ast, node| {
         if !ast.is(node, Kind::Column) {
             return node.into();
         }
-        let Some(&aliased) = aliases.get(ast.name(node)) else {
+        let Some(&aliased) = info
+            .aliases
+            .get(ast.name(node))
+            .and_then(|entry| entry.replacement.as_ref())
+        else {
             return node.into();
         };
         let mut replaced = ast.copy(aliased);
