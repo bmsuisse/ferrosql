@@ -439,6 +439,103 @@ fn case_change(g: &mut Generator, id: NodeId, name: &str) -> Sql {
 }
 
 // py: generators/duckdb.py::DuckDBGenerator.interval_sql
+fn is_unsigned_num(s: &str, allow_dot: bool) -> bool {
+    !s.is_empty()
+        && (!allow_dot || s.bytes().filter(|&b| b == b'.').count() <= 1)
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (allow_dot && b == b'.'))
+        && s.bytes().any(|b| b.is_ascii_digit())
+}
+
+fn parse_interval_span(raw: &str, from: &str, to: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let (sign, rest) = if let Some(s) = trimmed.strip_prefix('-') {
+        ("-", s.trim())
+    } else if let Some(s) = trimmed.strip_prefix('+') {
+        ("", s.trim())
+    } else {
+        ("", trimmed)
+    };
+    let push_part = |out: &mut Vec<String>, val: &str, unit: &str, allow_dot: bool| {
+        if !is_unsigned_num(val, allow_dot) {
+            return false;
+        }
+        out.push(format!("{sign}{val} {unit}"));
+        true
+    };
+    let mut parts = Vec::new();
+    match (from, to) {
+        ("YEAR", "MONTH") => {
+            let (y, m) = rest.split_once('-')?;
+            if !push_part(&mut parts, y, "year", false) || !push_part(&mut parts, m, "month", false)
+            {
+                return None;
+            }
+        }
+        ("DAY", "HOUR") => {
+            let (d, h) = rest.split_once(' ')?;
+            if !push_part(&mut parts, d.trim(), "day", false)
+                || !push_part(&mut parts, h.trim(), "hour", false)
+            {
+                return None;
+            }
+        }
+        ("DAY", "MINUTE") => {
+            let (d, hm) = rest.split_once(' ')?;
+            let (h, m) = hm.trim().split_once(':')?;
+            if !push_part(&mut parts, d.trim(), "day", false)
+                || !push_part(&mut parts, h, "hour", false)
+                || !push_part(&mut parts, m, "minute", false)
+            {
+                return None;
+            }
+        }
+        ("DAY", "SECOND") => {
+            let (d, hms) = rest.split_once(' ')?;
+            let mut segs = hms.trim().split(':');
+            let (h, m, s) = (segs.next()?, segs.next()?, segs.next()?);
+            if segs.next().is_some()
+                || !push_part(&mut parts, d.trim(), "day", false)
+                || !push_part(&mut parts, h, "hour", false)
+                || !push_part(&mut parts, m, "minute", false)
+                || !push_part(&mut parts, s, "second", true)
+            {
+                return None;
+            }
+        }
+        ("HOUR", "MINUTE") => {
+            let (h, m) = rest.split_once(':')?;
+            if !push_part(&mut parts, h, "hour", false)
+                || !push_part(&mut parts, m, "minute", false)
+            {
+                return None;
+            }
+        }
+        ("HOUR", "SECOND") => {
+            let mut segs = rest.split(':');
+            let (h, m, s) = (segs.next()?, segs.next()?, segs.next()?);
+            if segs.next().is_some()
+                || !push_part(&mut parts, h, "hour", false)
+                || !push_part(&mut parts, m, "minute", false)
+                || !push_part(&mut parts, s, "second", true)
+            {
+                return None;
+            }
+        }
+        ("MINUTE", "SECOND") => {
+            let (m, s) = rest.split_once(':')?;
+            if !push_part(&mut parts, m, "minute", false)
+                || !push_part(&mut parts, s, "second", true)
+            {
+                return None;
+            }
+        }
+        _ => return None,
+    }
+    Some(format!("INTERVAL '{}'", parts.join(" ")))
+}
+
+// py: generators/duckdb.py::DuckDBGenerator.interval_sql
 fn interval(g: &mut Generator, id: NodeId) -> Sql {
     if g.flag(id, "fraction_in_string")
         && let Some(this) = g.ast.child(id, "this")
@@ -447,6 +544,27 @@ fn interval(g: &mut Generator, id: NodeId) -> Sql {
     {
         let value = g.ast.name(this).to_owned();
         return Ok(format!("INTERVAL '{value} {}'", g.sql(unit)?));
+    }
+    if let Some(unit) = g.ast.child(id, "unit")
+        && g.ast.is(unit, Kind::IntervalSpan)
+    {
+        let from = g
+            .ast
+            .child(unit, "this")
+            .map(|n| g.ast.name(n).to_ascii_uppercase())
+            .unwrap_or_default();
+        let to = g
+            .ast
+            .child(unit, "expression")
+            .map(|n| g.ast.name(n).to_ascii_uppercase())
+            .unwrap_or_default();
+        if let Some(this) = g.ast.child(id, "this")
+            && g.ast.is_string(this)
+            && let Some(sql) = parse_interval_span(g.ast.name(this), &from, &to)
+        {
+            return Ok(sql);
+        }
+        g.unsupported("INTERVAL span is not supported in DuckDB")?;
     }
     g.interval_sql(id)
 }

@@ -1824,11 +1824,25 @@ pub fn timestampdiff_sql(g: &mut Generator, id: NodeId) -> Sql {
 pub fn no_make_interval_sql(g: &mut Generator, id: NodeId, sep: &str) -> Sql {
     let entries = g.ast[id].args.entries().to_vec();
     let mut parts = Vec::new();
-    for (unit, value) in entries {
+    for (arg_unit, value) in entries {
         let Some(mut value) = value.as_node() else {
             continue;
         };
+        let mut unit: &str = arg_unit.as_ref();
         if g.ast.is(value, Kind::Kwarg) {
+            if let Some(key) = g.ast.child(value, "this") {
+                let raw = g.ast.name(key).to_ascii_lowercase();
+                unit = match raw.as_str() {
+                    "year" | "years" => "year",
+                    "month" | "months" => "month",
+                    "week" | "weeks" => "week",
+                    "day" | "days" => "day",
+                    "hour" | "hours" => "hour",
+                    "min" | "mins" | "minute" | "minutes" => "minute",
+                    "sec" | "secs" | "second" | "seconds" => "second",
+                    _ => arg_unit.as_ref(),
+                };
+            }
             let Some(inner) = g.ast.child(value, "expression") else {
                 continue;
             };

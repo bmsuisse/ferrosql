@@ -814,16 +814,16 @@ def test_expressions_without_nested_ctes_custom_dialect():
     import ferrosql
     from ferrosql.dialects.databricks import Databricks
 
-    class Fabricks(Databricks):
+    class CustomDatabricks(Databricks):
         class Generator(Databricks.Generator):
             EXPRESSIONS_WITHOUT_NESTED_CTES = {exp.Insert, exp.Union}
 
     sql = "SELECT 1 AS a UNION ALL (WITH c AS (SELECT 2 AS a) SELECT a FROM c)"
-    out = parse_one(sql, read="databricks").sql(dialect=Fabricks)
+    out = parse_one(sql, read="databricks").sql(dialect=CustomDatabricks)
     assert out == "WITH c AS (SELECT 2 AS a) SELECT 1 AS a UNION ALL (SELECT a FROM c)"
-    assert ferrosql.transpile(sql, read="fabricks", write="fabricks")[0] == out
+    assert ferrosql.transpile(sql, read="customdatabricks", write="customdatabricks")[0] == out
     ins = "INSERT INTO t WITH c AS (SELECT 1 AS a) SELECT a FROM c"
-    assert ferrosql.transpile(ins, read="fabricks", write="fabricks")[0] == (
+    assert ferrosql.transpile(ins, read="customdatabricks", write="customdatabricks")[0] == (
         "WITH c AS (SELECT 1 AS a) INSERT INTO t SELECT a FROM c"
     )
 

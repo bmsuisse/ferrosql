@@ -110,7 +110,7 @@ const WORD_READINGS: &[Readings] = &[
 impl Parser {
     /// Marks what Spark or Databricks wrote, a call or a type.
     pub(crate) fn note_spark(&mut self, node: NodeId) {
-        if matches!(self.dialect.data.name, "spark" | "databricks") {
+        if matches!(self.dialect.data.name, "spark" | "spark2" | "databricks") {
             self.ast[node].meta.insert(FROM_SPARK.into(), true);
         }
     }
@@ -388,6 +388,7 @@ impl Parser {
                 Kind::StrToUnix,
                 Kind::TimeTrunc,
                 Kind::CountIf,
+                Kind::MonthsBetween,
             ];
             crate::ast::KIND_INFO
                 .iter()

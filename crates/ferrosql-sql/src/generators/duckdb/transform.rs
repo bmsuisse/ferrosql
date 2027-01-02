@@ -88,8 +88,8 @@ pub(super) fn transform(kind: Kind) -> Option<SqlFn> {
         },
         Kind::LogicalOr => |g, id| boolean_aggregate(g, id, "BOOL_OR"),
         Kind::LogicalAnd => |g, id| boolean_aggregate(g, id, "BOOL_AND"),
-        Kind::MakeInterval => |g, id| helpers::no_make_interval_sql(g, id, " "),
-        Kind::MonthsBetween => helpers::months_between_sql,
+        Kind::MakeInterval => make_interval,
+        Kind::MonthsBetween => months_between,
         Kind::RegexpILike => |g, id| {
             let flag = g.ast.string("i");
             let args = [
@@ -966,4 +966,88 @@ fn finish_lateral_subquery(g: &mut Generator, id: NodeId, subquery: NodeId) -> S
         make!(g.ast, Kind::Join, this = joined, kind = "CROSS")
     };
     g.sql(join)
+}
+
+fn interval_unit_name(arg_unit: &str, kwarg_key: Option<&str>) -> String {
+    let raw = kwarg_key.unwrap_or(arg_unit);
+    match raw.to_ascii_lowercase().as_str() {
+        "year" | "years" => "year".to_owned(),
+        "month" | "months" => "month".to_owned(),
+        "week" | "weeks" => "week".to_owned(),
+        "day" | "days" => "day".to_owned(),
+        "hour" | "hours" => "hour".to_owned(),
+        "min" | "mins" | "minute" | "minutes" => "minute".to_owned(),
+        "sec" | "secs" | "second" | "seconds" => "second".to_owned(),
+        _ => arg_unit.to_owned(),
+    }
+}
+
+fn make_interval(g: &mut Generator, id: NodeId) -> Sql {
+    let entries = g.ast[id].args.entries().to_vec();
+    let mut resolved = Vec::with_capacity(entries.len());
+    let mut all_literal = true;
+    for (arg_unit, value) in entries {
+        let Some(mut node) = value.as_node() else {
+            continue;
+        };
+        let mut kwarg_key = None;
+        if g.ast.is(node, Kind::Kwarg) {
+            kwarg_key = g.ast.child(node, "this").map(|k| g.ast.name(k).to_owned());
+            let Some(inner) = g.ast.child(node, "expression") else {
+                continue;
+            };
+            node = inner;
+        }
+        let is_lit = g.ast.is(node, Kind::Literal)
+            || (g.ast.is(node, Kind::Neg)
+                && g.ast
+                    .child(node, "this")
+                    .is_some_and(|inner| g.ast.is(inner, Kind::Literal)));
+        if !is_lit {
+            all_literal = false;
+        }
+        let unit = interval_unit_name(arg_unit.as_ref(), kwarg_key.as_deref());
+        resolved.push((unit, node));
+    }
+    if all_literal {
+        return helpers::no_make_interval_sql(g, id, " ");
+    }
+    let mut terms = Vec::new();
+    for (unit, node) in resolved {
+        if g.ast.is(node, Kind::Literal)
+            && !g.ast.is_string(node)
+            && g.ast.name(node).parse::<f64>().is_ok_and(|v| v == 0.0)
+        {
+            continue;
+        }
+        let expr_sql = g.sql(node)?;
+        terms.push(format!("INTERVAL ({expr_sql}) {}", unit.to_uppercase()));
+    }
+    if terms.is_empty() {
+        return Ok("INTERVAL '0 second'".to_owned());
+    }
+    Ok(terms.join(" + "))
+}
+
+fn months_between(g: &mut Generator, id: NodeId) -> Sql {
+    let expr_sql = helpers::months_between_sql(g, id)?;
+    match g.ast.child(id, "roundoff") {
+        Some(flag) if g.ast.is(flag, Kind::Boolean) => {
+            if g.ast.get(flag, "this").truthy() {
+                Ok(format!("ROUND({expr_sql}, 8)"))
+            } else {
+                Ok(expr_sql)
+            }
+        }
+        Some(flag) => {
+            let cond = g.sql(flag)?;
+            Ok(format!(
+                "CASE WHEN {cond} THEN ROUND({expr_sql}, 8) ELSE {expr_sql} END"
+            ))
+        }
+        None if g.ast[id].meta.get(crate::ast::FROM_SPARK).truthy() => {
+            Ok(format!("ROUND({expr_sql}, 8)"))
+        }
+        None => Ok(expr_sql),
+    }
 }
