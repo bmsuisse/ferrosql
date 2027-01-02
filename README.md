@@ -325,7 +325,7 @@ codebase as one network, a searchable/sortable **Catalog** table (TanStack Table
 command palette (`Cmd/Ctrl+K`), and a column-level graph per table with the SQL beside it
 (including inline **Check**, **Optimize** and **Transpile** to other dialects).
 
-Pass `--dialect <name>` (default `databricks`) for DuckDB, Postgres, Snowflake, BigQuery, T-SQL, and
+Pass `--dialect <name>` (default `databricks`) for DuckDB, Postgres, DataFusion, Snowflake, BigQuery, T-SQL, and
 more. Every `summary` and `impact` response includes a machine-readable `coverage` signal
 (`parse_errors`, `write_gaps`, `hook_files`, `ambiguous_names`, `notebook_gaps`,
 `notebooks_not_read`, `notebooks_unresolved`, `complete`) so you know
