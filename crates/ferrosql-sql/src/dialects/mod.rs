@@ -2,6 +2,7 @@
 mod data;
 mod attributes;
 mod class_flags;
+mod datafusion;
 mod generator_flags;
 pub mod helpers;
 

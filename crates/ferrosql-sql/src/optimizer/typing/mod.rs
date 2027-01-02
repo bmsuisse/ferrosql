@@ -4,7 +4,14 @@
 mod data;
 mod rules;
 
-pub use data::{COERCES_TO, Typing, typing};
+pub use data::{COERCES_TO, Typing};
+
+pub fn typing(dialect: &str) -> Typing {
+    match dialect {
+        "DataFusion" => data::typing("Postgres"),
+        _ => data::typing(dialect),
+    }
+}
 
 use super::annotate_types::Annotate;
 use crate::ast::DType;

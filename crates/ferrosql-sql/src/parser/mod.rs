@@ -1517,7 +1517,7 @@ impl Parser {
         // PostgreSQL and its kin read these words as they wrote them
         let value_words = !matches!(
             self.dialect.data.name,
-            "postgres" | "redshift" | "materialize" | "risingwave"
+            "postgres" | "datafusion" | "redshift" | "materialize" | "risingwave"
         ) && raw_tokens.iter().any(|token| {
             // read once, as bytes: this runs for every token of every query
             let text = token.text.as_bytes();
