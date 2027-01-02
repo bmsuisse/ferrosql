@@ -6,11 +6,12 @@ use crate::trie::{FastMap, FastSet};
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hasher};
 
-use crate::ast::{Ast, Kind, NodeId, Value};
+use crate::ast::{Ast, KIND_INFO, Kind, NodeId, Value};
 use crate::dialects::Dialect;
 use crate::errors::SqlglotError;
 use crate::expressions::ExprError;
 use crate::log::Source as LogSource;
+use std::sync::OnceLock;
 
 type Res<T> = Result<T, SqlglotError>;
 
@@ -156,7 +157,7 @@ pub struct Collected {
     pub join_hints: Vec<NodeId>,
     pub comprehensions: Vec<NodeId>,
     pub semi_anti_join_tables: FastSet<String>,
-    pub column_index: NodeSet,
+    column_index: Option<NodeSet>,
     pub scans_all_subscope_columns: bool,
 }
 
@@ -347,6 +348,33 @@ impl Scopes {
         scope
             .collected
             .get_or_insert_with(|| collect(ast, expression))
+    }
+
+    pub fn collected_has_column(&mut self, ast: &Ast, id: ScopeId, column: NodeId) -> bool {
+        let scope = &mut self.list[id.0];
+        let expression = scope.expression;
+        let collected = scope
+            .collected
+            .get_or_insert_with(|| collect(ast, expression));
+        let index = collected.column_index.get_or_insert_with(|| {
+            let mut set = NodeSet::with_capacity_and_hasher(
+                collected.raw_columns.len() + collected.stars.len(),
+                Default::default(),
+            );
+            set.extend(collected.raw_columns.iter().copied());
+            for &star in &collected.stars {
+                let kind = ast[star].kind;
+                if kind == Kind::Column
+                    || (kind == Kind::Pseudocolumn
+                        && !ast.text(star, "table").is_empty()
+                        && ast[star].meta.get("table_pseudocolumn").truthy())
+                {
+                    set.insert(star);
+                }
+            }
+            set
+        });
+        index.contains(&column)
     }
 
     pub fn ensure_columns(&mut self, ast: &mut Ast, id: ScopeId) -> Res<&[NodeId]> {
@@ -1145,24 +1173,64 @@ pub fn find_new_name<V: Clone>(taken: &Dict<V>, base: &str) -> String {
     }
 }
 
+fn collectible_lut() -> &'static [bool; KIND_INFO.len()] {
+    static LUT: OnceLock<[bool; KIND_INFO.len()]> = OnceLock::new();
+    LUT.get_or_init(|| {
+        let collectible = [
+            Kind::Column,
+            Kind::Dot,
+            Kind::Table,
+            Kind::Query,
+            Kind::UDTF,
+            Kind::CTE,
+            Kind::Star,
+            Kind::TableColumn,
+            Kind::JoinHint,
+            Kind::Comprehension,
+        ];
+        let mut lut = [false; KIND_INFO.len()];
+        for info in &KIND_INFO {
+            lut[info.kind as usize] = collectible.iter().any(|&k| info.kind.is_subclass(k));
+        }
+        lut
+    })
+}
+
+const WALK_CTE_OR_QUERY: u8 = 1;
+const WALK_UDTF: u8 = 2;
+const WALK_SUBQUERY_OR_UDTF: u8 = 4;
+const WALK_PRIMITIVE: u8 = 8;
+
+fn walk_flags_lut() -> &'static [u8; KIND_INFO.len()] {
+    static LUT: OnceLock<[u8; KIND_INFO.len()]> = OnceLock::new();
+    LUT.get_or_init(|| {
+        let mut lut = [0u8; KIND_INFO.len()];
+        for info in &KIND_INFO {
+            let mut flags = 0u8;
+            if info.kind.is_subclass(Kind::CTE) || info.kind.is_subclass(Kind::Query) {
+                flags |= WALK_CTE_OR_QUERY;
+            }
+            if info.kind.is_subclass(Kind::UDTF) {
+                flags |= WALK_UDTF | WALK_SUBQUERY_OR_UDTF;
+            } else if info.kind.is_subclass(Kind::Subquery) {
+                flags |= WALK_SUBQUERY_OR_UDTF;
+            }
+            if info.is_primitive {
+                flags |= WALK_PRIMITIVE;
+            }
+            lut[info.kind as usize] = flags;
+        }
+        lut
+    })
+}
+
 // py: optimizer/scope.py::Scope._collect
 fn collect(ast: &Ast, root: NodeId) -> Collected {
     let mut found = Collected::default();
     let inner_query = ast.is(root, Kind::Subquery).then(|| ast.unnest(root));
-    let collectible = [
-        Kind::Column,
-        Kind::Dot,
-        Kind::Table,
-        Kind::Query,
-        Kind::UDTF,
-        Kind::CTE,
-        Kind::Star,
-        Kind::TableColumn,
-        Kind::JoinHint,
-        Kind::Comprehension,
-    ];
+    let collectible = collectible_lut();
     walk_scope_visit(ast, root, false, &|_| false, &mut |node| {
-        if node == root || !ast.is_any(node, &collectible) {
+        if node == root || !collectible[ast[node].kind as usize] {
             return true;
         }
         let kind = ast[node].kind;
@@ -1176,7 +1244,6 @@ fn collect(ast: &Ast, root: NodeId) -> Collected {
                 && !ast.text(node, "table").is_empty()
                 && ast[node].meta.get("table_pseudocolumn").truthy())
         {
-            found.column_index.insert(node);
             if ast
                 .child(node, "this")
                 .is_some_and(|this| ast.is(this, Kind::Star))
@@ -1458,13 +1525,15 @@ fn walk_scope_visit(
         stack.push(first);
         children.for_each(|child| stack.push(child));
         stack.reverse();
+        let walk_flags = walk_flags_lut();
         while let Some(node) = stack.pop() {
             if !visit(node) {
                 return false;
             }
+            let flags = walk_flags[ast[node].kind as usize];
             let parent = ast[node].parent;
             let parent_is = |kind| parent.is_some_and(|parent| ast.is(parent, kind));
-            if ast.is_any(node, &[Kind::CTE, Kind::Query])
+            if flags & WALK_CTE_OR_QUERY != 0
                 && (ast.is(node, Kind::CTE)
                     || ((parent_is(Kind::From) || parent_is(Kind::Join))
                         && is_derived_table(ast, node))
@@ -1474,7 +1543,7 @@ fn walk_scope_visit(
                     }))
                     || is_unwrapped_query(ast, node))
             {
-                if ast.is_any(node, &[Kind::Subquery, Kind::UDTF]) {
+                if flags & WALK_SUBQUERY_OR_UDTF != 0 {
                     for key in ["joins", "laterals", "pivots"] {
                         for item in ast.get(node, key).items() {
                             if let Some(arg) = item.as_node()
@@ -1488,7 +1557,7 @@ fn walk_scope_visit(
                 continue;
             }
             if !include_udtfs
-                && ast.is(node, Kind::UDTF)
+                && flags & WALK_UDTF != 0
                 && (ast[node].kind == Kind::Lateral
                     || parent_is(Kind::From)
                     || parent_is(Kind::Join)
@@ -1496,7 +1565,7 @@ fn walk_scope_visit(
             {
                 continue;
             }
-            if prune(node) {
+            if prune(node) || flags & WALK_PRIMITIVE != 0 {
                 continue;
             }
             let from = stack.len();

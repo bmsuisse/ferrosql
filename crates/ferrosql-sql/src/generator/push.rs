@@ -2,7 +2,7 @@
 //! Every fast path falls back to `self.sql(id)?` for pretty formatting, comments, overrides,
 //! fixed kinds, or optional clauses.
 
-use crate::ast::{Kind, NodeId, Value};
+use crate::ast::{DType, Kind, NodeId, Value};
 use crate::errors::SqlglotError;
 
 use super::fixes::FixDialect;
@@ -111,6 +111,24 @@ impl Generator {
             Kind::Avg => {
                 matches!(self.fix_dialect, FixDialect::Databricks) && self.ast[id].meta.is_empty()
             }
+            Kind::Cast => match self.fix_dialect {
+                FixDialect::DuckDb => {
+                    self.ast[id].meta.is_empty()
+                        && !self
+                            .ast
+                            .child(id, "this")
+                            .is_some_and(|t| self.ast.is(t, Kind::JSONExtract))
+                }
+                FixDialect::Spark | FixDialect::Databricks => {
+                    self.ast[id].meta.is_empty()
+                        && !self
+                            .ast
+                            .child(id, "this")
+                            .is_some_and(|t| self.ast.is(t, Kind::Div))
+                }
+                FixDialect::Postgres => self.ast[id].meta.is_empty(),
+                _ => false,
+            },
             _ => false,
         }
     }
@@ -443,6 +461,52 @@ impl Generator {
                         self.push_sql(node, out)?;
                     }
                     out.push(')');
+                    return Ok(true);
+                }
+            }
+            PushKind::Cast | PushKind::SparkCast => {
+                if let [(k1, v1), (k2, v2)] = self.ast[id].args.entries() {
+                    let pair = match (k1.as_ref(), v1, k2.as_ref(), v2) {
+                        ("this", Value::Node(this), "to", Value::Node(to))
+                        | ("to", Value::Node(to), "this", Value::Node(this)) => Some((*this, *to)),
+                        _ => None,
+                    };
+                    if let Some((this, to)) = pair
+                        && (matches!(push_kind, PushKind::Cast)
+                            || (!self.flag(to, "nested")
+                                && !self.ast.is_type(
+                                    to,
+                                    &[DType::DECIMAL, DType::JSON, DType::JSONB, DType::VARIANT],
+                                )))
+                    {
+                        self.reach("cast_sql");
+                        out.push_str("CAST(");
+                        self.push_sql(this, out)?;
+                        out.push_str(" AS");
+                        let before = out.len();
+                        out.push(' ');
+                        self.push_sql(to, out)?;
+                        if out.len() == before + 1 {
+                            out.truncate(before);
+                        }
+                        out.push(')');
+                        return Ok(true);
+                    }
+                }
+            }
+            PushKind::DataTypeParam => {
+                let (mut this, mut expr) = (None, None);
+                for (k, v) in self.ast[id].args.entries() {
+                    match k.as_ref() {
+                        "this" => this = Some(v),
+                        "expression" => expr = Some(v),
+                        _ => {}
+                    }
+                }
+                if let Some(Value::Node(this_id)) = this
+                    && (!self.flags.data_type_specifiers_allowed || expr.is_none_or(Value::is_none))
+                {
+                    self.push_sql(*this_id, out)?;
                     return Ok(true);
                 }
             }

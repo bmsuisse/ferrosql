@@ -271,7 +271,23 @@ impl Generator {
 
     pub(crate) fn push_identifier_sql(&self, id: NodeId, out: &mut String) {
         self.reach("identifier_sql");
-        let name = self.ast.name(id);
+        let mut name_opt = None;
+        let mut quoted = false;
+        for (key, value) in self.ast[id].args.entries() {
+            match key.as_ref() {
+                "this" => {
+                    if let Value::Str(s) = value {
+                        name_opt = Some(s.as_str());
+                    }
+                }
+                "quoted" => quoted = value.truthy(),
+                _ => {}
+            }
+        }
+        let name = match name_opt {
+            Some(s) => s,
+            None => self.ast.name(id),
+        };
         let bytes = name.as_bytes();
         let mut is_ascii = true;
         let mut is_plain_ascii = !bytes.is_empty();
@@ -317,7 +333,6 @@ impl Generator {
             owned_lower = name.to_lowercase();
             &owned_lower
         };
-        let quoted = self.flag(id, "quoted");
         let mut text: Cow<'_, str> = match self.options.normalize && !quoted {
             true => Cow::Borrowed(lower),
             false => Cow::Borrowed(name),
@@ -341,7 +356,8 @@ impl Generator {
             text = Cow::Borrowed(lower);
         }
         if quoted
-            || self.dialect.can_quote(&self.ast, id, self.options.identify)
+            || (self.options.identify != crate::dialects::Identify::Never
+                && self.dialect.can_quote(&self.ast, id, self.options.identify))
             || reserved
             || (!self.dialect.identifiers_can_start_with_digit
                 && (text.as_bytes().first().is_some_and(u8::is_ascii_digit)
@@ -367,8 +383,20 @@ impl Generator {
     }
 
     pub(crate) fn push_literal_sql(&self, id: NodeId, out: &mut String) {
-        let text = self.ast.this(id).as_str().unwrap_or("");
-        if !self.ast.is_string(id) {
+        let mut text = "";
+        let mut is_string = false;
+        for (key, value) in self.ast[id].args.entries() {
+            match key.as_ref() {
+                "this" => {
+                    if let Value::Str(s) = value {
+                        text = s.as_str();
+                    }
+                }
+                "is_string" => is_string = value.truthy(),
+                _ => {}
+            }
+        }
+        if !is_string {
             out.push_str(text);
             return;
         }
@@ -1515,19 +1543,49 @@ impl Generator {
         op: &str,
         out: &mut String,
     ) -> Result<(), SqlglotError> {
-        self.text_operands(expression, &["this", "expression"])?;
+        let has_comments = self.options.comments && !self.ast[expression].comments.is_empty();
         let kind = self.ast[expression].kind;
+        if !has_comments && let [(k1, v1), (k2, v2)] = self.ast[expression].args.entries() {
+            let pair = match (k1.as_ref(), v1, k2.as_ref(), v2) {
+                ("this", Value::Node(l), "expression", Value::Node(r))
+                | ("expression", Value::Node(r), "this", Value::Node(l)) => Some((*l, *r)),
+                _ => None,
+            };
+            if let Some((left, right)) = pair {
+                let bitwise = kind.is_bitwise_binary();
+                let left_chained =
+                    self.ast[left].kind == kind && (!bitwise || !self.loses_grouping(left));
+                let right_chained =
+                    self.ast[right].kind == kind && (!bitwise || !self.loses_grouping(right));
+                if !left_chained && !right_chained {
+                    let wrap = bitwise && self.loses_grouping(expression);
+                    if wrap {
+                        out.push('(');
+                    }
+                    self.push_sql(left, out)?;
+                    out.push(' ');
+                    out.push_str(op);
+                    out.push(' ');
+                    self.push_sql(right, out)?;
+                    if wrap {
+                        out.push(')');
+                    }
+                    return Ok(());
+                }
+            }
+        }
+        self.text_operands(expression, &["this", "expression"])?;
         let is_is = kind == Kind::Is && (op == "IS" || op == "IS NOT");
         let has_op_flag = self.flag(expression, "operator");
-        let has_comments = self.options.comments && !self.ast[expression].comments.is_empty();
         // Fast path for non-chained binary expressions without comments or custom operator flags.
         if !has_op_flag && !has_comments {
             let left = self.ast.child(expression, "this");
             let right = self.ast.child(expression, "expression");
-            let left_chained =
-                left.is_some_and(|n| self.ast[n].kind == kind && !self.loses_grouping(n));
-            let right_chained =
-                right.is_some_and(|n| self.ast[n].kind == kind && !self.loses_grouping(n));
+            let bitwise = kind.is_bitwise_binary();
+            let left_chained = left
+                .is_some_and(|n| self.ast[n].kind == kind && (!bitwise || !self.loses_grouping(n)));
+            let right_chained = right
+                .is_some_and(|n| self.ast[n].kind == kind && (!bitwise || !self.loses_grouping(n)));
             if !left_chained && !right_chained {
                 let eff_op = if is_is {
                     if self.flag(expression, "negate") {
@@ -1538,7 +1596,7 @@ impl Generator {
                 } else {
                     op
                 };
-                let wrap = self.loses_grouping(expression);
+                let wrap = bitwise && self.loses_grouping(expression);
                 if wrap {
                     out.push('(');
                 }
@@ -1709,11 +1767,34 @@ impl Generator {
                 _ => Cow::Owned(kind.info().key.to_uppercase()),
             }
         };
+        let has_comments = self.options.comments && !self.ast[id].comments.is_empty();
+        if self.ast.is(id, Kind::Connector)
+            && !has_comments
+            && let [(k1, v1), (k2, v2)] = self.ast[id].args.entries()
+        {
+            let pair = match (k1.as_ref(), v1, k2.as_ref(), v2) {
+                ("this", Value::Node(l), "expression", Value::Node(r))
+                | ("expression", Value::Node(r), "this", Value::Node(l)) => Some((*l, *r)),
+                _ => None,
+            };
+            if let Some((left, right)) = pair
+                && !self.ast.is(left, Kind::Connector)
+                && !self.ast.is(right, Kind::Connector)
+            {
+                let op = connector_op(self.ast[id].kind);
+                self.push_sql(left, out)?;
+                out.push(' ');
+                out.push_str(&op);
+                out.push(' ');
+                self.push_sql(right, out)?;
+                return Ok(());
+            }
+        }
         self.text_operands(id, &["this", "expression"])?;
         if self.ast.is(id, Kind::Connector) {
             let left = self.ast.child(id, "this");
             let right = self.ast.child(id, "expression");
-            let simple = !(self.options.comments && !self.ast[id].comments.is_empty())
+            let simple = !has_comments
                 && !left.is_some_and(|n| self.ast.is(n, Kind::Connector))
                 && !right.is_some_and(|n| self.ast.is(n, Kind::Connector));
             if simple {
@@ -1735,9 +1816,47 @@ impl Generator {
             Node(NodeId),
             Op(Cow<'static, str>),
         }
+        const EMPTY_STEP: Option<Step> = None;
         let base = out.len();
-        let mut stack = vec![Step::Node(id)];
-        while let Some(step) = stack.pop() {
+        let mut stack_buf = [EMPTY_STEP; 32];
+        let mut stack_len = 1usize;
+        stack_buf[0] = Some(Step::Node(id));
+        let mut overflow: Option<Vec<Step>> = None;
+        let pop_step = |buf: &mut [Option<Step>; 32],
+                        len: &mut usize,
+                        ov: &mut Option<Vec<Step>>|
+         -> Option<Step> {
+            if let Some(vec) = ov {
+                vec.pop()
+            } else if *len > 0 {
+                *len -= 1;
+                buf[*len].take()
+            } else {
+                None
+            }
+        };
+        let push_step = |buf: &mut [Option<Step>; 32],
+                         len: &mut usize,
+                         ov: &mut Option<Vec<Step>>,
+                         step: Step| {
+            if let Some(vec) = ov {
+                vec.push(step);
+            } else if *len < buf.len() {
+                buf[*len] = Some(step);
+                *len += 1;
+            } else {
+                let mut vec = Vec::with_capacity(64);
+                for slot in &mut buf[..*len] {
+                    if let Some(item) = slot.take() {
+                        vec.push(item);
+                    }
+                }
+                *len = 0;
+                vec.push(step);
+                *ov = Some(vec);
+            }
+        };
+        while let Some(step) = pop_step(&mut stack_buf, &mut stack_len, &mut overflow) {
             match step {
                 Step::Op(op) => {
                     if out.len() > base {
@@ -1747,17 +1866,46 @@ impl Generator {
                 }
                 Step::Node(node) if self.ast.is(node, Kind::Connector) => {
                     let mut op = connector_op(self.ast[node].kind);
-                    self.text_operands(node, &["this", "expression"])?;
-                    if let Some(right) = self.ast.child(node, "expression") {
-                        stack.push(Step::Node(right));
+                    let fast_pair = match self.ast[node].args.entries() {
+                        [(k1, v1), (k2, v2)] => match (k1.as_ref(), v1, k2.as_ref(), v2) {
+                            ("this", Value::Node(l), "expression", Value::Node(r))
+                            | ("expression", Value::Node(r), "this", Value::Node(l)) => {
+                                Some((Some(*l), Some(*r)))
+                            }
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    let (left, right) = match fast_pair {
+                        Some(pair) => pair,
+                        None => {
+                            self.text_operands(node, &["this", "expression"])?;
+                            (
+                                self.ast.child(node, "this"),
+                                self.ast.child(node, "expression"),
+                            )
+                        }
+                    };
+                    if let Some(right) = right {
+                        push_step(
+                            &mut stack_buf,
+                            &mut stack_len,
+                            &mut overflow,
+                            Step::Node(right),
+                        );
                     }
                     if !self.ast[node].comments.is_empty() && self.options.comments {
                         let comments = self.ast[node].comments.clone();
                         op = Cow::Owned(self.comment_with(op.into_owned(), None, &comments, false));
                     }
-                    stack.push(Step::Op(op));
-                    if let Some(left) = self.ast.child(node, "this") {
-                        stack.push(Step::Node(left));
+                    push_step(&mut stack_buf, &mut stack_len, &mut overflow, Step::Op(op));
+                    if let Some(left) = left {
+                        push_step(
+                            &mut stack_buf,
+                            &mut stack_len,
+                            &mut overflow,
+                            Step::Node(left),
+                        );
                     }
                 }
                 Step::Node(node) => {
@@ -2167,6 +2315,21 @@ impl Generator {
         out.push_str(&norm);
         drop(norm);
         out.push('(');
+        if let [(key, Value::Node(child))] = self.ast[id].args.entries()
+            && key.as_ref() == "this"
+            && self
+                .ast
+                .signature(id)
+                .arg_types
+                .first()
+                .is_some_and(|&(k, _)| k == "this")
+        {
+            if !super::is_missing(&self.ast, *child) {
+                self.push_sql(*child, out)?;
+            }
+            out.push(')');
+            return Ok(());
+        }
         let mut first = true;
         for &(key, _) in self.ast.signature(id).arg_types {
             match self.ast.get(id, key) {

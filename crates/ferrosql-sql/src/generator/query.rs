@@ -512,6 +512,166 @@ impl Generator {
         id: NodeId,
         out: &mut String,
     ) -> Result<bool, SqlglotError> {
+        if self.table.base_offset_limit
+            && (self.table.duckdb_after_limit || self.table.base_after_limit)
+            && self.table.base_options_modifier
+        {
+            let mut distinct = None;
+            let mut expressions_nonempty = false;
+            let mut from_ = None;
+            let mut joins_stack = [id; 16];
+            let mut joins_len = 0usize;
+            let mut where_ = None;
+            let mut group = None;
+            let mut having = None;
+            let mut order = None;
+            let mut limit = None;
+            let mut offset = None;
+            let mut fast = true;
+            for (key, value) in self.ast[id].args.entries() {
+                if value.is_none() {
+                    continue;
+                }
+                match key.as_ref() {
+                    "distinct" => match value {
+                        Value::Node(n) => distinct = Some(*n),
+                        _ => fast = false,
+                    },
+                    "expressions" => match value {
+                        Value::List(items) if !items.is_empty() => expressions_nonempty = true,
+                        Value::List(_) => {}
+                        _ => fast = false,
+                    },
+                    "from_" => match value {
+                        Value::Node(n) => from_ = Some(*n),
+                        _ => fast = false,
+                    },
+                    "joins" => match value {
+                        Value::List(items) if items.len() <= 16 => {
+                            for item in items {
+                                match item.as_node() {
+                                    Some(n) => {
+                                        joins_stack[joins_len] = n;
+                                        joins_len += 1;
+                                    }
+                                    None => {
+                                        fast = false;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        Value::List(_) => fast = false,
+                        _ => fast = false,
+                    },
+                    "where" => match value {
+                        Value::Node(n) => where_ = Some(*n),
+                        _ => fast = false,
+                    },
+                    "group" => match value {
+                        Value::Node(n) => group = Some(*n),
+                        _ => fast = false,
+                    },
+                    "having" => match value {
+                        Value::Node(n) => having = Some(*n),
+                        _ => fast = false,
+                    },
+                    "order" => match value {
+                        Value::Node(n) => order = Some(*n),
+                        _ => fast = false,
+                    },
+                    "limit" => match value {
+                        Value::Node(n) => limit = Some(*n),
+                        _ => fast = false,
+                    },
+                    "offset" => match value {
+                        Value::Node(n) => offset = Some(*n),
+                        _ => fast = false,
+                    },
+                    "exclude"
+                    | "operation_modifiers"
+                    | "laterals"
+                    | "pivots"
+                    | "locks"
+                    | "windows"
+                    | "options" => {
+                        if !value.items().is_empty() {
+                            fast = false;
+                        }
+                    }
+                    _ => fast = false,
+                }
+                if !fast {
+                    break;
+                }
+            }
+            if fast {
+                let limit_is_fetch = limit.is_some_and(|l| self.ast.is(l, Kind::Fetch));
+                let needs_limit_conv = limit.is_some()
+                    && ((self.flags.limit_is_top && !limit_is_fetch)
+                        || (self.flags.limit_fetch == "LIMIT" && limit_is_fetch)
+                        || (self.flags.limit_fetch == "FETCH" && !limit_is_fetch));
+                if !needs_limit_conv {
+                    self.reach("select_sql");
+                    out.push_str("SELECT");
+                    if let Some(d) = distinct {
+                        let before = out.len();
+                        out.push(' ');
+                        self.push_sql(d, out)?;
+                        if out.len() == before + 1 {
+                            out.truncate(before);
+                        }
+                    }
+                    if expressions_nonempty {
+                        let before = out.len();
+                        out.push(' ');
+                        self.push_expressions(id, Expressions::default(), out)?;
+                        if out.len() == before + 1 {
+                            out.truncate(before);
+                        }
+                    }
+                    if let Some(f) = from_ {
+                        self.push_sql(f, out)?;
+                    }
+                    for &j in &joins_stack[..joins_len] {
+                        self.push_sql(j, out)?;
+                    }
+                    if let Some(w) = where_ {
+                        self.push_sql(w, out)?;
+                    }
+                    if let Some(g) = group {
+                        self.push_sql(g, out)?;
+                    }
+                    if let Some(h) = having {
+                        self.push_sql(h, out)?;
+                    }
+                    if let Some(o) = order {
+                        self.push_sql(o, out)?;
+                    }
+                    self.reach("offset_limit_modifiers");
+                    if limit_is_fetch {
+                        if let Some(off) = offset {
+                            self.push_sql(off, out)?;
+                        }
+                        if let Some(lim) = limit {
+                            self.push_sql(lim, out)?;
+                        }
+                    } else {
+                        if let Some(lim) = limit {
+                            self.push_sql(lim, out)?;
+                        }
+                        if let Some(off) = offset {
+                            self.push_sql(off, out)?;
+                        }
+                    }
+                    if self.table.base_after_limit {
+                        self.reach("after_limit_modifiers");
+                    }
+                    self.reach("options_modifier");
+                    return Ok(true);
+                }
+            }
+        }
         if self.flag(id, "with_")
             || !self.ast.get(id, "exclude").items().is_empty()
             || (!self.flags.supports_select_into && self.ast.child(id, "into").is_some())
@@ -1187,20 +1347,87 @@ impl Generator {
         id: NodeId,
         out: &mut String,
     ) -> Result<bool, SqlglotError> {
-        if self.flag(id, "match_condition")
-            || self.flag(id, "nearest")
-            || !self.ast.get(id, "using").items().is_empty()
-            || !self.ast.get(id, "expressions").items().is_empty()
-            || !self.ast.get(id, "pivots").items().is_empty()
-            || self.captures_join(id)
-        {
+        let mut this_val: Option<NodeId> = None;
+        let mut on_val: Option<NodeId> = None;
+        let mut side_str = "";
+        let mut kind_str = "";
+        let mut hint_str = "";
+        let mut method_str = "";
+        let mut global = false;
+        let mut directed = false;
+        let mut simple_keys = true;
+        for (key, value) in self.ast[id].args.entries() {
+            if value.is_none() {
+                continue;
+            }
+            match key.as_ref() {
+                "this" => match value {
+                    Value::Node(n) => this_val = Some(*n),
+                    _ => simple_keys = false,
+                },
+                "on" => match value {
+                    Value::Node(n) => on_val = Some(*n),
+                    _ => simple_keys = false,
+                },
+                "side" => match value {
+                    Value::Str(s) => side_str = s.as_str(),
+                    _ => simple_keys = false,
+                },
+                "kind" => match value {
+                    Value::Str(s) => kind_str = s.as_str(),
+                    _ => simple_keys = false,
+                },
+                "hint" => match value {
+                    Value::Str(s) => hint_str = s.as_str(),
+                    _ => simple_keys = false,
+                },
+                "method" => match value {
+                    Value::Str(s) => method_str = s.as_str(),
+                    _ => simple_keys = false,
+                },
+                "global_" => global = value.truthy(),
+                "directed" => directed = value.truthy(),
+                "match_condition" | "nearest" => {
+                    if value.truthy() {
+                        return Ok(false);
+                    }
+                }
+                "using" | "expressions" | "pivots" => {
+                    if !value.items().is_empty() {
+                        return Ok(false);
+                    }
+                }
+                _ => simple_keys = false,
+            }
+        }
+        if !simple_keys {
+            if self.flag(id, "match_condition")
+                || self.flag(id, "nearest")
+                || !self.ast.get(id, "using").items().is_empty()
+                || !self.ast.get(id, "expressions").items().is_empty()
+                || !self.ast.get(id, "pivots").items().is_empty()
+            {
+                return Ok(false);
+            }
+            this_val = self.ast.child(id, "this");
+            on_val = (!self.ast.get(id, "on").is_none())
+                .then(|| self.ast.child(id, "on"))
+                .flatten();
+            side_str = self.ast.text(id, "side");
+            kind_str = self.ast.text(id, "kind");
+            hint_str = self.ast.text(id, "hint");
+            method_str = self.ast.text(id, "method");
+            global = self.flag(id, "global_");
+            directed = self.flag(id, "directed");
+        }
+        if self.captures_join(id) {
             return Ok(false);
         }
         let unnests = self.dialect.data.class_name == "DuckDB"
             || self.flags.supports_left_join_unnest == Some(true);
         if unnests
-            && !self.ast.text(id, "side").eq_ignore_ascii_case("LEFT")
-            && self.ast.child(id, "this").is_some_and(|lateral| {
+            && !side_str.eq_ignore_ascii_case("LEFT")
+            && this_val.is_some_and(|lateral| {
                 self.ast.is(lateral, Kind::Lateral)
                     && !self.flag(lateral, "view")
                     && self
@@ -1212,90 +1439,118 @@ impl Generator {
             return Ok(false);
         }
         self.reach("join_sql");
-        fn upper_cow(text: &str) -> Cow<'_, str> {
-            if text.is_empty()
-                || text
-                    .bytes()
-                    .all(|b| !b.is_ascii_lowercase() && b.is_ascii())
+        fn push_upper(text: &str, out: &mut String) {
+            if text
+                .bytes()
+                .all(|b| !b.is_ascii_lowercase() && b.is_ascii())
             {
-                Cow::Borrowed(text)
+                out.push_str(text);
             } else {
-                Cow::Owned(text.to_uppercase())
+                for ch in text.chars() {
+                    for up in ch.to_uppercase() {
+                        out.push(up);
+                    }
+                }
             }
         }
-        let mut kind = upper_cow(self.ast.text(id, "kind"));
-        let has_on = !self.ast.get(id, "on").is_none();
-        if kind == "CROSS"
-            && !self.flag(id, "directed")
+        let has_on = if simple_keys {
+            on_val.is_some()
+        } else {
+            !self.ast.get(id, "on").is_none()
+        };
+        let mut show_kind = !kind_str.is_empty();
+        let kind_is_cross = kind_str.eq_ignore_ascii_case("CROSS");
+        let kind_is_semi_or_anti =
+            kind_str.eq_ignore_ascii_case("SEMI") || kind_str.eq_ignore_ascii_case("ANTI");
+        if kind_is_cross
+            && !directed
             && has_on
             && !matches!(
                 self.dialect.data.name,
                 "" | "mysql" | "sqlite" | "hive" | "spark2" | "spark" | "databricks"
             )
         {
-            kind = Cow::Borrowed("");
+            show_kind = false;
         }
-        let side = match !self.flags.semi_anti_join_with_side && (kind == "SEMI" || kind == "ANTI")
-        {
-            true => Cow::Borrowed(""),
-            false => upper_cow(self.ast.text(id, "side")),
-        };
-        let global = if self.flag(id, "global_") {
-            "GLOBAL"
+        let show_side = !side_str.is_empty()
+            && !(!self.flags.semi_anti_join_with_side && show_kind && kind_is_semi_or_anti);
+        let global_str = if global { "GLOBAL" } else { "" };
+        let show_hint = self.flags.join_hints && !hint_str.is_empty();
+        let directed_str = if directed && self.flags.directed_joins {
+            "DIRECTED"
         } else {
             ""
         };
-        let hint = match self.flags.join_hints {
-            true => upper_cow(self.ast.text(id, "hint")),
-            false => Cow::Borrowed(""),
-        };
-        let directed = match self.flag(id, "directed") && self.flags.directed_joins {
-            true => "DIRECTED",
-            false => "",
-        };
-        let method = upper_cow(self.ast.text(id, "method"));
-        let has_op = !(method.is_empty()
-            && global.is_empty()
-            && side.is_empty()
-            && kind.is_empty()
-            && hint.is_empty()
-            && directed.is_empty());
-        let this = self.ast.child(id, "this");
+        let has_op = !method_str.is_empty()
+            || !global_str.is_empty()
+            || show_side
+            || show_kind
+            || show_hint
+            || !directed_str.is_empty();
         if !has_on && !has_op {
-            let applied = this.is_some_and(|this| {
+            let applied = this_val.is_some_and(|this| {
                 self.ast.is(this, Kind::Lateral) && !self.ast.get(this, "cross_apply").is_none()
             });
             out.push_str(if applied { " " } else { ", " });
         } else {
             let start = out.len();
             let mut wrote = false;
-            for part in [
-                method.as_ref(),
-                global,
-                side.as_ref(),
-                kind.as_ref(),
-                hint.as_ref(),
-                directed,
-            ] {
-                if !part.is_empty() {
-                    out.push(' ');
-                    out.push_str(part);
-                    wrote = true;
-                }
+            if !method_str.is_empty() {
+                out.push(' ');
+                push_upper(method_str, out);
+                wrote = true;
+            }
+            if !global_str.is_empty() {
+                out.push(' ');
+                out.push_str(global_str);
+                wrote = true;
+            }
+            if show_side {
+                out.push(' ');
+                push_upper(side_str, out);
+                wrote = true;
+            }
+            if show_kind {
+                out.push(' ');
+                push_upper(kind_str, out);
+                wrote = true;
+            }
+            if show_hint {
+                out.push(' ');
+                push_upper(hint_str, out);
+                wrote = true;
+            }
+            if !directed_str.is_empty() {
+                out.push(' ');
+                out.push_str(directed_str);
+                wrote = true;
             }
             if !wrote || &out[start + 1..] != "STRAIGHT_JOIN" {
                 out.push_str(" JOIN");
             }
             out.push(' ');
         }
-        drop((method, side, kind, hint));
-        self.push_key(id, "this", out)?;
-        if has_on {
-            let before_on = out.len();
-            out.push_str(" ON ");
-            self.push_key(id, "on", out)?;
-            if out.len() == before_on + 4 {
-                out.truncate(before_on);
+        if simple_keys {
+            if let Some(t) = this_val {
+                self.push_sql(t, out)?;
+            }
+            if let Some(on_id) = on_val {
+                let before_on = out.len();
+                out.push_str(" ON ");
+                self.push_sql(on_id, out)?;
+                if out.len() == before_on + 4 {
+                    out.truncate(before_on);
+                }
+            }
+        } else {
+            self.push_key(id, "this", out)?;
+            if has_on {
+                let before_on = out.len();
+                out.push_str(" ON ");
+                self.push_key(id, "on", out)?;
+                if out.len() == before_on + 4 {
+                    out.truncate(before_on);
+                }
             }
         }
         Ok(true)

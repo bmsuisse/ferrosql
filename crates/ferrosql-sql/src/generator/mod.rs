@@ -199,6 +199,9 @@ pub(crate) enum PushKind {
     If,
     Not,
     Tuple,
+    Cast,
+    SparkCast,
+    DataTypeParam,
     Func,
 }
 
@@ -254,6 +257,8 @@ fn class_table(class: GeneratorClass) -> &'static ClassTable {
         let base_order = std::ptr::fn_addr_eq(hooks.query.order_sql, query::HOOKS.order_sql);
         let base_limit = std::ptr::fn_addr_eq(hooks.query.limit_sql, query::HOOKS.limit_sql);
         let base_case = std::ptr::fn_addr_eq(hooks.expr.case_sql, expr::HOOKS.case_sql);
+        let base_cast = std::ptr::fn_addr_eq(hooks.expr.cast_sql, expr::HOOKS.cast_sql);
+        let spark_cast = crate::generators::spark2::is_cast_hook(hooks.expr.cast_sql);
 
         let kinds: Vec<(DispatchTransform, DispatchMethod)> = KIND_INFO
             .iter()
@@ -408,6 +413,16 @@ fn class_table(class: GeneratorClass) -> &'static ClassTable {
                         PushKind::Not
                     } else if std::ptr::fn_addr_eq(fun, Generator::tuple_sql as SqlFn) {
                         PushKind::Tuple
+                    } else if std::ptr::fn_addr_eq(fun, Generator::cast_entry as SqlFn) {
+                        if base_cast {
+                            PushKind::Cast
+                        } else if spark_cast {
+                            PushKind::SparkCast
+                        } else {
+                            PushKind::Fallback
+                        }
+                    } else if std::ptr::fn_addr_eq(fun, Generator::datatypeparam_sql as SqlFn) {
+                        PushKind::DataTypeParam
                     } else if std::ptr::fn_addr_eq(fun, Generator::function_fallback_sql as SqlFn) {
                         PushKind::Func
                     } else {

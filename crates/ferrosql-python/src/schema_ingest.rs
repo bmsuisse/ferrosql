@@ -1,5 +1,7 @@
 //! Fast raw-`PyDict` schema ingestion and cached `MappingSchema` type checks.
 
+use std::borrow::Cow;
+
 use ferrosql_core::ast::{Ast, Kind, NodeId};
 use ferrosql_core::dialects::{Dialect, NormalizationStrategy};
 use ferrosql_core::optimizer::schema::{Mapping, MappingSchema};
@@ -45,15 +47,61 @@ fn is_plain_ascii_ident(name: &str) -> bool {
         && rest.iter().all(|&b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
-fn fold_key(name: &str, is_table: bool, dialect: &Dialect) -> String {
+fn fold_key_in_place(mut name: String, is_table: bool, dialect: &Dialect) -> String {
     match dialect.normalization_strategy {
-        NormalizationStrategy::CaseSensitive => name.to_owned(),
-        NormalizationStrategy::CaseInsensitiveExceptTables if is_table => name.to_owned(),
+        NormalizationStrategy::CaseSensitive => name,
+        NormalizationStrategy::CaseInsensitiveExceptTables if is_table => name,
         NormalizationStrategy::Uppercase | NormalizationStrategy::CaseInsensitiveUppercase => {
-            name.to_ascii_uppercase()
+            name.make_ascii_uppercase();
+            name
         }
-        _ => name.to_ascii_lowercase(),
+        _ => {
+            name.make_ascii_lowercase();
+            name
+        }
     }
+}
+
+fn fold_key_buf<'a>(
+    name: &'a str,
+    is_table: bool,
+    dialect: &Dialect,
+    buf: &'a mut [u8; 64],
+) -> Cow<'a, str> {
+    let upper = match dialect.normalization_strategy {
+        NormalizationStrategy::CaseSensitive => return Cow::Borrowed(name),
+        NormalizationStrategy::CaseInsensitiveExceptTables if is_table => {
+            return Cow::Borrowed(name);
+        }
+        NormalizationStrategy::Uppercase | NormalizationStrategy::CaseInsensitiveUppercase => true,
+        _ => false,
+    };
+    let bytes = name.as_bytes();
+    let already_folded = if upper {
+        bytes.iter().all(|b| !b.is_ascii_lowercase())
+    } else {
+        bytes.iter().all(|b| !b.is_ascii_uppercase())
+    };
+    if already_folded {
+        return Cow::Borrowed(name);
+    }
+    if bytes.len() <= buf.len() {
+        for (dst, &src) in buf[..bytes.len()].iter_mut().zip(bytes) {
+            *dst = if upper {
+                src.to_ascii_uppercase()
+            } else {
+                src.to_ascii_lowercase()
+            };
+        }
+        if let Ok(s) = std::str::from_utf8(&buf[..bytes.len()]) {
+            return Cow::Borrowed(s);
+        }
+    }
+    Cow::Owned(if upper {
+        name.to_ascii_uppercase()
+    } else {
+        name.to_ascii_lowercase()
+    })
 }
 
 /// Builds a `MappingSchema` directly from a flat `{table: {col: type}}` Python `dict` containing
@@ -97,19 +145,20 @@ pub(crate) fn schema_from_pydict_for_ast(
         if !is_plain_ascii_ident(name) {
             return Ok(None);
         }
-        needed.insert(fold_key(name, true, dialect));
+        needed.insert(fold_key_in_place(name.to_owned(), true, dialect));
     }
     for &extra in extra_tables {
         if !is_plain_ascii_ident(extra) {
             return Ok(None);
         }
-        needed.insert(fold_key(extra, true, dialect));
+        needed.insert(fold_key_in_place(extra.to_owned(), true, dialect));
     }
     if needed.is_empty() {
         return Ok(None);
     }
 
     let mut matched: Vec<(String, Mapping)> = Vec::new();
+    let mut fold_buf = [0u8; 64];
     for (k, v) in dict.iter() {
         let Ok(tkey) = k.cast::<PyString>() else {
             return Ok(None);
@@ -125,10 +174,11 @@ pub(crate) fn schema_from_pydict_for_ast(
         if cols_dict.is_empty() {
             return Ok(None);
         }
-        let folded = fold_key(&tname, true, dialect);
-        if !needed.contains(&folded) {
+        let folded_ref = fold_key_buf(&tname, true, dialect, &mut fold_buf);
+        if !needed.contains(folded_ref.as_ref()) {
             continue;
         }
+        let folded = folded_ref.into_owned();
         let mut cols = Vec::with_capacity(cols_dict.len());
         for (ck, cv) in cols_dict.iter() {
             let Ok(ckey) = ck.cast::<PyString>() else {
@@ -143,7 +193,7 @@ pub(crate) fn schema_from_pydict_for_ast(
                 return Ok(None);
             }
             cols.push((
-                fold_key(&cname, false, dialect),
+                fold_key_in_place(cname.into_owned(), false, dialect),
                 Mapping::Type(ctype.into_owned()),
             ));
         }
@@ -166,5 +216,8 @@ pub(crate) fn schema_from_pydict_for_ast(
     }
     // Names are already normalized plain ASCII identifiers.
     let _ = py;
-    Ok(MappingSchema::from_mapping(Mapping::Dict(matched), dialect.clone(), false).ok())
+    Ok(Some(MappingSchema::from_ephemeral_mapping(
+        Mapping::Dict(matched),
+        dialect.clone(),
+    )))
 }

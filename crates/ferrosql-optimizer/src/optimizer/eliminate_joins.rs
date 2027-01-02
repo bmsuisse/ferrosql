@@ -1,6 +1,6 @@
 //! Removes joins whose output is unused and cannot change the row count.
 
-use std::collections::HashMap;
+use ferrosql_sql::trie::FastMap;
 
 use super::annotate_types::{TEMPORAL_TYPES, annotate_types};
 use super::normalize::normalized;
@@ -139,7 +139,7 @@ fn keys_cast_apart(
     expression: NodeId,
     join: NodeId,
     schema: &mut MappingSchema,
-    typed: &mut Option<HashMap<NodeId, NodeId>>,
+    typed: &mut Option<FastMap<NodeId, NodeId>>,
 ) -> Res<bool> {
     if ast.side(join) != "LEFT" {
         return Ok(false);

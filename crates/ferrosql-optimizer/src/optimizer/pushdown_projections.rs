@@ -2,6 +2,7 @@
 
 use super::journal::{Journal, record};
 use ferrosql_sql::ast::nodes;
+use ferrosql_sql::trie::{FastMap, FastSet};
 use std::collections::{HashMap, VecDeque};
 
 use super::helpers::{has_implicit_grouping, projection_has_aggregate};
@@ -88,13 +89,13 @@ struct DependencyNode {
 #[derive(Default)]
 struct Graph {
     nodes: Vec<DependencyNode>,
-    scope_nodes: HashMap<ScopeId, usize>,
-    output_names: HashMap<ScopeId, Vec<String>>,
-    output_nodes: HashMap<ScopeId, Vec<usize>>,
+    scope_nodes: FastMap<ScopeId, usize>,
+    output_names: FastMap<ScopeId, Vec<String>>,
+    output_nodes: FastMap<ScopeId, Vec<usize>>,
     /// Projection and scope expressions, mapped to the nodes which own their references.
-    owners: HashMap<NodeId, usize>,
+    owners: FastMap<NodeId, usize>,
     /// Recursive references use a second scope for the same expression.
-    by_expression: HashMap<NodeId, ScopeId>,
+    by_expression: FastMap<NodeId, ScopeId>,
 }
 
 impl Graph {
@@ -163,7 +164,16 @@ pub fn pushdown_projections(
     expression: NodeId,
     journal: Option<&mut Journal>,
 ) -> Res<NodeId> {
-    let reachability = match projection_reachability(ast, expression, true) {
+    pushdown_projections_with_scopes(ast, expression, journal, None)
+}
+
+pub(crate) fn pushdown_projections_with_scopes(
+    ast: &mut Ast,
+    expression: NodeId,
+    journal: Option<&mut Journal>,
+    prebuilt: Option<(Scopes, Vec<ScopeId>)>,
+) -> Res<NodeId> {
+    let reachability = match projection_reachability_with_scopes(ast, expression, true, prebuilt) {
         // The star stays and nothing is pruned
         Err(SqlglotError::Optimize(message))
             if message == STAR && is_star_over_series(ast, expression) =>
@@ -215,10 +225,22 @@ pub fn projection_reachability(
     expression: NodeId,
     whole_query: bool,
 ) -> Res<ProjectionReachability> {
+    projection_reachability_with_scopes(ast, expression, whole_query, None)
+}
+
+pub(crate) fn projection_reachability_with_scopes(
+    ast: &mut Ast,
+    expression: NodeId,
+    whole_query: bool,
+    prebuilt: Option<(Scopes, Vec<ScopeId>)>,
+) -> Res<ProjectionReachability> {
     if !whole_query && !ast.is(expression, Kind::Query) {
         return Err(optimize_error("projection_reachability requires a query"));
     }
-    let (mut scopes, order) = traverse_scope(ast, expression)?;
+    let (mut scopes, order) = match prebuilt {
+        Some(pair) => pair,
+        None => traverse_scope(ast, expression)?,
+    };
     if order.is_empty() {
         if whole_query {
             return Ok(ProjectionReachability::default());
@@ -479,7 +501,7 @@ fn register(ast: &mut Ast, scopes: &Scopes, graph: &mut Graph, scope: ScopeId) -
         let mut names = graph.output_names[&left].clone();
         if ast.get(query, "by_name").truthy() {
             names.extend(graph.output_names[&right].iter().cloned());
-            let mut seen = std::collections::HashSet::new();
+            let mut seen = FastSet::default();
             names.retain(|name| seen.insert(name.clone()));
         }
         names

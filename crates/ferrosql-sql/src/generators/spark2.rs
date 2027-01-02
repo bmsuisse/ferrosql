@@ -18,6 +18,13 @@ fn hooks(hooks: &mut GeneratorHooks) {
     hooks.expr.cast_sql = cast_sql;
 }
 
+pub(crate) fn is_cast_hook(fun: fn(&mut Generator, NodeId, Option<&str>) -> Sql) -> bool {
+    std::ptr::fn_addr_eq(
+        fun,
+        cast_sql as fn(&mut Generator, NodeId, Option<&str>) -> Sql,
+    )
+}
+
 // py: generators/spark2.py::_array_sort_sql
 fn array_sort_sql(g: &mut Generator, id: NodeId) -> Sql {
     if g.flag(id, "expression") {

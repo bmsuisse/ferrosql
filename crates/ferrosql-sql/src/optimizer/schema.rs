@@ -216,6 +216,8 @@ pub struct MappingSchema {
     // py: schema.py::MappingSchema._normalized_table_cache
     table_cache: HashMap<TableKey, Vec<String>>,
     table_index: HashMap<String, usize>,
+    /// Pre-normalized, depth-1 internal schema created from a raw mapping without cache tracking.
+    ephemeral: bool,
     /// Answers in place of the mapping.
     pub host: Option<Arc<dyn SchemaHost>>,
 }
@@ -272,6 +274,7 @@ impl MappingSchema {
             find_cache: HashMap::default(),
             table_cache: HashMap::default(),
             table_index: HashMap::default(),
+            ephemeral: false,
             host: None,
         };
         schema.mapping = match normalize {
@@ -310,6 +313,33 @@ impl MappingSchema {
     pub fn from_mapping(mapping: Mapping, dialect: Dialect, normalize: bool) -> Res<Self> {
         let none = Mapping::Dict(Vec::new());
         Self::new(mapping, none, Ast::new(), dialect, normalize)
+    }
+
+    /// Creates a pre-normalized depth-1 schema directly without building path lists or
+    /// normalizing entries. Used for ephemeral per-call schemas ingested from raw dicts.
+    pub fn from_ephemeral_mapping(mapping: Mapping, dialect: Dialect) -> Self {
+        let depth = usize::from(!mapping.entries().is_empty());
+        let mut schema = Self {
+            mapping,
+            udf_mapping: Mapping::Dict(Vec::new()),
+            visible: Mapping::Dict(Vec::new()),
+            dialect,
+            normalize: false,
+            own_dialect: None,
+            types: Ast::new(),
+            paths: Paths::default(),
+            udf_paths: Paths::default(),
+            type_cache: HashMap::default(),
+            name_cache: HashMap::default(),
+            depth,
+            find_cache: HashMap::default(),
+            table_cache: HashMap::default(),
+            table_index: HashMap::default(),
+            ephemeral: true,
+            host: None,
+        };
+        schema.rebuild_table_index();
+        schema
     }
 
     /// A table given as SQL, in an arena of its own.
@@ -688,6 +718,25 @@ impl MappingSchema {
     ) -> Res<Option<Mapping>> {
         let args = self.supported_table_args()?;
         parts.truncate(args.len());
+        if self.ephemeral && self.depth == 1 {
+            let Some(name) = parts.first() else {
+                return Ok(None);
+            };
+            let Mapping::Dict(entries) = &self.mapping else {
+                return Ok(None);
+            };
+            let found = if !self.table_index.is_empty() {
+                self.table_index
+                    .get(name)
+                    .and_then(|&idx| entries.get(idx).map(|(_, v)| v.clone()))
+            } else {
+                entries
+                    .iter()
+                    .find(|(k, _)| k == name)
+                    .map(|(_, v)| v.clone())
+            };
+            return Ok(found);
+        }
         let Some(mut resolved) = self.paths.find(parts.clone(), raise_on_missing)? else {
             return Ok(None);
         };
@@ -787,12 +836,16 @@ impl MappingSchema {
             return None;
         }
         let name = ast.this(this).as_str()?;
-        if !is_plain_ascii_ident(name) || name.len() > 64 {
+        if !is_plain_ascii_ident(name) || (self.normalize && name.len() > 64) {
             return None;
         }
-        let quoted = ast.get(this, "quoted").truthy();
         let mut buf = [0u8; 64];
-        let folded = fold_ascii_buf(name, quoted, true, self.normalize, &self.dialect, &mut buf);
+        let folded = if self.normalize {
+            let quoted = ast.get(this, "quoted").truthy();
+            fold_ascii_buf(name, quoted, true, self.normalize, &self.dialect, &mut buf)
+        } else {
+            name
+        };
         let Mapping::Dict(entries) = &self.mapping else {
             return None;
         };
@@ -820,6 +873,12 @@ impl MappingSchema {
         if let Some(host) = &self.host {
             return host.column_names(ast, table, only_visible);
         }
+        if self.ephemeral
+            && (!only_visible || self.visible.entries().is_empty())
+            && let Some(Mapping::Dict(entries)) = self.single_part_table(ast, table)
+        {
+            return Ok(entries.iter().map(|(k, _)| k.clone()).collect());
+        }
         let parts = self.table_parts(ast, table)?;
         let Some(schema) = self.find_parts(parts.clone(), true, false)? else {
             return Ok(Vec::new());
@@ -840,6 +899,16 @@ impl MappingSchema {
         table: NodeId,
         column: NodeId,
     ) -> Res<Option<Mapping>> {
+        if self.ephemeral
+            && let Some(schema) = self.single_part_table(ast, table)
+        {
+            let identifier = match ast.is(column, Kind::Column) {
+                true => ast.child(column, "this"),
+                false => Some(column),
+            };
+            let name = identifier.map_or("", |id| ast.name(id));
+            return Ok(schema.get(name).cloned());
+        }
         let parts = self.table_parts(ast, table)?;
         let identifier = match ast.is(column, Kind::Column) {
             true => ast.child(column, "this"),
@@ -867,6 +936,27 @@ impl MappingSchema {
         {
             let (types, root) = found?;
             return Ok(Some(self.types.copy_from(&types, root)));
+        }
+        if self.ephemeral
+            && self.host.is_none()
+            && let Some(schema) = self.single_part_table(ast, table)
+        {
+            let identifier = match ast.is(column, Kind::Column) {
+                true => ast.child(column, "this"),
+                false => Some(column),
+            };
+            let name = identifier.map_or("", |id| ast.name(id));
+            return match schema.get(name) {
+                Some(Mapping::DataType(node)) => Ok(Some(*node)),
+                Some(Mapping::Type(sql)) => {
+                    if let Some(&node) = self.type_cache.get(sql) {
+                        return Ok(Some(node));
+                    }
+                    let owned = sql.clone();
+                    Ok(Some(self.to_data_type(&owned)?))
+                }
+                _ => Ok(None),
+            };
         }
         Ok(match self.column_entry(ast, table, column)? {
             Some(Mapping::DataType(node)) => Some(node),

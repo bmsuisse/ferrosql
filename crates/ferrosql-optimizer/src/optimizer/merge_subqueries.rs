@@ -918,7 +918,7 @@ fn nested_source_names(
     let mut names = HashSet::default();
     let mut seen: HashSet<NodeId> = [scopes[scope].expression].into_iter().collect();
     for &column in columns {
-        if scopes.collected(ast, scope).column_index.contains(&column) {
+        if scopes.collected_has_column(ast, scope, column) {
             continue;
         }
         // Only scopes on a reference's path can capture it. Shared paths are visited once.

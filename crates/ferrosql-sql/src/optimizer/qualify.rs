@@ -73,11 +73,30 @@ pub fn qualify_with_scopes(
     expression: NodeId,
     dialect: &Dialect,
     schema: &mut MappingSchema,
-    mut options: Options<'_>,
+    options: Options<'_>,
 ) -> Result<(NodeId, Option<(Scopes, ScopeId)>), SqlglotError> {
+    let (expr, scopes) = qualify_returning_order(ast, expression, dialect, schema, options)?;
+    let root = scopes.and_then(|(scopes, order)| {
+        let root = *order.last()?;
+        (scopes[root].parent.is_none() && scopes[root].expression == expr).then_some((scopes, root))
+    });
+    Ok((expr, root))
+}
+
+#[doc(hidden)]
+pub type ScopeOrder = (Scopes, Vec<ScopeId>);
+
+#[doc(hidden)]
+pub fn qualify_returning_order(
+    ast: &mut Ast,
+    expression: NodeId,
+    dialect: &Dialect,
+    schema: &mut MappingSchema,
+    mut options: Options<'_>,
+) -> Result<(NodeId, Option<ScopeOrder>), SqlglotError> {
     let tables = std::mem::take(&mut options.tables);
     let expression = qualify_names(ast, expression, dialect, tables)?;
-    qualify_rest_with_scopes(ast, expression, dialect, schema, options)
+    qualify_rest_returning_order(ast, expression, dialect, schema, options)
 }
 
 /// The steps of [`qualify`] up to the point where every table has been passed to `on_qualify`.
@@ -101,16 +120,16 @@ pub fn qualify_rest(
     schema: &mut MappingSchema,
     options: Options<'_>,
 ) -> Result<NodeId, SqlglotError> {
-    Ok(qualify_rest_with_scopes(ast, expression, dialect, schema, options)?.0)
+    Ok(qualify_rest_returning_order(ast, expression, dialect, schema, options)?.0)
 }
 
-fn qualify_rest_with_scopes(
+fn qualify_rest_returning_order(
     ast: &mut Ast,
     mut expression: NodeId,
     dialect: &Dialect,
     schema: &mut MappingSchema,
     options: Options<'_>,
-) -> Result<(NodeId, Option<(Scopes, ScopeId)>), SqlglotError> {
+) -> Result<(NodeId, Option<ScopeOrder>), SqlglotError> {
     if options.isolate_tables {
         expression = isolate_table_selects(ast, expression, schema)?;
     }
@@ -130,10 +149,10 @@ fn qualify_rest_with_scopes(
             validate_qualify_columns(ast, expression, options.sql)?;
         }
     }
-    let root = reused.and_then(|(scopes, order)| {
-        let root = *order.last()?;
-        (scopes[root].parent.is_none() && scopes[root].expression == expression)
-            .then_some((scopes, root))
+    let reused = reused.filter(|(scopes, order)| {
+        order.last().is_some_and(|&root| {
+            scopes[root].parent.is_none() && scopes[root].expression == expression
+        })
     });
-    Ok((expression, root))
+    Ok((expression, reused))
 }
