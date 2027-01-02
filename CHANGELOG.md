@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.1.0
+
+- **Performance (`#64`):** Reached **20x+ vs `sqlglot[c]`** across all six operations (Tokenize 20x, Parse 28x, Generate 20x, Transpile 37x, Optimize 20x, Lineage 20x — 33x–144x vs pure-Python `sqlglot` on Apple M2 PGO release builds) via SWAR tokenization, `TokenTable`/flag fast paths, streaming `PushKind` generation, lazy `CompactTree`/schema/scope indexing, bare `DType` caching, expanded PGO training, and dropping the `recursive` crate (down to 4 external dependencies). Refreshed benchmarks in `README.md` and `book/src/performance.md`.
+- **Lineage, analysis & MCP (`#58`, `#59`, `#63`, PR `#65`):**
+  - Reported ambiguous qualified stars (`Ambiguous` gap with candidate sources preserved) instead of silently picking one side (`#58`).
+  - Allowed MCP `optimize` to tolerate unresolved `__*` framework metadata columns on internal SQL-defined tables consistently with `check`, and added 1-indexed `line`/`col` fields to `CheckDiagnostic` (`#59`).
+  - Fixed the notebook scanner so SQL column names like `.sql` inside multiline `spark.sql("""...""")` strings no longer trigger false-positive dynamic-SQL gaps (`#63`).
+- **Databricks / Spark → DuckDB parity (`#60`, `#61`, `#62`, PR `#65`, PR `#66`):**
+  - Parsed Spark SQL `{param}` placeholders inside `IDENTIFIER({param})` in DDL (`#60`).
+  - Transpiled `LATERAL VIEW [OUTER] STACK(n, ...)` to DuckDB `CROSS`/`LEFT JOIN LATERAL (VALUES ...)` with `NULL`-padded trailing rows and default `col0..` names (`#61`).
+  - Transpiled Spark/Databricks `COUNT_IF(cond)` to DuckDB `COUNT(*) FILTER(WHERE cond)` (merging outer `FILTER` clauses with `AND`) so all-`NULL` and empty inputs return `0` instead of `NULL` (`#62`).
+  - Extended Spark semantic tagging (`Parser::note_spark`) to `spark2`, preserved `MAKE_INTERVAL` keyword-argument unit names and DuckDB non-literal `INTERVAL (<expr>) <UNIT>` sums, honored `MONTHS_BETWEEN` `roundOff` (default `TRUE` → `ROUND(..., 8)`, `FALSE` unrounded, dynamic flag via `CASE WHEN`), and added DuckDB translation for all 7 ANSI `INTERVAL '...' <UNIT1> TO <UNIT2>` spans (reducing tracked open Databricks→DuckDB ablation losses from 93 to 91).
+- **Quality gates & test suites (`#66`):**
+  - Added multi-engine differential execution tests (DuckDB, SQLite, and PostgreSQL 17 CI service job `semantics/postgres-diff`), deterministic metamorphic property tests, nightly fuzz CI (`.github/workflows/fuzz.yml`), and a synthetic multi-file warehouse fixture corpus for `ferrosql-lineage`.
+
 ## 1.0.3
 
 - **Coding-agent plugin skills (`#51`, PR `#52`):** Added four focused skills under `plugin/skills/` (`impact-analysis`, `sql-audit`, `transpile-sql`, `setup-lineage-meta`), refined `optimize-sql` with sibling cross-references, updated `plugin/README.md`, `README.md`, and `book/src/lineage-app.md`, and added plugin manifest/skill hardening tests.

@@ -1,6 +1,6 @@
 {
   "name": "@bmsuisse/ferrosql",
-  "version": "1.0.3",
+  "version": "1.1.0",
   "description": "SQL parser, transpiler and analyzer in Rust, inspired by sqlglot, for Bun and Node",
   "license": "MIT",
   "repository": {
