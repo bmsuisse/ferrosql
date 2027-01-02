@@ -15,6 +15,8 @@ KNOWN = {
     "JSONPathFilter", "JSONPathRecursive", "JSONPathScript",
     # docs/fixes.md: ARRAY_ANY([]) is false, not true (removed ARRAY_LENGTH(this) = 0 OR)
     "ArrayAny",
+    # docs/fixes.md: DuckDB emits INTERVAL (<expr>) <UNIT> sums for non-literal MAKE_INTERVAL args
+    "MakeInterval",
 }
 
 EXPR = sqlglot.expressions.Expr
