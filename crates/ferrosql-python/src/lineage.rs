@@ -457,6 +457,8 @@ fn _lineage<'py>(
         _ => {
             let (mut ast, root) = tree(query, dialect)?;
             let fast_schema = if schema.cast::<PySchema>().is_err() {
+                let need_types = resolved_dialect.supports_struct_star_expansion
+                    || resolved_dialect.annotate_all_scopes;
                 super::schema_ingest::schema_from_pydict_for_ast(
                     py,
                     schema,
@@ -464,6 +466,7 @@ fn _lineage<'py>(
                     root,
                     &source_names,
                     &resolved_dialect,
+                    need_types,
                 )?
             } else {
                 None

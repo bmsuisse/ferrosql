@@ -118,6 +118,10 @@ fn stuff(g: &mut Generator, id: NodeId) -> Sql {
 }
 
 // py: generators/duckdb.py::DuckDBGenerator.datatype_sql
+pub(crate) fn is_datatype_sql(fun: SqlFn) -> bool {
+    std::ptr::fn_addr_eq(fun, datatype as SqlFn)
+}
+
 fn datatype(g: &mut Generator, id: NodeId) -> Sql {
     if g.ast.is_type(id, &[DType::ARRAY]) {
         let inner = g.expressions(id, Expressions::flat("expressions"))?;

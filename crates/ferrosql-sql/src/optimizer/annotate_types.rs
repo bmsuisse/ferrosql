@@ -769,7 +769,8 @@ impl<'a> TypeAnnotator<'a> {
 
     // py: optimizer/annotate_types.py::TypeAnnotator.annotate_expression
     pub fn annotate_expression(&mut self, expression: NodeId, scope: Option<ScopeId>) -> Res<()> {
-        let mut stack = vec![(expression, false)];
+        let mut stack = Vec::with_capacity(32);
+        stack.push((expression, false));
         while let Some((expr, children_annotated)) = stack.pop() {
             if self.visited.contains(&expr)
                 || (!self.overwrite_types
@@ -778,7 +779,7 @@ impl<'a> TypeAnnotator<'a> {
             {
                 continue;
             }
-            if !children_annotated {
+            if !children_annotated && !self.ast[expr].kind.info().is_primitive {
                 stack.push((expr, true));
                 let expr_kind = self.ast[expr].kind;
                 let is_lambda = is_lambda_func(expr_kind);
@@ -890,7 +891,9 @@ impl<'a> TypeAnnotator<'a> {
             }
             _ => {
                 let mut ty = None;
-                if !self.scopes.ensure_pivots(self.ast, scope).is_empty() {
+                if self.ast.may_hold(Kind::Pivot)
+                    && !self.scopes.ensure_pivots(self.ast, scope).is_empty()
+                {
                     let table = self.ast.text(expr, "table").to_owned();
                     ty = self.get_scope_source_select(scope, &table, &name)?;
                 }
@@ -925,13 +928,17 @@ impl<'a> TypeAnnotator<'a> {
             Some(aliases) => aliases.get(name).cloned(),
             None => {
                 let mut aliases = HashMap::default();
-                let alias_columns: Vec<String> = self
+                let has_alias_cols = self
                     .ast
-                    .alias_column_names(source)
-                    .into_iter()
-                    .map(str::to_owned)
-                    .collect();
-                if !alias_columns.is_empty() {
+                    .child(source, "alias")
+                    .is_some_and(|a| !self.ast.get(a, "columns").items().is_empty());
+                if has_alias_cols {
+                    let alias_columns: Vec<String> = self
+                        .ast
+                        .alias_column_names(source)
+                        .into_iter()
+                        .map(str::to_owned)
+                        .collect();
                     let columns = self.schema.column_names(self.ast, source, false)?;
                     for (alias, column) in alias_columns.into_iter().zip(columns) {
                         aliases.entry(alias).or_insert(column);

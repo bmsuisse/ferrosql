@@ -10,6 +10,7 @@ mod arrays;
 mod build;
 mod functions;
 mod methods;
+pub(crate) use methods::is_datatype_sql;
 mod scalar;
 mod templated;
 pub(crate) use scalar::WS_CONTROL_CHARS;

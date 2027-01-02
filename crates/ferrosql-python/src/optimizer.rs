@@ -1533,6 +1533,7 @@ fn _qualify<'py>(
                 id,
                 &[],
                 &dialect,
+                true,
             )
         })?
     } else {
@@ -1904,7 +1905,15 @@ fn _optimize<'py>(
             .map_err(|error| to_py(py, &error))?;
         let raw_schema = if db.is_none() && catalog.is_none() && schema.cast::<PySchema>().is_err()
         {
-            super::schema_ingest::schema_from_pydict_for_ast(py, schema, &ast, root, &[], &dialect)?
+            super::schema_ingest::schema_from_pydict_for_ast(
+                py,
+                schema,
+                &ast,
+                root,
+                &[],
+                &dialect,
+                true,
+            )?
         } else {
             None
         };
@@ -1934,6 +1943,7 @@ fn _optimize<'py>(
             root,
             &[],
             &dialect,
+            true,
         )?
         else {
             return Ok(None);

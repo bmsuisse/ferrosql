@@ -102,9 +102,22 @@ pub(crate) fn qualify_columns_with_scopes(
     schema: &mut MappingSchema,
     options: Options<'_>,
 ) -> Res<(NodeId, Option<QualifiedScopes>)> {
+    qualify_columns_with_prebuilt(ast, expression, schema, options, None)
+}
+
+pub(crate) fn qualify_columns_with_prebuilt(
+    ast: &mut Ast,
+    expression: NodeId,
+    schema: &mut MappingSchema,
+    options: Options<'_>,
+    prebuilt: Option<QualifiedScopes>,
+) -> Res<(NodeId, Option<QualifiedScopes>)> {
     let dialect = schema.dialect.clone();
     let dialect_flags = dialect.data.flags;
-    let (scopes, order) = traverse_scope(ast, expression)?;
+    let (scopes, order) = match prebuilt {
+        Some(pair) => pair,
+        None => traverse_scope(ast, expression)?,
+    };
     let mut c = Context {
         ast,
         schema,

@@ -115,6 +115,7 @@ pub(crate) fn schema_from_pydict_for_ast(
     root: NodeId,
     extra_tables: &[&str],
     dialect: &Dialect,
+    need_types: bool,
 ) -> PyResult<Option<MappingSchema>> {
     if !dialect.is_stock() {
         return Ok(None);
@@ -131,6 +132,7 @@ pub(crate) fn schema_from_pydict_for_ast(
     }
 
     let mut needed: FastSet<String> = FastSet::default();
+    let mut fold_buf = [0u8; 64];
     for id in ast.dfs(root) {
         if ast[id].kind != Kind::Table {
             continue;
@@ -145,20 +147,25 @@ pub(crate) fn schema_from_pydict_for_ast(
         if !is_plain_ascii_ident(name) {
             return Ok(None);
         }
-        needed.insert(fold_key_in_place(name.to_owned(), true, dialect));
+        let folded = fold_key_buf(name, true, dialect, &mut fold_buf);
+        if !needed.contains(folded.as_ref()) {
+            needed.insert(folded.into_owned());
+        }
     }
     for &extra in extra_tables {
         if !is_plain_ascii_ident(extra) {
             return Ok(None);
         }
-        needed.insert(fold_key_in_place(extra.to_owned(), true, dialect));
+        let folded = fold_key_buf(extra, true, dialect, &mut fold_buf);
+        if !needed.contains(folded.as_ref()) {
+            needed.insert(folded.into_owned());
+        }
     }
     if needed.is_empty() {
         return Ok(None);
     }
 
     let mut matched: Vec<(String, Mapping)> = Vec::new();
-    let mut fold_buf = [0u8; 64];
     for (k, v) in dict.iter() {
         let Ok(tkey) = k.cast::<PyString>() else {
             return Ok(None);
@@ -184,17 +191,24 @@ pub(crate) fn schema_from_pydict_for_ast(
             let Ok(ckey) = ck.cast::<PyString>() else {
                 return Ok(None);
             };
-            let Ok(cval) = cv.cast::<PyString>() else {
-                return Ok(None);
-            };
             let cname = ckey.to_cow()?;
-            let ctype = cval.to_cow()?;
             if !is_plain_ascii_ident(&cname) {
                 return Ok(None);
             }
+            let cval_mapping = if need_types {
+                let Ok(cval) = cv.cast::<PyString>() else {
+                    return Ok(None);
+                };
+                Mapping::Type(cval.to_cow()?.into_owned())
+            } else {
+                if !cv.is_exact_instance_of::<PyString>() {
+                    return Ok(None);
+                }
+                Mapping::Other
+            };
             cols.push((
                 fold_key_in_place(cname.into_owned(), false, dialect),
-                Mapping::Type(ctype.into_owned()),
+                cval_mapping,
             ));
         }
         if let Some((_, existing)) = matched.iter_mut().find(|(name, _)| *name == folded) {

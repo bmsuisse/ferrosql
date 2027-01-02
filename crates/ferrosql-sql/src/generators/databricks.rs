@@ -206,6 +206,10 @@ fn lateral_sql(g: &mut Generator, id: NodeId) -> Sql {
 }
 
 // py: generators/databricks.py::DatabricksGenerator.datatype_sql
+pub(crate) fn is_datatype_sql(fun: SqlFn) -> bool {
+    std::ptr::fn_addr_eq(fun, datatype_sql as SqlFn)
+}
+
 fn datatype_sql(g: &mut Generator, id: NodeId) -> Sql {
     let timestamp = g
         .ast

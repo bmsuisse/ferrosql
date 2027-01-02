@@ -708,6 +708,10 @@ fn trunc_sql(g: &mut Generator, id: NodeId) -> Sql {
 }
 
 // py: generators/hive.py::HiveGenerator.datatype_sql
+pub(crate) fn is_datatype_sql(fun: SqlFn) -> bool {
+    std::ptr::fn_addr_eq(fun, datatype_sql as SqlFn)
+}
+
 pub(super) fn datatype_sql(g: &mut Generator, id: NodeId) -> Sql {
     let dtype = g.ast.this(id).as_dtype();
     let parameters: Vec<NodeId> = g

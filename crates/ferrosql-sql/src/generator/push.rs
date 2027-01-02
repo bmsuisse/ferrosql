@@ -510,6 +510,16 @@ impl Generator {
                     return Ok(true);
                 }
             }
+            PushKind::DataType
+            | PushKind::DuckDbDataType
+            | PushKind::HiveDataType
+            | PushKind::DatabricksDataType => {
+                return self.push_datatype_fast(push_kind, id, out);
+            }
+            PushKind::With | PushKind::NoRecursiveWith => {
+                return self.push_with_fast(push_kind, id, out);
+            }
+            PushKind::Cte => return self.push_cte_fast(id, out),
             PushKind::Func => {
                 self.push_function_fallback_sql(id, out)?;
                 return Ok(true);
@@ -656,6 +666,215 @@ impl Generator {
         self.push_sql(this, out)?;
         out.push_str(sort_order);
         out.push_str(change);
+        Ok(true)
+    }
+
+    fn push_datatype_fast(
+        &mut self,
+        push_kind: PushKind,
+        id: NodeId,
+        out: &mut String,
+    ) -> Result<bool, SqlglotError> {
+        let mut dtype: Option<DType> = None;
+        let mut params_buf = [id; 4];
+        let mut params_len = 0usize;
+        for (key, value) in self.ast[id].args.entries() {
+            match key.as_ref() {
+                "this" => match value {
+                    Value::DType(d) => dtype = Some(*d),
+                    _ => return Ok(false),
+                },
+                "expressions" => match value {
+                    Value::None => {}
+                    Value::List(items) if items.len() <= params_buf.len() => {
+                        for item in items {
+                            let Some(node) = item.as_node() else {
+                                return Ok(false);
+                            };
+                            if self.options.comments && !self.ast[node].comments.is_empty() {
+                                return Ok(false);
+                            }
+                            params_buf[params_len] = node;
+                            params_len += 1;
+                        }
+                    }
+                    _ => return Ok(false),
+                },
+                "nested" => {
+                    if value.truthy() {
+                        return Ok(false);
+                    }
+                }
+                _ if !value.is_none() => return Ok(false),
+                _ => {}
+            }
+        }
+        let Some(dtype) = dtype else {
+            return Ok(false);
+        };
+        if matches!(
+            dtype,
+            DType::USERDEFINED | DType::CHARACTERSET | DType::TIME | DType::INTERVAL
+        ) || self.flags.unsupported_types.contains(&dtype)
+            || self
+                .flags
+                .type_param_settings
+                .iter()
+                .any(|(d, _)| *d == dtype)
+            || (self.flags.tz_to_with_time_zone
+                && matches!(dtype, DType::TIMETZ | DType::TIMESTAMPTZ))
+        {
+            return Ok(false);
+        }
+        match push_kind {
+            PushKind::DuckDbDataType
+                if matches!(
+                    dtype,
+                    DType::ARRAY
+                        | DType::TIME
+                        | DType::TIMETZ
+                        | DType::TIMESTAMPTZ
+                        | DType::TIMESTAMPLTZ
+                ) || (params_len > 0
+                    && matches!(dtype, DType::VARCHAR | DType::NVARCHAR | DType::VARBINARY)) =>
+            {
+                return Ok(false);
+            }
+            PushKind::HiveDataType | PushKind::DatabricksDataType
+                if matches!(
+                    dtype,
+                    DType::NVARCHAR
+                        | DType::VARCHAR
+                        | DType::CHAR
+                        | DType::NCHAR
+                        | DType::TEXT
+                        | DType::FLOAT
+                ) || (params_len > 0
+                    && crate::dialects::helpers::TEMPORAL_TYPES.contains(&dtype))
+                    || (matches!(push_kind, PushKind::DatabricksDataType)
+                        && params_len > 0
+                        && matches!(
+                            dtype,
+                            DType::TIMESTAMP | DType::TIMESTAMPTZ | DType::TIMESTAMPLTZ
+                        )) =>
+            {
+                return Ok(false);
+            }
+            _ => {}
+        }
+        self.reach("datatype_sql");
+        let name = self
+            .flags
+            .type_mapping
+            .iter()
+            .find(|(from, _)| *from == dtype)
+            .map_or(dtype.value(), |(_, to)| to);
+        out.push_str(name);
+        if params_len > 0 {
+            out.push('(');
+            for (i, &param) in params_buf[..params_len].iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                self.push_sql(param, out)?;
+            }
+            out.push(')');
+        }
+        Ok(true)
+    }
+
+    fn push_with_fast(
+        &mut self,
+        push_kind: PushKind,
+        id: NodeId,
+        out: &mut String,
+    ) -> Result<bool, SqlglotError> {
+        let mut recursive = false;
+        let mut ctes = [id; 16];
+        let mut ctes_len = 0usize;
+        for (key, value) in self.ast[id].args.entries() {
+            match key.as_ref() {
+                "expressions" => match value {
+                    Value::None => {}
+                    Value::List(items) if items.len() <= ctes.len() => {
+                        for item in items {
+                            let Some(node) = item.as_node() else {
+                                return Ok(false);
+                            };
+                            if self.options.comments && !self.ast[node].comments.is_empty() {
+                                return Ok(false);
+                            }
+                            ctes[ctes_len] = node;
+                            ctes_len += 1;
+                        }
+                    }
+                    _ => return Ok(false),
+                },
+                "recursive" => recursive = value.truthy(),
+                "udfs" => {
+                    if !value.items().is_empty() {
+                        return Ok(false);
+                    }
+                }
+                _ if !value.is_none() => return Ok(false),
+                _ => {}
+            }
+        }
+        if matches!(push_kind, PushKind::NoRecursiveWith) && recursive {
+            return Ok(false);
+        }
+        if ctes_len == 0 {
+            return Ok(true);
+        }
+        out.push_str("WITH ");
+        if self.flags.cte_recursive_keyword_required && recursive {
+            out.push_str("RECURSIVE ");
+        }
+        for (i, &cte) in ctes[..ctes_len].iter().enumerate() {
+            if i > 0 {
+                out.push_str(", ");
+            }
+            self.push_sql(cte, out)?;
+        }
+        Ok(true)
+    }
+
+    fn push_cte_fast(&mut self, id: NodeId, out: &mut String) -> Result<bool, SqlglotError> {
+        let (mut alias, mut this) = (None, None);
+        for (key, value) in self.ast[id].args.entries() {
+            match key.as_ref() {
+                "alias" => match value {
+                    Value::Node(n) => alias = Some(*n),
+                    Value::None => {}
+                    _ => return Ok(false),
+                },
+                "this" => match value {
+                    Value::Node(n) => this = Some(*n),
+                    Value::None => {}
+                    _ => return Ok(false),
+                },
+                "key_expressions" => {
+                    if !value.items().is_empty() {
+                        return Ok(false);
+                    }
+                }
+                _ if !value.is_none() => return Ok(false),
+                _ => {}
+            }
+        }
+        let (Some(alias_id), Some(this_id)) = (alias, this) else {
+            return Ok(false);
+        };
+        if self.options.comments
+            && (!self.ast[alias_id].comments.is_empty() || !self.ast[this_id].comments.is_empty())
+        {
+            return Ok(false);
+        }
+        self.reach("cte_sql");
+        self.push_sql(alias_id, out)?;
+        out.push_str(" AS (");
+        self.push_sql(this_id, out)?;
+        out.push(')');
         Ok(true)
     }
 }

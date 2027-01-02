@@ -202,6 +202,13 @@ pub(crate) enum PushKind {
     Cast,
     SparkCast,
     DataTypeParam,
+    DataType,
+    DuckDbDataType,
+    HiveDataType,
+    DatabricksDataType,
+    With,
+    NoRecursiveWith,
+    Cte,
     Func,
 }
 
@@ -423,6 +430,23 @@ fn class_table(class: GeneratorClass) -> &'static ClassTable {
                         }
                     } else if std::ptr::fn_addr_eq(fun, Generator::datatypeparam_sql as SqlFn) {
                         PushKind::DataTypeParam
+                    } else if std::ptr::fn_addr_eq(fun, Generator::datatype_sql as SqlFn) {
+                        PushKind::DataType
+                    } else if crate::generators::duckdb::is_datatype_sql(fun) {
+                        PushKind::DuckDbDataType
+                    } else if crate::generators::hive::is_datatype_sql(fun) {
+                        PushKind::HiveDataType
+                    } else if crate::generators::databricks::is_datatype_sql(fun) {
+                        PushKind::DatabricksDataType
+                    } else if std::ptr::fn_addr_eq(fun, Generator::with_sql as SqlFn) {
+                        PushKind::With
+                    } else if std::ptr::fn_addr_eq(
+                        fun,
+                        crate::dialects::helpers::no_recursive_cte_sql as SqlFn,
+                    ) {
+                        PushKind::NoRecursiveWith
+                    } else if std::ptr::fn_addr_eq(fun, Generator::cte_sql as SqlFn) {
+                        PushKind::Cte
                     } else if std::ptr::fn_addr_eq(fun, Generator::function_fallback_sql as SqlFn) {
                         PushKind::Func
                     } else {
@@ -654,15 +678,22 @@ impl Generator {
         } else {
             self.sql(expression)?
         };
-        let trimmed = if self.ast.is(expression, Kind::Command) {
-            sql.trim_start_matches(is_space)
-        } else {
-            sql.trim_matches(is_space)
-        };
-        let mut sql = if trimmed.len() == sql.len() {
+        let bytes = sql.as_bytes();
+        let needs_trim = bytes.first().is_some_and(|&b| b <= 0x20 || b >= 0x7f)
+            || bytes.last().is_some_and(|&b| b <= 0x20 || b >= 0x7f);
+        let mut sql = if !needs_trim {
             sql
         } else {
-            trimmed.to_owned()
+            let trimmed = if self.ast.is(expression, Kind::Command) {
+                sql.trim_start_matches(is_space)
+            } else {
+                sql.trim_matches(is_space)
+            };
+            if trimmed.len() == sql.len() {
+                sql
+            } else {
+                trimmed.to_owned()
+            }
         };
 
         if self.options.pretty {
@@ -700,24 +731,24 @@ impl Generator {
     fn preprocess(&mut self, expression: NodeId) -> Result<NodeId, SqlglotError> {
         // py: generator.py::Generator._move_ctes_to_top_level
         // Not out of a procedure's body: `WITH` cannot stand before `CREATE PROCEDURE`
-        let module = self.ast.is(expression, Kind::Create)
-            && ["FUNCTION", "PROCEDURE", "PROC", "TRIGGER"]
-                .iter()
-                .any(|kind| self.ast.text(expression, "kind").eq_ignore_ascii_case(kind));
-        if self.ast[expression].parent.is_none()
-            && !module
-            && self
-                .flags
-                .expressions_without_nested_ctes
-                .contains(&self.ast[expression].kind)
-            && self.ast.may_hold(Kind::With)
-            && self
-                .ast
-                .find_all(expression, &[Kind::With], true)
-                .any(|node| self.ast[node].parent != Some(expression))
-        {
-            return crate::transforms::move_ctes_to_top_level(&mut self.ast, expression)
-                .and_then(|root| self.finish_preprocess(root));
+        if self.ast.may_hold(Kind::With) && self.ast[expression].parent.is_none() {
+            let module = self.ast.is(expression, Kind::Create)
+                && ["FUNCTION", "PROCEDURE", "PROC", "TRIGGER"]
+                    .iter()
+                    .any(|kind| self.ast.text(expression, "kind").eq_ignore_ascii_case(kind));
+            if !module
+                && self
+                    .flags
+                    .expressions_without_nested_ctes
+                    .contains(&self.ast[expression].kind)
+                && self
+                    .ast
+                    .find_all(expression, &[Kind::With], true)
+                    .any(|node| self.ast[node].parent != Some(expression))
+            {
+                return crate::transforms::move_ctes_to_top_level(&mut self.ast, expression)
+                    .and_then(|root| self.finish_preprocess(root));
+            }
         }
         self.finish_preprocess(expression)
     }
