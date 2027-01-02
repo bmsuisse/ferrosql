@@ -634,7 +634,9 @@ impl Ast {
 
     /// False only if no node is of `kind`, a [`rare`] one, so that a search for it can be left out.
     pub(crate) fn may_hold(&self, kind: Kind) -> bool {
-        self.rare_kinds_now() & rare(kind) != 0
+        let bit = rare(kind);
+        debug_assert!(bit != 0, "{kind:?} is not tracked by rare()");
+        self.rare_kinds_now() & bit != 0
     }
 
     fn rare_kinds_now(&self) -> u8 {
@@ -698,6 +700,7 @@ const fn rare(kind: Kind) -> u8 {
         Kind::Pivot => 16,
         Kind::Star => 32,
         Kind::BitwiseNot => 64,
+        Kind::Join => 128,
         _ => 0,
     }
 }
@@ -807,6 +810,7 @@ mod ancestry_tests {
             Kind::Pivot,
             Kind::Star,
             Kind::BitwiseNot,
+            Kind::Join,
         ] {
             for info in &KIND_INFO {
                 assert!(

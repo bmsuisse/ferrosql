@@ -779,7 +779,13 @@ impl<'a> TypeAnnotator<'a> {
             {
                 continue;
             }
-            if !children_annotated && !self.ast[expr].kind.info().is_primitive {
+            let has_children = !self.ast[expr].kind.info().is_primitive
+                || self.ast[expr]
+                    .args
+                    .entries()
+                    .iter()
+                    .any(|(_, v)| matches!(v, Value::Node(_) | Value::List(_)));
+            if !children_annotated && has_children {
                 stack.push((expr, true));
                 let expr_kind = self.ast[expr].kind;
                 let is_lambda = is_lambda_func(expr_kind);
