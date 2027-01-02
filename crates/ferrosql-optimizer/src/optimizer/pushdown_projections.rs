@@ -86,12 +86,11 @@ struct DependencyNode {
 }
 
 /// The dependency graph while it is built.
-#[derive(Default)]
 struct Graph {
     nodes: Vec<DependencyNode>,
-    scope_nodes: FastMap<ScopeId, usize>,
-    output_names: FastMap<ScopeId, Vec<String>>,
-    output_nodes: FastMap<ScopeId, Vec<usize>>,
+    scope_nodes: Vec<Option<usize>>,
+    output_names: Vec<Vec<String>>,
+    output_nodes: Vec<Vec<usize>>,
     /// Projection and scope expressions, mapped to the nodes which own their references.
     owners: FastMap<NodeId, usize>,
     /// Recursive references use a second scope for the same expression.
@@ -99,6 +98,21 @@ struct Graph {
 }
 
 impl Graph {
+    fn new(scope_count: usize) -> Self {
+        Self {
+            nodes: Vec::new(),
+            scope_nodes: vec![None; scope_count],
+            output_names: vec![Vec::new(); scope_count],
+            output_nodes: vec![Vec::new(); scope_count],
+            owners: FastMap::default(),
+            by_expression: FastMap::default(),
+        }
+    }
+
+    fn scope_node(&self, scope: ScopeId) -> Option<usize> {
+        self.scope_nodes.get(scope.0).copied().flatten()
+    }
+
     fn node(&mut self) -> usize {
         self.nodes.push(DependencyNode::default());
         self.nodes.len() - 1
@@ -112,15 +126,15 @@ impl Graph {
 
     /// The node of a scope and then those of its outputs.
     fn whole(&self, scope: ScopeId) -> Vec<usize> {
-        let mut nodes = vec![self.scope_nodes[&scope]];
-        nodes.extend(&self.output_nodes[&scope]);
+        let mut nodes = self.scope_node(scope).into_iter().collect::<Vec<_>>();
+        nodes.extend(&self.output_nodes[scope.0]);
         nodes
     }
 
     fn outputs_named(&self, scope: ScopeId, name: &str) -> Vec<usize> {
-        self.output_names[&scope]
+        self.output_names[scope.0]
             .iter()
-            .zip(&self.output_nodes[&scope])
+            .zip(&self.output_nodes[scope.0])
             .filter(|(known, _)| *known == name)
             .map(|(_, &node)| node)
             .collect()
@@ -277,7 +291,8 @@ pub(crate) fn projection_reachability_with_scopes(
         });
     }
 
-    let mut graph = Graph::default();
+    let scope_count = order.iter().map(|s| s.0 + 1).max().unwrap_or(0);
+    let mut graph = Graph::new(scope_count);
     let mut is_agg = HashMap::new();
     let mut group_by_ordinals = HashMap::new();
 
@@ -289,8 +304,10 @@ pub(crate) fn projection_reachability_with_scopes(
 
     for &scope in &order {
         let query = scopes[scope].expression;
-        let scope_node = graph.scope_nodes[&scope];
-        let outputs = graph.output_nodes[&scope].clone();
+        let Some(scope_node) = graph.scope_node(scope) else {
+            continue;
+        };
+        let outputs = graph.output_nodes[scope.0].clone();
         let order_by = ast.child(query, "order");
         let mut keep_all = ast.get(query, "distinct").truthy()
             || ast.is_any(query, &[Kind::Intersect, Kind::Except])
@@ -359,7 +376,7 @@ pub(crate) fn projection_reachability_with_scopes(
             .filter(|&scope| {
                 scopes[scope]
                     .parent
-                    .is_none_or(|parent| !graph.scope_nodes.contains_key(&parent))
+                    .is_none_or(|parent| graph.scope_node(parent).is_none())
             })
             .collect(),
     };
@@ -370,11 +387,13 @@ pub(crate) fn projection_reachability_with_scopes(
         let mut required = vec![false; graph.nodes.len()];
         let mut queued = vec![false; graph.nodes.len()];
         for root in roots {
-            let scope_node = graph.scope_nodes[&root];
+            let Some(scope_node) = graph.scope_node(root) else {
+                continue;
+            };
             required[scope_node] = true;
             queued[scope_node] = true;
             pending.push_back(scope_node);
-            for &output in &graph.output_nodes[&root] {
+            for &output in &graph.output_nodes[root.0] {
                 required[output] = true;
                 queued[output] = true;
                 pending.push_back(output);
@@ -394,7 +413,9 @@ pub(crate) fn projection_reachability_with_scopes(
         }
         let one = Bits::with(0);
         for &scope in &order {
-            let scope_node = graph.scope_nodes[&scope];
+            let Some(scope_node) = graph.scope_node(scope) else {
+                continue;
+            };
             live.insert(
                 scope,
                 if required[scope_node] {
@@ -403,7 +424,7 @@ pub(crate) fn projection_reachability_with_scopes(
                     Bits::default()
                 },
             );
-            let outputs = graph.output_nodes[&scope]
+            let outputs = graph.output_nodes[scope.0]
                 .iter()
                 .map(|&node| {
                     if required[node] {
@@ -417,9 +438,11 @@ pub(crate) fn projection_reachability_with_scopes(
         }
     } else {
         for root in roots {
-            let outputs = &graph.output_nodes[&root];
+            let Some(scope_node) = graph.scope_node(root) else {
+                continue;
+            };
+            let outputs = &graph.output_nodes[root.0];
             let all = Bits::first(outputs.len());
-            let scope_node = graph.scope_nodes[&root];
             pending.push_back(scope_node);
             for (i, &output) in outputs.iter().enumerate() {
                 graph.nodes[output].required_by = Bits::with(i);
@@ -453,12 +476,14 @@ pub(crate) fn projection_reachability_with_scopes(
             }
         }
         for &scope in &order {
-            let scope_node = graph.scope_nodes[&scope];
+            let Some(scope_node) = graph.scope_node(scope) else {
+                continue;
+            };
             live.insert(
                 scope,
                 std::mem::take(&mut graph.nodes[scope_node].required_by),
             );
-            let outputs = graph.output_nodes[&scope]
+            let outputs = graph.output_nodes[scope.0]
                 .iter()
                 .map(|&node| std::mem::take(&mut graph.nodes[node].required_by))
                 .collect();
@@ -491,16 +516,16 @@ fn register(ast: &mut Ast, scopes: &Scopes, graph: &mut Graph, scope: ScopeId) -
     }
     graph.by_expression.insert(query, scope);
     let scope_node = graph.node();
-    graph.scope_nodes.insert(scope, scope_node);
+    graph.scope_nodes[scope.0] = Some(scope_node);
     graph.owners.insert(query, scope_node);
 
     let names = if ast.is(query, Kind::SetOperation) {
         let [left, right] = scopes[scope].set_operation_scopes[..] else {
             return Err(optimize_error("set operation without two operands"));
         };
-        let mut names = graph.output_names[&left].clone();
+        let mut names = graph.output_names[left.0].clone();
         if ast.get(query, "by_name").truthy() {
-            names.extend(graph.output_names[&right].iter().cloned());
+            names.extend(graph.output_names[right.0].iter().cloned());
             let mut seen = FastSet::default();
             names.retain(|name| seen.insert(name.clone()));
         }
@@ -520,8 +545,8 @@ fn register(ast: &mut Ast, scopes: &Scopes, graph: &mut Graph, scope: ScopeId) -
             graph.owners.insert(s, output);
         }
     }
-    graph.output_names.insert(scope, names);
-    graph.output_nodes.insert(scope, outputs);
+    graph.output_names[scope.0] = names;
+    graph.output_nodes[scope.0] = outputs;
     Ok(())
 }
 
@@ -537,26 +562,33 @@ fn connect_set_operation(
     let [left, right] = scopes[scope].set_operation_scopes[..] else {
         return Err(optimize_error("set operation without two operands"));
     };
-    let branches = [graph.scope_nodes[&left], graph.scope_nodes[&right]];
-    graph.depend(graph.scope_nodes[&scope], &branches);
+    let (Some(scope_node), Some(left_node), Some(right_node)) = (
+        graph.scope_node(scope),
+        graph.scope_node(left),
+        graph.scope_node(right),
+    ) else {
+        return Err(optimize_error("set operation scope not registered"));
+    };
+    let branches = [left_node, right_node];
+    graph.depend(scope_node, &branches);
     let by_name = ast.get(query, "by_name").truthy();
     // Special modes need other column matching
     let keep_all = ast.get(query, "kind").truthy()
         || ast.get(query, "side").truthy()
         || (by_name && !scopes[scope].outer_columns.is_empty());
 
-    if !by_name && graph.output_nodes[&left].len() != graph.output_nodes[&right].len() {
+    if !by_name && graph.output_nodes[left.0].len() != graph.output_nodes[right.0].len() {
         let base = crate::dialects::Dialect::get_or_raise("")?;
         let sql = base.generate(ast, query, Default::default())?;
         return Err(SqlglotError::Optimize(format!(
             "Invalid set operation due to column mismatch: {sql}."
         )));
     }
-    let outputs = graph.output_nodes[&scope].clone();
+    let outputs = graph.output_nodes[scope.0].clone();
     for branch in [left, right] {
-        for (i, output) in graph.output_nodes[&branch].clone().into_iter().enumerate() {
+        for (i, output) in graph.output_nodes[branch.0].clone().into_iter().enumerate() {
             let targets = match by_name {
-                true => graph.outputs_named(scope, &graph.output_names[&branch][i]),
+                true => graph.outputs_named(scope, &graph.output_names[branch.0][i]),
                 false => outputs.get(i).copied().into_iter().collect(),
             };
             for target in targets {
@@ -578,8 +610,10 @@ fn connect_select(
 ) -> Res<bool> {
     let windows = nodes(ast, query, "windows");
     let implicit = has_implicit_grouping(ast, query);
-    let scope_node = graph.scope_nodes[&scope];
-    let outputs = graph.output_nodes[&scope].clone();
+    let Some(scope_node) = graph.scope_node(scope) else {
+        return Ok(false);
+    };
+    let outputs = graph.output_nodes[scope.0].clone();
     let mut first_aggregate = None;
     let mut non_aggregates = Vec::new();
     let mut has_grouping_key = false;
@@ -615,14 +649,18 @@ fn connect_sources(
     graph: &mut Graph,
     scope: ScopeId,
 ) -> Res<()> {
-    let scope_node = graph.scope_nodes[&scope];
+    let Some(scope_node) = graph.scope_node(scope) else {
+        return Ok(());
+    };
     for (name, reference) in scopes.references(ast, scope) {
         let Some(&Source::Scope(source)) = scopes[scope].sources.get(&name) else {
             continue;
         };
         let source = graph.source_scope(scopes, source);
-        graph.depend(scope_node, &[graph.scope_nodes[&source]]);
-        let outputs = graph.output_nodes[&source].clone();
+        if let Some(source_node) = graph.scope_node(source) {
+            graph.depend(scope_node, &[source_node]);
+        }
+        let outputs = graph.output_nodes[source.0].clone();
         let query = scopes[source].expression;
         let first = selects(ast, query)?.first().copied();
         let all = scopes
@@ -659,7 +697,7 @@ fn connect_sources(
         if let Some(&Source::Scope(source)) = scopes[scope].sources.get(key) {
             let source = graph.source_scope(scopes, source);
             let needed = match table.is_empty() {
-                true => graph.output_nodes[&source].clone(),
+                true => graph.output_nodes[source.0].clone(),
                 false => graph.outputs_named(source, ast.name(column)),
             };
             let owner = graph.owner(ast, column)?;
@@ -670,7 +708,7 @@ fn connect_sources(
     for column in scopes.collected(ast, scope).table_columns.clone() {
         if let Some(&Source::Scope(source)) = scopes[scope].sources.get(ast.name(column)) {
             let source = graph.source_scope(scopes, source);
-            let needed = graph.output_nodes[&source].clone();
+            let needed = graph.output_nodes[source.0].clone();
             let owner = graph.owner(ast, column)?;
             graph.depend(owner, &needed);
         }

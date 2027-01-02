@@ -2667,7 +2667,7 @@ impl<'a, 'l> Analysis<'a, 'l> {
             };
             // Which are keys is not known then: the positions after a `*` are not relied on
             if outputs.iter().any(Output::is_open) {
-                return outputs.sort_by_key(|o| !o.is_open());
+                return ferrosql_sql::helper::stable_partition(outputs, Output::is_open);
             }
             let using = using.iter().map(|&key| self.ast.name(key).to_owned());
             let names: Vec<String> = match natural {
@@ -2734,7 +2734,7 @@ impl<'a, 'l> Analysis<'a, 'l> {
                     };
                     ordered_keys.push((pos, at));
                 }
-                ordered_keys.sort_by_key(|&(pos, _)| pos);
+                ferrosql_sql::helper::insertion_sort_by(&mut ordered_keys, |a, b| a.0.cmp(&b.0));
                 keys = ordered_keys.into_iter().map(|(_, at)| at).collect();
             }
             shown.retain(|at| !keys.contains(at));
@@ -2814,15 +2814,21 @@ impl<'a, 'l> Analysis<'a, 'l> {
                 *star && using.contains_key(&o.name)
             });
             if !natural && !behind {
-                sides.sort_by_key(|o| *using.get(&o.name).unwrap_or(&using.len()));
+                let default = using.len();
+                ferrosql_sql::helper::insertion_sort_by(sides, |a, b| {
+                    using
+                        .get(&a.name)
+                        .unwrap_or(&default)
+                        .cmp(using.get(&b.name).unwrap_or(&default))
+                });
                 continue;
             }
             // Which are keys is not known then: the positions after a `*` are not relied on
             if sides.iter().any(Output::is_open) {
-                sides.sort_by_key(|o| !o.is_open());
+                ferrosql_sql::helper::stable_partition(sides, Output::is_open);
                 continue;
             }
-            sides.sort_by_cached_key(|o| !(right.contains(&o.name) && left(o)));
+            ferrosql_sql::helper::stable_partition(sides, |o| right.contains(&o.name) && left(o));
         }
     }
 }

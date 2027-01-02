@@ -37,6 +37,7 @@ impl Generator {
         }
     }
 
+    #[inline(never)]
     fn push_sql_inner(&mut self, id: NodeId, out: &mut String) -> Result<(), SqlglotError> {
         if self.options.pretty
             || self.user.is_some()
@@ -587,37 +588,57 @@ impl Generator {
     }
 
     fn push_group_fast(&mut self, id: NodeId, out: &mut String) -> Result<bool, SqlglotError> {
-        if self.flag(id, "totals")
-            || !self.ast.get(id, "grouping_sets").items().is_empty()
-            || !self.ast.get(id, "cube").items().is_empty()
-            || !self.ast.get(id, "rollup").items().is_empty()
-            || self.ast[id]
-                .parent
-                .is_some_and(|parent| self.ast.is(parent, Kind::Properties))
+        if self.ast[id]
+            .parent
+            .is_some_and(|parent| self.ast.is(parent, Kind::Properties))
         {
             return Ok(false);
         }
-        let items = self.ast.get(id, "expressions").items();
-        if items.len() > 16 {
-            return Ok(false);
-        }
+        let mut all = None;
         let mut nodes = [id; 16];
-        let mut count = 0;
-        for item in items {
-            let Some(node) = item.as_node() else {
-                return Ok(false);
-            };
-            if self.options.comments && !self.ast[node].comments.is_empty() {
-                return Ok(false);
+        let mut count = 0usize;
+        for (key, value) in self.ast[id].args.entries() {
+            match key.as_ref() {
+                "expressions" => match value {
+                    Value::None => {}
+                    Value::List(items) if items.len() <= nodes.len() => {
+                        for item in items {
+                            let Some(node) = item.as_node() else {
+                                return Ok(false);
+                            };
+                            if self.options.comments && !self.ast[node].comments.is_empty() {
+                                return Ok(false);
+                            }
+                            nodes[count] = node;
+                            count += 1;
+                        }
+                    }
+                    _ => return Ok(false),
+                },
+                "all" => match value {
+                    Value::Bool(b) => all = Some(*b),
+                    Value::None => {}
+                    _ => return Ok(false),
+                },
+                "totals" => {
+                    if value.truthy() {
+                        return Ok(false);
+                    }
+                }
+                "grouping_sets" | "cube" | "rollup" => {
+                    if !value.items().is_empty() {
+                        return Ok(false);
+                    }
+                }
+                _ if !value.is_none() => return Ok(false),
+                _ => {}
             }
-            nodes[count] = node;
-            count += 1;
         }
         self.reach("group_sql");
-        let op = match self.ast.get(id, "all") {
-            Value::Bool(true) => " GROUP BY ALL",
-            Value::Bool(false) => " GROUP BY DISTINCT",
-            _ => " GROUP BY",
+        let op = match all {
+            Some(true) => " GROUP BY ALL",
+            Some(false) => " GROUP BY DISTINCT",
+            None => " GROUP BY",
         };
         out.push_str(op);
         if count > 0 {

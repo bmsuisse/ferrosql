@@ -842,11 +842,11 @@ struct CachedTokenizer {
 }
 
 thread_local! {
-    static FAST_TOKENIZER: RefCell<[Option<CachedTokenizer>; 4]> =
+    static FAST_TOKENIZER: RefCell<[Option<Box<CachedTokenizer>>; 4]> =
         const { RefCell::new([None, None, None, None]) };
 }
 
-fn take_cached(spec: &str) -> Option<CachedTokenizer> {
+fn take_cached(spec: &str) -> Option<Box<CachedTokenizer>> {
     FAST_TOKENIZER.with(|cell| {
         let mut slots = cell.borrow_mut();
         let idx = slots
@@ -856,7 +856,7 @@ fn take_cached(spec: &str) -> Option<CachedTokenizer> {
     })
 }
 
-fn put_cached(cached: CachedTokenizer) {
+fn put_cached(cached: Box<CachedTokenizer>) {
     FAST_TOKENIZER.with(|cell| {
         let mut slots = cell.borrow_mut();
         if let Some(empty) = slots.iter().position(Option::is_none) {
@@ -869,7 +869,7 @@ fn put_cached(cached: CachedTokenizer) {
     });
 }
 
-fn build_cached(py: Python<'_>, spec: &str) -> PyResult<Option<CachedTokenizer>> {
+fn build_cached(py: Python<'_>, spec: &str) -> PyResult<Option<Box<CachedTokenizer>>> {
     let Ok(dialect) = Dialect::get_or_raise(spec) else {
         return Ok(None);
     };
@@ -877,10 +877,10 @@ fn build_cached(py: Python<'_>, spec: &str) -> PyResult<Option<CachedTokenizer>>
         return Ok(None);
     }
     let core = dialect.tokenizer_of(&dialect).map_err(|e| to_py(py, &e))?;
-    Ok(Some(CachedTokenizer {
+    Ok(Some(Box::new(CachedTokenizer {
         spec: dialect.data.name,
         core,
-    }))
+    })))
 }
 
 fn tokenize_cached(

@@ -1,7 +1,6 @@
 //! Portable safe `u64` SWAR byte scanners and flat open-addressed keyword lookup for `plain.rs`.
 
 use crate::tokens::TokenType;
-use crate::trie::FastMap;
 
 const HIGH: u64 = 0x8080_8080_8080_8080;
 const SPACE_WORD: u64 = 0x2020_2020_2020_2020;
@@ -155,17 +154,17 @@ pub(crate) struct Words {
 }
 
 impl Words {
-    pub(crate) fn from_map(map: FastMap<u128, Word>) -> Self {
-        if map.is_empty() {
+    pub(crate) fn from_entries(entries: Vec<(u128, Word)>) -> Self {
+        if entries.is_empty() {
             return Self::default();
         }
-        let size = (map.len() * 2).next_power_of_two().max(16);
+        let size = (entries.len() * 2).next_power_of_two().max(16);
         let mask = size - 1;
         let mut slots = vec![u16::MAX; size];
-        let mut entries = Vec::with_capacity(map.len());
-        for (key, word) in map {
-            let idx = entries.len() as u16;
-            entries.push((key, word));
+        let mut stored = Vec::with_capacity(entries.len());
+        for (key, word) in entries {
+            let idx = stored.len() as u16;
+            stored.push((key, word));
             let mut slot = hash_u128(key) & mask;
             while slots[slot] != u16::MAX {
                 slot = (slot + 1) & mask;
@@ -174,7 +173,7 @@ impl Words {
         }
         Self {
             slots,
-            entries,
+            entries: stored,
             mask,
         }
     }

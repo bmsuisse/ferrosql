@@ -12,7 +12,7 @@ use crate::tokenizer_core::{
     TokenizerCore, TokenizerTables,
 };
 use crate::tokens::{Text, Token, TokenType};
-use crate::trie::{FastMap, FastSet, Trie};
+use crate::trie::Trie;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Class {
@@ -45,13 +45,13 @@ pub(crate) struct Plain {
     standard_word_bytes: bool,
     words: Words,
     first_len_mask: [u32; 32],
-    long_words: FastMap<String, Word>,
+    long_words: Vec<(String, Word)>,
     long_lengths: u64,
-    word_pairs: FastMap<(u128, u128), WordPair>,
-    word_pair_prefixes: FastSet<(u128, u128)>,
-    pairs: FastMap<u16, Pair>,
-    triples: FastMap<u32, Pair>,
-    numeric_suffixes: FastMap<u16, TokenType>,
+    word_pairs: Vec<((u128, u128), WordPair)>,
+    word_pair_prefixes: Vec<(u128, u128)>,
+    pairs: Vec<(u16, Pair)>,
+    triples: Vec<(u32, Pair)>,
+    numeric_suffixes: Vec<(u16, TokenType)>,
     longest: usize,
     follow: [u128; 128],
     ends: [bool; 256],
@@ -88,6 +88,19 @@ fn pack_suffix(bytes: &[u8]) -> Option<u16> {
     }
 }
 
+fn upsert_sorted<K: Ord, V>(vec: &mut Vec<(K, V)>, key: K, val: V) {
+    match vec.binary_search_by(|(k, _)| k.cmp(&key)) {
+        Ok(idx) => vec[idx].1 = val,
+        Err(idx) => vec.insert(idx, (key, val)),
+    }
+}
+
+fn insert_sorted<K: Ord>(vec: &mut Vec<K>, key: K) {
+    if let Err(idx) = vec.binary_search(&key) {
+        vec.insert(idx, key);
+    }
+}
+
 impl Default for Plain {
     fn default() -> Self {
         Self {
@@ -96,13 +109,13 @@ impl Default for Plain {
             standard_word_bytes: false,
             words: Words::default(),
             first_len_mask: [0; 32],
-            long_words: FastMap::default(),
+            long_words: Vec::new(),
             long_lengths: 0,
-            word_pairs: FastMap::default(),
-            word_pair_prefixes: FastSet::default(),
-            pairs: FastMap::default(),
-            triples: FastMap::default(),
-            numeric_suffixes: FastMap::default(),
+            word_pairs: Vec::new(),
+            word_pair_prefixes: Vec::new(),
+            pairs: Vec::new(),
+            triples: Vec::new(),
+            numeric_suffixes: Vec::new(),
             longest: 0,
             follow: [0; 128],
             ends: [false; 256],
@@ -179,8 +192,8 @@ impl Plain {
                 && !core.format_strings.contains_key(s0)
         };
 
-        let mut pairs = FastMap::default();
-        let mut triples = FastMap::default();
+        let mut pairs = Vec::new();
+        let mut triples = Vec::new();
         for (keyword, &token_type) in &core.keywords {
             if is_special_kw(keyword, token_type) {
                 continue;
@@ -202,7 +215,8 @@ impl Plain {
                     else {
                         continue;
                     };
-                    pairs.insert(
+                    upsert_sorted(
+                        &mut pairs,
                         u16::from_le_bytes([b0, b1]),
                         Pair {
                             token_type,
@@ -229,7 +243,8 @@ impl Plain {
                     else {
                         continue;
                     };
-                    triples.insert(
+                    upsert_sorted(
+                        &mut triples,
                         u32::from_le_bytes([b0, b1, b2, 0]),
                         Pair {
                             token_type,
@@ -275,24 +290,24 @@ impl Plain {
             }
         }
 
-        let mut numeric_suffixes = FastMap::default();
+        let mut numeric_suffixes = Vec::new();
         for (suf, name) in &core.numeric_literals {
             if let (Some(key), Some(&tt)) = (pack_suffix(suf.as_bytes()), core.keywords.get(name)) {
-                numeric_suffixes.insert(key, tt);
+                upsert_sorted(&mut numeric_suffixes, key, tt);
             }
         }
 
-        let mut words_map = FastMap::default();
+        let mut words_map = Vec::new();
         let mut found = Self {
             class,
             is_word_byte,
             standard_word_bytes,
             words: Words::default(),
             first_len_mask: [0; 32],
-            long_words: FastMap::default(),
+            long_words: Vec::new(),
             long_lengths: 0,
-            word_pairs: FastMap::default(),
-            word_pair_prefixes: FastSet::default(),
+            word_pairs: Vec::new(),
+            word_pair_prefixes: Vec::new(),
             pairs,
             triples,
             numeric_suffixes,
@@ -336,9 +351,10 @@ impl Plain {
                     if ok && node.terminal && node.children.keys().all(char::is_ascii) {
                         let pair_key = (pack(w1.as_bytes()), pack(w2.as_bytes()));
                         if !node.children.is_empty() {
-                            found.word_pair_prefixes.insert(pair_key);
+                            insert_sorted(&mut found.word_pair_prefixes, pair_key);
                         }
-                        found.word_pairs.insert(
+                        upsert_sorted(
+                            &mut found.word_pairs,
                             pair_key,
                             WordPair {
                                 token_type,
@@ -347,15 +363,17 @@ impl Plain {
                             },
                         );
                     } else {
-                        found
-                            .word_pair_prefixes
-                            .insert((pack(w1.as_bytes()), pack(w2.as_bytes())));
+                        insert_sorted(
+                            &mut found.word_pair_prefixes,
+                            (pack(w1.as_bytes()), pack(w2.as_bytes())),
+                        );
                     }
                 } else if !w2.contains(' ') {
                     if w1.len() <= 16 && w2.len() <= 16 && found.is_word(w2) {
-                        found
-                            .word_pair_prefixes
-                            .insert((pack(w1.as_bytes()), pack(w2.as_bytes())));
+                        insert_sorted(
+                            &mut found.word_pair_prefixes,
+                            (pack(w1.as_bytes()), pack(w2.as_bytes())),
+                        );
                     } else {
                         found.word_mut(&mut words_map, w1).special = true;
                     }
@@ -371,14 +389,15 @@ impl Plain {
                 && found.is_word(w1)
                 && found.is_word(w2)
             {
-                found
-                    .word_pair_prefixes
-                    .insert((pack(w1.as_bytes()), pack(w2.as_bytes())));
+                insert_sorted(
+                    &mut found.word_pair_prefixes,
+                    (pack(w1.as_bytes()), pack(w2.as_bytes())),
+                );
             }
         }
         found.follow_words(&mut words_map, &core.keyword_trie, &mut String::new());
         let mut first_len_mask = [0u32; 32];
-        for &key in words_map.keys() {
+        for &(key, _) in &words_map {
             let key_bytes = key.to_le_bytes();
             let len = key_bytes.iter().rposition(|&b| b != 0).map_or(0, |i| i + 1);
             if (1..=16).contains(&len) {
@@ -386,7 +405,7 @@ impl Plain {
             }
         }
         found.first_len_mask = first_len_mask;
-        found.words = Words::from_map(words_map);
+        found.words = Words::from_entries(words_map);
         found
     }
 
@@ -395,33 +414,51 @@ impl Plain {
             .all(|byte| matches!(self.class[usize::from(byte)], Class::Word | Class::Digit))
     }
 
-    fn word_mut<'a>(&'a mut self, map: &'a mut FastMap<u128, Word>, text: &str) -> &'a mut Word {
+    fn word_mut<'a>(&'a mut self, map: &'a mut Vec<(u128, Word)>, text: &str) -> &'a mut Word {
         self.longest = self.longest.max(text.len());
         if text.len() <= 16 {
-            return map.entry(pack(text.as_bytes())).or_insert(Word {
-                token_type: TokenType::VAR,
-                special: false,
-                follow: 0,
-            });
+            let key = pack(text.as_bytes());
+            if let Some(idx) = map.iter().position(|(k, _)| *k == key) {
+                return &mut map[idx].1;
+            }
+            map.push((
+                key,
+                Word {
+                    token_type: TokenType::VAR,
+                    special: false,
+                    follow: 0,
+                },
+            ));
+            let last = map.len() - 1;
+            return &mut map[last].1;
         }
         if text.len() < 64 {
             self.long_lengths |= 1u64 << text.len();
         }
-        self.long_words
-            .entry(text.to_ascii_uppercase())
-            .or_insert(Word {
-                token_type: TokenType::VAR,
-                special: false,
-                follow: 0,
-            })
+        let upper = text.to_ascii_uppercase();
+        match self
+            .long_words
+            .binary_search_by(|(k, _)| k.as_str().cmp(upper.as_str()))
+        {
+            Ok(idx) => &mut self.long_words[idx].1,
+            Err(idx) => {
+                self.long_words.insert(
+                    idx,
+                    (
+                        upper,
+                        Word {
+                            token_type: TokenType::VAR,
+                            special: false,
+                            follow: 0,
+                        },
+                    ),
+                );
+                &mut self.long_words[idx].1
+            }
+        }
     }
 
-    fn follow_words(
-        &mut self,
-        map: &mut FastMap<u128, Word>,
-        trie: &Trie<char>,
-        word: &mut String,
-    ) {
+    fn follow_words(&mut self, map: &mut Vec<(u128, Word)>, trie: &Trie<char>, word: &mut String) {
         for (&c, next) in &trie.children {
             if self.is_word(c.encode_utf8(&mut [0; 4])) {
                 word.push(c);
@@ -432,6 +469,112 @@ impl Plain {
                 self.word_mut(map, word).follow |= bit;
             }
         }
+    }
+
+    #[inline]
+    fn is_end(&self, bytes: &[u8], at: usize) -> bool {
+        bytes
+            .get(at)
+            .is_none_or(|&byte| self.ends[usize::from(byte)])
+    }
+
+    fn scan_word_pair(
+        &self,
+        bytes: &[u8],
+        at: usize,
+        p1: u128,
+        word: &Word,
+    ) -> Option<(usize, TokenType, Option<Text>)> {
+        let mut ws = at;
+        while let Some(&b) = bytes.get(ws) {
+            match b {
+                b' ' | b'\t' | b'\n' | b'\r' => ws += 1,
+                _ => break,
+            }
+        }
+        let w2_start = ws;
+        let w2_end = self.word_end(bytes, w2_start);
+        let w2_len = w2_end - w2_start;
+        if w2_len == 0 || w2_len > 16 || !self.is_end(bytes, w2_end) {
+            return None;
+        }
+        let pair_key = (p1, pack(&bytes[w2_start..w2_end]));
+        let has_prefix = self.word_pair_prefixes.binary_search(&pair_key).is_ok();
+        if let Some(wp) = self
+            .word_pairs
+            .binary_search_by_key(&pair_key, |(k, _)| *k)
+            .ok()
+            .map(|i| &self.word_pairs[i].1)
+        {
+            if wp.follow & bit(bytes, w2_end) != 0 || has_prefix {
+                return None;
+            }
+            Some((w2_end, wp.token_type, Some(wp.upper.clone())))
+        } else if !has_prefix && (word.follow & !(1 << b' ')) == 0 {
+            Some((at, word.token_type, None))
+        } else {
+            None
+        }
+    }
+
+    fn scan_dash_comment(&self, bytes: &[u8], start: usize) -> Option<usize> {
+        if self.dash_comment_requires_boundary
+            && let Some(&b2) = bytes.get(start + 2)
+            && !(matches!(b2, b' ' | b'\t' | b'\n' | b'\r' | 0x0B | 0x0C | 0x1C..=0x1F)
+                || b2 < 32
+                || b2 == 127)
+        {
+            return None;
+        }
+        match find_comment_stop_swar(&bytes[start + 2..], self.comments_terminate_at_newline_only) {
+            Some(off) if bytes[start + 2 + off] >= 128 => None,
+            Some(off) => Some(start + 2 + off),
+            None => Some(bytes.len()),
+        }
+    }
+
+    fn scan_block_comment(&self, bytes: &[u8], start: usize) -> Option<usize> {
+        let mut end = start + 2;
+        loop {
+            let off = find_block_comment_stop_swar(&bytes[end..])?;
+            end += off;
+            let b = bytes[end];
+            if b >= 128 || b == b'\n' || b == b'\r' {
+                return None;
+            }
+            if b == b'*' && bytes.get(end + 1) == Some(&b'/') {
+                return Some(end);
+            }
+            if self.nested_comments && b == b'/' && bytes.get(end + 1) == Some(&b'*') {
+                return None;
+            }
+            end += 1;
+        }
+    }
+
+    fn scan_multi_sym(&self, bytes: &[u8], start: usize) -> Option<(usize, TokenType)> {
+        let b0 = bytes[start];
+        if let (Some(&b1), Some(&b2)) = (bytes.get(start + 1), bytes.get(start + 2))
+            && let Some(triple) = self
+                .triples
+                .binary_search_by_key(&u32::from_le_bytes([b0, b1, b2, 0]), |(k, _)| *k)
+                .ok()
+                .map(|i| &self.triples[i].1)
+            && triple.follow & bit(bytes, start + 3) == 0
+        {
+            return Some((start + 3, triple.token_type));
+        }
+        if let Some(&b1) = bytes.get(start + 1)
+            && let Some(pair) = self
+                .pairs
+                .binary_search_by_key(&u16::from_le_bytes([b0, b1]), |(k, _)| *k)
+                .ok()
+                .map(|i| &self.pairs[i].1)
+            && pair.follow & bit(bytes, start + 2) == 0
+        {
+            return Some((start + 2, pair.token_type));
+        }
+        None
     }
 
     #[inline]
@@ -652,6 +795,12 @@ impl PlainSink for SpanTokens {
     }
 }
 
+struct ScannedDigit {
+    end_at: usize,
+    override_text: Option<Text>,
+    extra: Option<(TokenType, usize, usize)>,
+}
+
 impl TokenizerCore {
     /// Adds the tokens up to the first one that is special, and stops at the end of a token.
     pub(crate) fn _scan_plain(&mut self) {
@@ -668,6 +817,154 @@ impl TokenizerCore {
 
     pub(crate) fn _scan_plain_spans(&mut self, sql: &str, out: &mut SpanTokens) {
         self.scan_plain_into(sql, out);
+    }
+
+    #[inline(never)]
+    fn scan_plain_digit(
+        &self,
+        sql: &str,
+        bytes: &[u8],
+        start: usize,
+        parameter: bool,
+    ) -> Option<ScannedDigit> {
+        let plain = &self.tables.plain;
+        let mut at = start;
+        let mut has_underscore = false;
+        let mut had_decimal = false;
+        let mut extra_tokens = None;
+        let underscore_ok = self.tables.numbers_can_be_underscore_separated;
+        loop {
+            while at < bytes.len() && bytes[at].is_ascii_digit() {
+                at += 1;
+            }
+            if underscore_ok
+                && bytes.get(at) == Some(&b'_')
+                && bytes.get(at + 1).is_some_and(u8::is_ascii_digit)
+            {
+                has_underscore = true;
+                at += 1;
+                continue;
+            }
+            break;
+        }
+        if bytes.get(at) == Some(&b'.') {
+            let dot = at;
+            at += 1;
+            if parameter || !self.tables.numbers_can_have_decimals {
+                return None;
+            }
+            had_decimal = true;
+            loop {
+                while at < bytes.len() && bytes[at].is_ascii_digit() {
+                    at += 1;
+                }
+                if underscore_ok
+                    && at > dot + 1
+                    && bytes.get(at) == Some(&b'_')
+                    && bytes.get(at + 1).is_some_and(u8::is_ascii_digit)
+                {
+                    has_underscore = true;
+                    at += 1;
+                    continue;
+                }
+                break;
+            }
+            if at == dot + 1
+                && (bytes.get(at) == Some(&b'.')
+                    || (!plain.is_end(bytes, at) && !matches!(bytes.get(at), Some(b'e' | b'E'))))
+            {
+                return None;
+            }
+        }
+        if matches!(bytes.get(at), Some(b'e' | b'E'))
+            && !parameter
+            && !(underscore_ok && bytes.get(at + 1) == Some(&b'_'))
+        {
+            let mut exp = at + 1;
+            if matches!(bytes.get(exp), Some(b'+' | b'-'))
+                && bytes.get(exp + 1).is_some_and(u8::is_ascii_digit)
+            {
+                exp += 1;
+            }
+            let digits_start = exp;
+            while exp < bytes.len() && bytes[exp].is_ascii_digit() {
+                exp += 1;
+            }
+            if exp == digits_start
+                || (underscore_ok && bytes.get(exp) == Some(&b'_'))
+                || (!had_decimal && bytes.get(exp) == Some(&b'.'))
+            {
+                return None;
+            }
+            at = exp;
+        }
+        let num_end = at;
+        if !plain.numeric_suffixes.is_empty()
+            && let Some(&b) = bytes.get(at)
+            && b.is_ascii_alphabetic()
+        {
+            let mut suf_end = at + 1;
+            while suf_end < bytes.len() && bytes[suf_end].is_ascii_alphanumeric() {
+                suf_end += 1;
+            }
+            if plain.is_end(bytes, suf_end)
+                && let Some(key) = pack_suffix(&bytes[at..suf_end])
+                && let Some(suffix_tt) = plain
+                    .numeric_suffixes
+                    .binary_search_by_key(&key, |(k, _)| *k)
+                    .ok()
+                    .map(|i| plain.numeric_suffixes[i].1)
+            {
+                extra_tokens = Some((suffix_tt, at, suf_end));
+            } else {
+                return None;
+            }
+        } else if !plain.is_end(bytes, at) {
+            return None;
+        }
+        let override_text = if has_underscore {
+            let mut stripped = String::with_capacity(num_end - start);
+            for &b in &bytes[start..num_end] {
+                if b != b'_' {
+                    stripped.push(char::from(b));
+                }
+            }
+            Some(Text::from(stripped))
+        } else if extra_tokens.is_some() {
+            Some(Text::from(&sql[start..num_end]))
+        } else {
+            None
+        };
+        let end_at = extra_tokens.map_or(num_end, |(_, _, suf_end)| suf_end);
+        Some(ScannedDigit {
+            end_at,
+            override_text,
+            extra: extra_tokens,
+        })
+    }
+
+    #[inline(never)]
+    fn merge_commented_keyword(
+        &self,
+        sql: &str,
+        prev_tt: TokenType,
+        prev_start: usize,
+        prev_end: usize,
+        start: usize,
+        at: usize,
+    ) -> Option<(TokenType, Text)> {
+        if self.tables.commands.contains(&prev_tt) {
+            return None;
+        }
+        let prev_text = sql.get(prev_start..=prev_end)?;
+        let raw_curr = &sql[start..at];
+        let mut merged = String::with_capacity(prev_text.len() + 1 + raw_curr.len());
+        merged.push_str(prev_text);
+        merged.push(' ');
+        merged.push_str(raw_curr);
+        merged.make_ascii_uppercase();
+        let &kt = self.tables.keywords.get(&merged)?;
+        Some((kt, merged.into()))
     }
 
     fn scan_plain_into<S: PlainSink>(&mut self, sql: &str, sink: &mut S) {
@@ -759,9 +1056,13 @@ impl TokenizerCore {
                             for (dst, &src) in buf[..len].iter_mut().zip(word_bytes) {
                                 *dst = src.to_ascii_uppercase();
                             }
-                            std::str::from_utf8(&buf[..len])
-                                .ok()
-                                .and_then(|s| plain.long_words.get(s))
+                            std::str::from_utf8(&buf[..len]).ok().and_then(|s| {
+                                plain
+                                    .long_words
+                                    .binary_search_by(|(k, _)| k.as_str().cmp(s))
+                                    .ok()
+                                    .map(|i| &plain.long_words[i].1)
+                            })
                         }
                         _ => break,
                     };
@@ -773,37 +1074,11 @@ impl TokenizerCore {
                                 && len <= 16
                                 && !has_comment
                                 && !prev_has_comment
+                                && let Some((new_at, tt, text)) =
+                                    plain.scan_word_pair(bytes, at, p1, word)
                             {
-                                let mut ws = at;
-                                while let Some(&b) = bytes.get(ws) {
-                                    match b {
-                                        b' ' | b'\t' | b'\n' | b'\r' => ws += 1,
-                                        _ => break,
-                                    }
-                                }
-                                let w2_start = ws;
-                                let w2_end = plain.word_end(bytes, w2_start);
-                                let w2_len = w2_end - w2_start;
-                                if w2_len > 0 && w2_len <= 16 && ends(w2_end) {
-                                    let pair_key = (p1, pack(&bytes[w2_start..w2_end]));
-                                    if let Some(wp) = plain.word_pairs.get(&pair_key) {
-                                        if wp.follow & bit(bytes, w2_end) != 0
-                                            || plain.word_pair_prefixes.contains(&pair_key)
-                                        {
-                                            break;
-                                        }
-                                        at = w2_end;
-                                        (wp.token_type, Some(wp.upper.clone()))
-                                    } else if !plain.word_pair_prefixes.contains(&pair_key)
-                                        && (word.follow & !(1 << b' ')) == 0
-                                    {
-                                        (word.token_type, None)
-                                    } else {
-                                        break;
-                                    }
-                                } else {
-                                    break;
-                                }
+                                at = new_at;
+                                (tt, text)
                             } else {
                                 break;
                             }
@@ -815,108 +1090,16 @@ impl TokenizerCore {
                     }
                 }
                 Class::Digit => {
-                    let mut has_underscore = false;
-                    let mut had_decimal = false;
-                    let underscore_ok = self.tables.numbers_can_be_underscore_separated;
-                    loop {
-                        while at < bytes.len() && bytes[at].is_ascii_digit() {
-                            at += 1;
-                        }
-                        if underscore_ok
-                            && bytes.get(at) == Some(&b'_')
-                            && bytes.get(at + 1).is_some_and(u8::is_ascii_digit)
-                        {
-                            has_underscore = true;
-                            at += 1;
-                            continue;
-                        }
+                    let Some(ScannedDigit {
+                        end_at,
+                        override_text,
+                        extra,
+                    }) = self.scan_plain_digit(sql, bytes, start, parameter)
+                    else {
                         break;
-                    }
-                    if bytes.get(at) == Some(&b'.') {
-                        let dot = at;
-                        at += 1;
-                        if parameter || !self.tables.numbers_can_have_decimals {
-                            break;
-                        }
-                        had_decimal = true;
-                        loop {
-                            while at < bytes.len() && bytes[at].is_ascii_digit() {
-                                at += 1;
-                            }
-                            if underscore_ok
-                                && at > dot + 1
-                                && bytes.get(at) == Some(&b'_')
-                                && bytes.get(at + 1).is_some_and(u8::is_ascii_digit)
-                            {
-                                has_underscore = true;
-                                at += 1;
-                                continue;
-                            }
-                            break;
-                        }
-                        if at == dot + 1
-                            && (bytes.get(at) == Some(&b'.')
-                                || (!ends(at) && !matches!(bytes.get(at), Some(b'e' | b'E'))))
-                        {
-                            break;
-                        }
-                    }
-                    if matches!(bytes.get(at), Some(b'e' | b'E'))
-                        && !parameter
-                        && !(underscore_ok && bytes.get(at + 1) == Some(&b'_'))
-                    {
-                        let mut exp = at + 1;
-                        if matches!(bytes.get(exp), Some(b'+' | b'-'))
-                            && bytes.get(exp + 1).is_some_and(u8::is_ascii_digit)
-                        {
-                            exp += 1;
-                        }
-                        let digits_start = exp;
-                        while exp < bytes.len() && bytes[exp].is_ascii_digit() {
-                            exp += 1;
-                        }
-                        if exp == digits_start
-                            || (underscore_ok && bytes.get(exp) == Some(&b'_'))
-                            || (!had_decimal && bytes.get(exp) == Some(&b'.'))
-                        {
-                            break;
-                        }
-                        at = exp;
-                    }
-                    let num_end = at;
-                    if !plain.numeric_suffixes.is_empty()
-                        && let Some(&b) = bytes.get(at)
-                        && b.is_ascii_alphabetic()
-                    {
-                        let mut suf_end = at + 1;
-                        while suf_end < bytes.len() && bytes[suf_end].is_ascii_alphanumeric() {
-                            suf_end += 1;
-                        }
-                        if ends(suf_end)
-                            && let Some(key) = pack_suffix(&bytes[at..suf_end])
-                            && let Some(&suffix_tt) = plain.numeric_suffixes.get(&key)
-                        {
-                            extra_tokens = Some((suffix_tt, at, suf_end));
-                        } else {
-                            break;
-                        }
-                    } else if !ends(at) {
-                        break;
-                    }
-                    let override_text = if has_underscore {
-                        let mut stripped = String::with_capacity(num_end - start);
-                        for &b in &bytes[start..num_end] {
-                            if b != b'_' {
-                                stripped.push(char::from(b));
-                            }
-                        }
-                        Some(Text::from(stripped))
-                    } else if extra_tokens.is_some() {
-                        Some(Text::from(&sql[start..num_end]))
-                    } else {
-                        None
                     };
-                    at = extra_tokens.map_or(num_end, |(_, _, suf_end)| suf_end);
+                    at = end_at;
+                    extra_tokens = extra;
                     (TokenType::NUMBER, override_text)
                 }
                 Class::Single(token_type) => {
@@ -927,23 +1110,8 @@ impl TokenizerCore {
                     at += 1;
                     if plain.follow[usize::from(b0)] & bit(bytes, at) != 0 {
                         if b0 == b'-' && bytes.get(at) == Some(&b'-') && plain.dash_comment {
-                            if plain.dash_comment_requires_boundary
-                                && let Some(&b2) = bytes.get(start + 2)
-                                && !(matches!(
-                                    b2,
-                                    b' ' | b'\t' | b'\n' | b'\r' | 0x0B | 0x0C | 0x1C..=0x1F
-                                ) || b2 < 32
-                                    || b2 == 127)
-                            {
-                                break;
-                            }
-                            let end = match find_comment_stop_swar(
-                                &bytes[start + 2..],
-                                plain.comments_terminate_at_newline_only,
-                            ) {
-                                Some(off) if bytes[start + 2 + off] >= 128 => break 'scan,
-                                Some(off) => start + 2 + off,
-                                None => bytes.len(),
+                            let Some(end) = plain.scan_dash_comment(bytes, start) else {
+                                break 'scan;
                             };
                             let comment = sql[start + 2..end].to_owned();
                             flags |= TOKEN_FLAG_HAS_COMMENTS;
@@ -963,26 +1131,8 @@ impl TokenizerCore {
                             && let Some(bc_follow) = plain.block_comment_follow
                             && bc_follow & bit(bytes, start + 2) == 0
                         {
-                            let mut end = start + 2;
-                            let found_close = loop {
-                                let Some(off) = find_block_comment_stop_swar(&bytes[end..]) else {
-                                    break 'scan;
-                                };
-                                end += off;
-                                let b = bytes[end];
-                                if b >= 128 || b == b'\n' || b == b'\r' {
-                                    break 'scan;
-                                }
-                                if b == b'*' && bytes.get(end + 1) == Some(&b'/') {
-                                    break end;
-                                }
-                                if plain.nested_comments
-                                    && b == b'/'
-                                    && bytes.get(end + 1) == Some(&b'*')
-                                {
-                                    break 'scan;
-                                }
-                                end += 1;
+                            let Some(found_close) = plain.scan_block_comment(bytes, start) else {
+                                break 'scan;
                             };
                             let comment = sql[start + 2..found_close].to_owned();
                             flags |= TOKEN_FLAG_HAS_COMMENTS;
@@ -997,22 +1147,11 @@ impl TokenizerCore {
                             done = Some((at, line, at.wrapping_sub(line_start)));
                             continue;
                         }
-                        if let (Some(&b1), Some(&b2)) = (bytes.get(at), bytes.get(at + 1))
-                            && let Some(triple) =
-                                plain.triples.get(&u32::from_le_bytes([b0, b1, b2, 0]))
-                            && triple.follow & bit(bytes, start + 3) == 0
-                        {
-                            at = start + 3;
-                            (triple.token_type, None)
-                        } else if let Some(&b1) = bytes.get(at)
-                            && let Some(pair) = plain.pairs.get(&u16::from_le_bytes([b0, b1]))
-                            && pair.follow & bit(bytes, start + 2) == 0
-                        {
-                            at = start + 2;
-                            (pair.token_type, None)
-                        } else {
+                        let Some((new_at, tt)) = plain.scan_multi_sym(bytes, start) else {
                             break;
-                        }
+                        };
+                        at = new_at;
+                        (tt, None)
                     } else {
                         (token_type, None)
                     }
@@ -1032,26 +1171,14 @@ impl TokenizerCore {
                     (token_type, None)
                 }
                 Class::Special => {
-                    let b0 = bytes[start];
-                    if b0 == b'|' {
+                    if bytes[start] == b'|' {
                         flags |= TOKEN_FLAG_HAS_PIPE;
                     }
-                    if let (Some(&b1), Some(&b2)) = (bytes.get(start + 1), bytes.get(start + 2))
-                        && let Some(triple) =
-                            plain.triples.get(&u32::from_le_bytes([b0, b1, b2, 0]))
-                        && triple.follow & bit(bytes, start + 3) == 0
-                    {
-                        at = start + 3;
-                        (triple.token_type, None)
-                    } else if let Some(&b1) = bytes.get(start + 1)
-                        && let Some(pair) = plain.pairs.get(&u16::from_le_bytes([b0, b1]))
-                        && pair.follow & bit(bytes, start + 2) == 0
-                    {
-                        at = start + 2;
-                        (pair.token_type, None)
-                    } else {
+                    let Some((new_at, tt)) = plain.scan_multi_sym(bytes, start) else {
                         break;
-                    }
+                    };
+                    at = new_at;
+                    (tt, None)
                 }
             };
             let mut token_type = token_type;
@@ -1068,26 +1195,17 @@ impl TokenizerCore {
                     has_comment = false;
                 }
                 if let Some((prev_tt, prev_start, prev_end, _)) = sink.last_token_info(sql)
-                    && !self.tables.commands.contains(&prev_tt)
-                    && let Some(prev_text) = sql.get(prev_start..=prev_end)
+                    && let Some((kt, merged)) =
+                        self.merge_commented_keyword(sql, prev_tt, prev_start, prev_end, start, at)
+                    && let Some((pop_start, mut prev_comments)) = sink.pop_last_comments()
                 {
-                    let raw_curr = &sql[start..at];
-                    let mut merged = String::with_capacity(prev_text.len() + 1 + raw_curr.len());
-                    merged.push_str(prev_text);
-                    merged.push(' ');
-                    merged.push_str(raw_curr);
-                    merged.make_ascii_uppercase();
-                    if let Some(&kt) = self.tables.keywords.get(&merged)
-                        && let Some((pop_start, mut prev_comments)) = sink.pop_last_comments()
-                    {
-                        prev_comments.extend(std::mem::take(&mut self._comments));
-                        self._comments = prev_comments;
-                        has_comment = !self._comments.is_empty();
-                        token_start = pop_start;
-                        token_type = kt;
-                        token_override = Some(merged.into());
-                        token_quoted = false;
-                    }
+                    prev_comments.extend(std::mem::take(&mut self._comments));
+                    self._comments = prev_comments;
+                    has_comment = !self._comments.is_empty();
+                    token_start = pop_start;
+                    token_type = kt;
+                    token_override = Some(merged);
+                    token_quoted = false;
                 }
                 if has_comment {
                     has_comment = false;

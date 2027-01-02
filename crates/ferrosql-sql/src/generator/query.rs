@@ -215,25 +215,31 @@ impl Generator {
             }
         }
         if !all_nodes {
-            self.reach("table_parts");
-            let base = out.len();
-            for key in ["catalog", "db", "this"] {
-                if let Some(child) = self.ast.child(id, key) {
-                    if out.len() > base {
-                        out.push('.');
-                    }
-                    self.push_sql(child, out)?;
-                } else if !self.ast.get(id, key).is_none() {
-                    let part = self.sql_key(id, key)?;
-                    if out.len() > base {
-                        out.push('.');
-                    }
-                    out.push_str(&part);
-                }
-            }
-            return Ok(());
+            return self.push_table_parts_slow(id, out);
         }
         self.push_table_part_nodes(catalog, db, this, out)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn push_table_parts_slow(&mut self, id: NodeId, out: &mut String) -> Result<(), SqlglotError> {
+        self.reach("table_parts");
+        let base = out.len();
+        for key in ["catalog", "db", "this"] {
+            if let Some(child) = self.ast.child(id, key) {
+                if out.len() > base {
+                    out.push('.');
+                }
+                self.push_sql(child, out)?;
+            } else if !self.ast.get(id, key).is_none() {
+                let part = self.sql_key(id, key)?;
+                if out.len() > base {
+                    out.push('.');
+                }
+                out.push_str(&part);
+            }
+        }
+        Ok(())
     }
 
     fn push_table_part_nodes(
@@ -672,46 +678,7 @@ impl Generator {
                 }
             }
         }
-        if self.flag(id, "with_")
-            || !self.ast.get(id, "exclude").items().is_empty()
-            || (!self.flags.supports_select_into && self.ast.child(id, "into").is_some())
-            || (self.flags.limit_is_top
-                && self
-                    .ast
-                    .child(id, "limit")
-                    .is_some_and(|l| self.ast.is(l, Kind::Limit)))
-            || !self.ast.get(id, "kind").is_none()
-            || !self.ast.get(id, "operation_modifiers").items().is_empty()
-            || self.ast.child(id, "hint").is_some()
-        {
-            return Ok(false);
-        }
-        self.reach("select_sql");
-        out.push_str("SELECT");
-        if !self.ast.get(id, "distinct").is_none() {
-            let before = out.len();
-            out.push(' ');
-            self.push_key(id, "distinct", out)?;
-            if out.len() == before + 1 {
-                out.truncate(before);
-            }
-        }
-        if !self.ast.get(id, "expressions").items().is_empty() {
-            let before = out.len();
-            out.push(' ');
-            self.push_expressions(id, Expressions::default(), out)?;
-            if out.len() == before + 1 {
-                out.truncate(before);
-            }
-        }
-        if !self.ast.get(id, "into").is_none() {
-            self.push_key(id, "into", out)?;
-        }
-        if !self.ast.get(id, "from_").is_none() {
-            self.push_key(id, "from_", out)?;
-        }
-        self.push_query_modifiers(id, out)?;
-        Ok(true)
+        Ok(false)
     }
 
     // py: generator.py::Generator.select_sql
@@ -1401,24 +1368,7 @@ impl Generator {
             }
         }
         if !simple_keys {
-            if self.flag(id, "match_condition")
-                || self.flag(id, "nearest")
-                || !self.ast.get(id, "using").items().is_empty()
-                || !self.ast.get(id, "expressions").items().is_empty()
-                || !self.ast.get(id, "pivots").items().is_empty()
-            {
-                return Ok(false);
-            }
-            this_val = self.ast.child(id, "this");
-            on_val = (!self.ast.get(id, "on").is_none())
-                .then(|| self.ast.child(id, "on"))
-                .flatten();
-            side_str = self.ast.text(id, "side");
-            kind_str = self.ast.text(id, "kind");
-            hint_str = self.ast.text(id, "hint");
-            method_str = self.ast.text(id, "method");
-            global = self.flag(id, "global_");
-            directed = self.flag(id, "directed");
+            return Ok(false);
         }
         if self.captures_join(id) {
             return Ok(false);
@@ -1440,24 +1390,15 @@ impl Generator {
         }
         self.reach("join_sql");
         fn push_upper(text: &str, out: &mut String) {
-            if text
-                .bytes()
-                .all(|b| !b.is_ascii_lowercase() && b.is_ascii())
-            {
-                out.push_str(text);
-            } else {
-                for ch in text.chars() {
-                    for up in ch.to_uppercase() {
-                        out.push(up);
-                    }
+            if text.is_ascii() {
+                for b in text.bytes() {
+                    out.push(char::from(b.to_ascii_uppercase()));
                 }
+            } else {
+                out.push_str(&text.to_uppercase());
             }
         }
-        let has_on = if simple_keys {
-            on_val.is_some()
-        } else {
-            !self.ast.get(id, "on").is_none()
-        };
+        let has_on = on_val.is_some();
         let mut show_kind = !kind_str.is_empty();
         let kind_is_cross = kind_str.eq_ignore_ascii_case("CROSS");
         let kind_is_semi_or_anti =
@@ -1495,62 +1436,38 @@ impl Generator {
         } else {
             let start = out.len();
             let mut wrote = false;
-            if !method_str.is_empty() {
-                out.push(' ');
-                push_upper(method_str, out);
-                wrote = true;
-            }
-            if !global_str.is_empty() {
-                out.push(' ');
-                out.push_str(global_str);
-                wrote = true;
-            }
-            if show_side {
-                out.push(' ');
-                push_upper(side_str, out);
-                wrote = true;
-            }
-            if show_kind {
-                out.push(' ');
-                push_upper(kind_str, out);
-                wrote = true;
-            }
-            if show_hint {
-                out.push(' ');
-                push_upper(hint_str, out);
-                wrote = true;
-            }
-            if !directed_str.is_empty() {
-                out.push(' ');
-                out.push_str(directed_str);
-                wrote = true;
+            for (text, upper) in [
+                (method_str, true),
+                (global_str, false),
+                (if show_side { side_str } else { "" }, true),
+                (if show_kind { kind_str } else { "" }, true),
+                (if show_hint { hint_str } else { "" }, true),
+                (directed_str, false),
+            ] {
+                if !text.is_empty() {
+                    out.push(' ');
+                    if upper {
+                        push_upper(text, out);
+                    } else {
+                        out.push_str(text);
+                    }
+                    wrote = true;
+                }
             }
             if !wrote || &out[start + 1..] != "STRAIGHT_JOIN" {
                 out.push_str(" JOIN");
             }
             out.push(' ');
         }
-        if simple_keys {
-            if let Some(t) = this_val {
-                self.push_sql(t, out)?;
-            }
-            if let Some(on_id) = on_val {
-                let before_on = out.len();
-                out.push_str(" ON ");
-                self.push_sql(on_id, out)?;
-                if out.len() == before_on + 4 {
-                    out.truncate(before_on);
-                }
-            }
-        } else {
-            self.push_key(id, "this", out)?;
-            if has_on {
-                let before_on = out.len();
-                out.push_str(" ON ");
-                self.push_key(id, "on", out)?;
-                if out.len() == before_on + 4 {
-                    out.truncate(before_on);
-                }
+        if let Some(t) = this_val {
+            self.push_sql(t, out)?;
+        }
+        if let Some(on_id) = on_val {
+            let before_on = out.len();
+            out.push_str(" ON ");
+            self.push_sql(on_id, out)?;
+            if out.len() == before_on + 4 {
+                out.truncate(before_on);
             }
         }
         Ok(true)

@@ -789,7 +789,9 @@ impl<'a> TypeAnnotator<'a> {
                 let start = stack.len();
                 stack.extend(self.ast.iter_expressions(expr).map(|child| (child, false)));
                 if is_lambda {
-                    stack[start..].sort_by_key(|&(child, _)| !self.ast.is(child, Kind::Lambda));
+                    crate::helper::stable_partition(&mut stack[start..], |&(child, _)| {
+                        self.ast.is(child, Kind::Lambda)
+                    });
                 }
                 continue;
             }

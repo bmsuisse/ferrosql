@@ -300,11 +300,23 @@ impl Dialect {
         } else {
             (dialect.trim(), Vec::new())
         };
-        static BY_NAME: OnceLock<crate::trie::FastMap<&'static str, &'static DialectData>> =
-            OnceLock::new();
-        let by_name =
-            BY_NAME.get_or_init(|| DIALECTS.iter().map(|data| (data.name, data)).collect());
-        let Some(&data) = by_name.get(name) else {
+        static BY_NAME: OnceLock<Box<[(&'static str, &'static DialectData)]>> = OnceLock::new();
+        let by_name = BY_NAME.get_or_init(|| {
+            let mut entries: Vec<(&'static str, &'static DialectData)> =
+                Vec::with_capacity(DIALECTS.len());
+            for data in DIALECTS.iter() {
+                let idx = entries
+                    .binary_search_by_key(&data.name, |&(k, _)| k)
+                    .unwrap_or_else(|i| i);
+                entries.insert(idx, (data.name, data));
+            }
+            entries.into_boxed_slice()
+        });
+        let Some(data) = by_name
+            .binary_search_by_key(&name, |&(k, _)| k)
+            .ok()
+            .map(|i| by_name[i].1)
+        else {
             let names: Vec<_> = DIALECTS.iter().map(|data| data.name).skip(1).collect();
             let Err(error) = crate::helper::suggest_closest_match_and_fail("dialect", name, &names);
             let message = error.to_string();

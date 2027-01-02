@@ -678,7 +678,9 @@ fn measures_query(ast: &mut Ast, measures: &[NodeId], columns: &[NodeId]) -> Res
         .flat_map(|&m| outer(ast, m))
         .filter(|&c| ast.is(c, Kind::Column) && has_table(ast, c))
         .collect();
-    sources.sort_by_key(|&c| !ast[c].parent.is_some_and(|p| ast.is(p, Kind::Agg)));
+    crate::helper::stable_partition(&mut sources, |&c| {
+        ast[c].parent.is_some_and(|p| ast.is(p, Kind::Agg))
+    });
     sources.extend(columns.iter().copied().filter(|&c| has_table(ast, c)));
     let query = empty_select(ast);
     if let Some(&source) = sources.first() {

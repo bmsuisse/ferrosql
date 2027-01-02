@@ -14,6 +14,28 @@ pub fn maybe_grow<R>(f: impl FnOnce() -> R) -> R {
     stacker::maybe_grow(64 * 1024, 1024 * 1024, f)
 }
 
+/// Stably moves items where `first` returns `true` ahead of the rest, in place.
+pub fn stable_partition<T>(slice: &mut [T], mut first: impl FnMut(&T) -> bool) {
+    let mut write = 0;
+    for i in 0..slice.len() {
+        if first(&slice[i]) {
+            slice[write..=i].rotate_right(1);
+            write += 1;
+        }
+    }
+}
+
+/// Stable in-place insertion sort for small slices without `slice::sort` codegen bloat.
+pub fn insertion_sort_by<T>(slice: &mut [T], mut cmp: impl FnMut(&T, &T) -> Ordering) {
+    for i in 1..slice.len() {
+        let mut j = i;
+        while j > 0 && cmp(&slice[j - 1], &slice[j]) == Ordering::Greater {
+            slice.swap(j - 1, j);
+            j -= 1;
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum HelperError {

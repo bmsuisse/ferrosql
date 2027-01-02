@@ -1008,49 +1008,45 @@ impl MappingSchema {
         if let Some(&node) = self.type_cache.get(schema_type) {
             return Ok(node);
         }
+        use std::cell::RefCell;
+        type BareTypeCache = HashMap<(&'static str, bool), HashMap<String, Option<DType>>>;
+        thread_local! {
+            static BARE_TYPES: RefCell<Option<Box<BareTypeCache>>> = const { RefCell::new(None) };
+        }
+        let udt = self.dialect.supports_user_defined_types;
+        let bucket_key = (self.dialect.data.name, udt);
         let fast_eligible = self.dialect.is_stock() && schema_type.len() <= 32;
-        if fast_eligible {
-            use std::cell::RefCell;
-            type BareTypeCache = HashMap<(&'static str, bool), HashMap<String, Option<DType>>>;
-            thread_local! {
-                static BARE_TYPES: RefCell<BareTypeCache> = RefCell::new(HashMap::default());
-            }
-            let udt = self.dialect.supports_user_defined_types;
-            let bucket_key = (self.dialect.data.name, udt);
-            let cached = BARE_TYPES.with(|cell| {
+        let cached = if fast_eligible {
+            let hit = BARE_TYPES.with(|cell| {
                 cell.borrow()
-                    .get(&bucket_key)
+                    .as_ref()
+                    .and_then(|map| map.get(&bucket_key))
                     .and_then(|m| m.get(schema_type))
                     .copied()
             });
-            if let Some(Some(dt)) = cached {
+            if let Some(Some(dt)) = hit {
                 let node = self.types.data_type(dt);
                 self.type_cache.insert(schema_type.to_owned(), node);
                 return Ok(node);
             }
-            if cached.is_none() {
-                let (mut ast, root) = parse_data_type(&self.dialect, schema_type, udt)?;
-                let nodes: Vec<NodeId> = ast.walk(root, true).collect();
-                for node in nodes {
-                    normalize_identifier(&mut ast, node, &self.dialect);
-                }
-                let bare = bare_data_type(&ast, root);
-                BARE_TYPES.with(|cell| {
-                    cell.borrow_mut()
-                        .entry(bucket_key)
-                        .or_default()
-                        .insert(schema_type.to_owned(), bare);
-                });
-                let node = self.types.copy_from(&ast, root);
-                self.type_cache.insert(schema_type.to_owned(), node);
-                return Ok(node);
-            }
-        }
-        let udt = self.dialect.supports_user_defined_types;
+            hit
+        } else {
+            None
+        };
         let (mut ast, root) = parse_data_type(&self.dialect, schema_type, udt)?;
         let nodes: Vec<NodeId> = ast.walk(root, true).collect();
         for node in nodes {
             normalize_identifier(&mut ast, node, &self.dialect);
+        }
+        if fast_eligible && cached.is_none() {
+            let bare = bare_data_type(&ast, root);
+            BARE_TYPES.with(|cell| {
+                cell.borrow_mut()
+                    .get_or_insert_with(|| Box::new(HashMap::default()))
+                    .entry(bucket_key)
+                    .or_default()
+                    .insert(schema_type.to_owned(), bare);
+            });
         }
         let node = self.types.copy_from(&ast, root);
         self.type_cache.insert(schema_type.to_owned(), node);
