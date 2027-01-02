@@ -5,23 +5,23 @@ How many times faster ferrosql is than sqlglot 30.41.0, on one core with nothing
 
 | Operation | vs `sqlglot[c]` | vs `sqlglot` |
 |---|--:|--:|
-| Tokenize | 13x | 72x |
-| Parse | 8x | 39x |
-| Generate | 12x | 32x |
-| Transpile | 32x | 128x |
-| Optimize | 15x | 25x |
-| Lineage | 12x | 23x |
+| Tokenize | 20x | 114x |
+| Parse | 28x | 141x |
+| Generate | 20x | 52x |
+| Transpile | 37x | 144x |
+| Optimize | 20x | 33x |
+| Lineage | 20x | 37x |
 
-Measured 2026-12-31 with ferrosql 1.0.0 (PGO release build), Apple M2 (8 cores), Python 3.13.1.
-The machine had background load (load ~14 at start), so the engines ran in turns, in three processes
-each, and each call counts with its fastest run of 150 (`optimize` and `lineage`: 30). Each number is the
-geometric mean over the 22 TPC-H and 99 TPC-DS queries in sqlglot's tests, in DuckDB's and Databricks' dialect
-(`tokenize`, `optimize` and `lineage`: DuckDB's). `lineage` traces the first named column.
+Measured 2027-01-02 (PGO release build), Apple M2 (8 cores), Python 3.13.1.
+The engines ran in turns, in three processes each, and each call counts with its fastest run of 150
+(`optimize` and `lineage`: 30). Each number is the geometric mean over the 22 TPC-H and 99 TPC-DS
+queries in sqlglot's tests, in DuckDB's and Databricks' dialect (`tokenize`, `optimize` and `lineage`:
+DuckDB's). `lineage` traces the first named column.
 
 Measure it yourself, from a [clone](https://github.com/bmsuisse/ferrosql) with sqlglot checked out next to it:
 
 ```sh
-uv run tools/bench.py ../sqlglot --speedup --published 1.0.0   # the table above
+uv run tools/bench.py ../sqlglot --speedup --pgo   # the table above
 uv run tools/bench.py ../sqlglot --pgo                          # latency per statement
 uv run tools/bench.py ../sqlglot --pgo --throughput             # threads, batches, awaitables, cache
 ```
