@@ -1527,10 +1527,10 @@ fn _qualify<'py>(
     {
         handle(&named)?.with(&[], |tree, id, _| {
             super::schema_ingest::schema_from_pydict_for_ast(
-                expression.py(),
                 schema,
                 tree.ast,
                 id,
+                &[],
                 &[],
                 &dialect,
                 true,
@@ -1906,10 +1906,10 @@ fn _optimize<'py>(
         let raw_schema = if db.is_none() && catalog.is_none() && schema.cast::<PySchema>().is_err()
         {
             super::schema_ingest::schema_from_pydict_for_ast(
-                py,
                 schema,
                 &ast,
                 root,
+                &[],
                 &[],
                 &dialect,
                 true,
@@ -1926,7 +1926,10 @@ fn _optimize<'py>(
                 Ok(optimizer::optimize(&mut ast, root, &dialect, schema, opts)
                     .map(|root| (ast, root)))
             })?,
-            None => return Ok(None),
+            None => {
+                let _ = ferrosql_core::log::take();
+                return Ok(None);
+            }
         };
         emit_logs(py)?;
         let (ast, root) = result.map_err(|error| to_py(py, &error))?;
@@ -1937,10 +1940,10 @@ fn _optimize<'py>(
     if copy && db.is_none() && catalog.is_none() && schema.cast::<PySchema>().is_err() {
         let (mut ast, root) = clone_node(expr_node)?;
         let Some(mut fast_schema) = super::schema_ingest::schema_from_pydict_for_ast(
-            py,
             schema,
             &ast,
             root,
+            &[],
             &[],
             &dialect,
             true,

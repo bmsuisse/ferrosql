@@ -1009,7 +1009,7 @@ impl MappingSchema {
             return Ok(node);
         }
         use std::cell::RefCell;
-        type BareTypeCache = HashMap<(&'static str, bool), HashMap<String, Option<DType>>>;
+        type BareTypeCache = HashMap<(&'static str, bool), HashMap<String, Option<(DType, bool)>>>;
         thread_local! {
             static BARE_TYPES: RefCell<Option<Box<BareTypeCache>>> = const { RefCell::new(None) };
         }
@@ -1024,8 +1024,12 @@ impl MappingSchema {
                     .and_then(|m| m.get(schema_type))
                     .copied()
             });
-            if let Some(Some(dt)) = hit {
-                let node = self.types.data_type(dt);
+            if let Some(Some((dt, nested_false))) = hit {
+                let node = if nested_false {
+                    make!(self.types, Kind::DataType, this = dt, nested = false)
+                } else {
+                    self.types.data_type(dt)
+                };
                 self.type_cache.insert(schema_type.to_owned(), node);
                 return Ok(node);
             }
@@ -1054,7 +1058,7 @@ impl MappingSchema {
     }
 }
 
-fn bare_data_type(ast: &Ast, root: NodeId) -> Option<DType> {
+fn bare_data_type(ast: &Ast, root: NodeId) -> Option<(DType, bool)> {
     let node = &ast[root];
     if node.kind != Kind::DataType
         || !node.comments.is_empty()
@@ -1064,15 +1068,15 @@ fn bare_data_type(ast: &Ast, root: NodeId) -> Option<DType> {
     {
         return None;
     }
-    let mut found = None;
-    for (k, v) in node.args.iter() {
-        match (k, v) {
-            ("this", Value::DType(dt)) => found = Some(*dt),
-            ("nested", Value::Bool(false)) => {}
-            _ => return None,
+    match node.args.entries() {
+        [(k, Value::DType(dt))] if k.as_ref() == "this" => Some((*dt, false)),
+        [(k0, Value::DType(dt)), (k1, Value::Bool(false))]
+            if k0.as_ref() == "this" && k1.as_ref() == "nested" =>
+        {
+            Some((*dt, true))
         }
+        _ => None,
     }
-    found
 }
 
 impl Ast {

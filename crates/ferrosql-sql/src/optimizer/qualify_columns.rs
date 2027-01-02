@@ -219,7 +219,7 @@ pub(crate) fn qualify_columns_with_prebuilt(
             unannotated.push(scope);
         }
 
-        if c.scopes[scope].expression != scope_expr_before {
+        if c.scopes[scope].expression != scope_expr_before || !using.tables.0.is_empty() {
             topology_changed = true;
         }
         if !topology_changed {
@@ -248,6 +248,10 @@ pub(crate) fn qualify_columns_with_prebuilt(
             }
             if added_column {
                 c.scopes[scope].clear_cache();
+                for i in 0..c.scopes[scope].udtf_scopes.len() {
+                    let udtf = c.scopes[scope].udtf_scopes[i];
+                    c.scopes[udtf].clear_cache();
+                }
             }
         }
     }

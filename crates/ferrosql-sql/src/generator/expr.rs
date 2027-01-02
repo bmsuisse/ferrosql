@@ -197,10 +197,11 @@ impl Generator {
             }
             return Ok(());
         }
-        let direct_ident = matches!(
-            self.table.push_kinds[Kind::Identifier as usize],
-            PushKind::Identifier
-        );
+        let direct_ident = self.user.is_none()
+            && matches!(
+                self.table.push_kinds[Kind::Identifier as usize],
+                PushKind::Identifier
+            );
         let mut first = true;
         for child in [catalog, db, table, this].into_iter().flatten() {
             if !first {

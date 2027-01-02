@@ -1272,16 +1272,18 @@ impl Parser<'_> {
     /// `a.b.c`, or `a.*`.
     fn path(&mut self) -> Option<Id> {
         let start = self.name()?;
-        let mut parts = 1;
+        let mut parts: u8 = 1;
         while self.eat(T::Dot) {
+            if parts >= 3 {
+                return None;
+            }
             parts += 1;
             if self.eat(T::Star) {
                 return (parts == 2).then(|| self.push(N::Star, parts, start, NONE, NONE));
             }
             self.name()?;
         }
-        (parts <= 3 && self.kind() != T::Open)
-            .then(|| self.push(N::Column, parts, start, NONE, NONE))
+        (self.kind() != T::Open).then(|| self.push(N::Column, parts, start, NONE, NONE))
     }
 
     fn expression(&mut self, least: u8) -> Option<Id> {

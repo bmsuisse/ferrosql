@@ -250,10 +250,11 @@ impl Generator {
         out: &mut String,
     ) -> Result<(), SqlglotError> {
         self.reach("table_parts");
-        let direct_ident = matches!(
-            self.table.push_kinds[Kind::Identifier as usize],
-            PushKind::Identifier
-        );
+        let direct_ident = self.user.is_none()
+            && matches!(
+                self.table.push_kinds[Kind::Identifier as usize],
+                PushKind::Identifier
+            );
         let base = out.len();
         for child in [catalog, db, this].into_iter().flatten() {
             if out.len() > base {
@@ -641,6 +642,10 @@ impl Generator {
                     }
                     for &j in &joins_stack[..joins_len] {
                         self.push_sql(j, out)?;
+                    }
+                    // A join rewrite (e.g. DuckDB `keep_outer_rows`) can add or update `where`.
+                    if joins_len > 0 {
+                        where_ = self.ast.child(id, "where");
                     }
                     if let Some(w) = where_ {
                         self.push_sql(w, out)?;

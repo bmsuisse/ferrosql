@@ -109,10 +109,10 @@ fn fold_key_buf<'a>(
 /// and full-schema parsing. Returns `Ok(None)` for any shape that should fall back to Python's
 /// `MappingSchema` so all errors and edge cases keep exact sqlglot parity.
 pub(crate) fn schema_from_pydict_for_ast(
-    py: Python<'_>,
     obj: &Bound<'_, PyAny>,
     ast: &Ast,
     root: NodeId,
+    extra_asts: &[(Ast, NodeId)],
     extra_tables: &[&str],
     dialect: &Dialect,
     need_types: bool,
@@ -133,23 +133,27 @@ pub(crate) fn schema_from_pydict_for_ast(
 
     let mut needed: FastSet<String> = FastSet::default();
     let mut fold_buf = [0u8; 64];
-    for id in ast.dfs(root) {
-        if ast[id].kind != Kind::Table {
-            continue;
-        }
-        if !ast.text(id, "db").is_empty() || !ast.text(id, "catalog").is_empty() {
-            return Ok(None);
-        }
-        let name = ast.name(id);
-        if name.is_empty() {
-            continue;
-        }
-        if !is_plain_ascii_ident(name) {
-            return Ok(None);
-        }
-        let folded = fold_key_buf(name, true, dialect, &mut fold_buf);
-        if !needed.contains(folded.as_ref()) {
-            needed.insert(folded.into_owned());
+    for (tree, tree_root) in
+        std::iter::once((ast, root)).chain(extra_asts.iter().map(|(a, r)| (a, *r)))
+    {
+        for id in tree.dfs(tree_root) {
+            if tree[id].kind != Kind::Table {
+                continue;
+            }
+            if !tree.text(id, "db").is_empty() || !tree.text(id, "catalog").is_empty() {
+                return Ok(None);
+            }
+            let name = tree.name(id);
+            if name.is_empty() {
+                continue;
+            }
+            if !is_plain_ascii_ident(name) {
+                return Ok(None);
+            }
+            let folded = fold_key_buf(name, true, dialect, &mut fold_buf);
+            if !needed.contains(folded.as_ref()) {
+                needed.insert(folded.into_owned());
+            }
         }
     }
     for &extra in extra_tables {
@@ -229,7 +233,6 @@ pub(crate) fn schema_from_pydict_for_ast(
         return Ok(None);
     }
     // Names are already normalized plain ASCII identifiers.
-    let _ = py;
     Ok(Some(MappingSchema::from_ephemeral_mapping(
         Mapping::Dict(matched),
         dialect.clone(),

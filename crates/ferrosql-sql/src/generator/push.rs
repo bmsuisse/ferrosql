@@ -792,14 +792,27 @@ impl Generator {
             .map_or(dtype.value(), |(_, to)| to);
         out.push_str(name);
         if params_len > 0 {
+            let open_pos = out.len();
             out.push('(');
-            for (i, &param) in params_buf[..params_len].iter().enumerate() {
-                if i > 0 {
+            let mut wrote_any = false;
+            for &param in &params_buf[..params_len] {
+                let sep_pos = out.len();
+                if wrote_any {
                     out.push_str(", ");
                 }
+                let val_pos = out.len();
                 self.push_sql(param, out)?;
+                if out.len() > val_pos {
+                    wrote_any = true;
+                } else {
+                    out.truncate(sep_pos);
+                }
             }
-            out.push(')');
+            if wrote_any {
+                out.push(')');
+            } else {
+                out.truncate(open_pos);
+            }
         }
         Ok(true)
     }

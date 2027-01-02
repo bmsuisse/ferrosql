@@ -405,14 +405,14 @@ fn _lineage<'py>(
             *flag = value.is_truthy()?;
         }
     }
-    let trees = sources
+    let source_trees = sources
         .iter()
         .map(|(_, source)| tree(source, dialect))
         .collect::<PyResult<Vec<_>>>()?;
     let source_names: Vec<&str> = sources.iter().map(|(name, _)| name.as_str()).collect();
     let trees: Vec<_> = sources
         .iter()
-        .zip(&trees)
+        .zip(&source_trees)
         .map(|((name, _), (ast, root))| (name.as_str(), Query::Tree(ast, *root)))
         .collect();
     options.sources = &trees;
@@ -460,10 +460,10 @@ fn _lineage<'py>(
                 let need_types = resolved_dialect.supports_struct_star_expansion
                     || resolved_dialect.annotate_all_scopes;
                 super::schema_ingest::schema_from_pydict_for_ast(
-                    py,
                     schema,
                     &ast,
                     root,
+                    &source_trees,
                     &source_names,
                     &resolved_dialect,
                     need_types,

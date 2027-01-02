@@ -996,13 +996,22 @@ impl<'a> TypeAnnotator<'a> {
         let found = found.map(|node| {
             let src = &self.schema.types[node];
             if src.kind == Kind::DataType
-                && src.args.entries().len() == 1
                 && src.comments.is_empty()
                 && src.meta.is_empty()
                 && src.dtype.is_none()
-                && let Some(dt) = self.schema.types.this(node).as_dtype()
+                && src.subclass.is_none()
             {
-                return self.ast.data_type(dt);
+                match src.args.entries() {
+                    [(k, Value::DType(dt))] if k.as_ref() == "this" => {
+                        return self.ast.data_type(*dt);
+                    }
+                    [(k0, Value::DType(dt)), (k1, Value::Bool(false))]
+                        if k0.as_ref() == "this" && k1.as_ref() == "nested" =>
+                    {
+                        return make!(self.ast, Kind::DataType, this = *dt, nested = false);
+                    }
+                    _ => {}
+                }
             }
             self.ast.copy_from(&self.schema.types, node)
         });
