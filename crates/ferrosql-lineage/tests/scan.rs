@@ -2571,3 +2571,40 @@ fn unqualified_view_does_not_match_qualified_or_system_tables() {
         "unexpected used_by_unknown on tables"
     );
 }
+
+#[test]
+fn notebook_scanner_ignores_sql_column_inside_spark_sql_string() {
+    let clean_nb = notebook(&["df = spark.sql(\"\"\"select\n\
+             fields.body as body,\n\
+             fields.sql as sql,\n\
+             fields.id\n\
+         from raw.mail_templates\n\
+         where `__is_current`\n\
+         \"\"\")"]);
+    let (_dir, graph) = scan(
+        "notebook-sql-column-63",
+        &[
+            (
+                "core/templates.sql",
+                "CREATE VIEW core.templates AS SELECT id FROM raw.mail_templates",
+            ),
+            ("templates.ipynb", &clean_nb),
+        ],
+    );
+    assert!(
+        graph.notebook_gaps().is_empty(),
+        "unexpected notebook_gaps: {:?}",
+        graph.notebook_gaps()
+    );
+    assert!(graph.coverage().complete);
+
+    let dynamic_nb = notebook(&["df = spark.sql(f\"SELECT fields.sql as sql FROM {tbl}\")"]);
+    let (_dir2, dyn_graph) = scan(
+        "notebook-sql-column-63-dynamic",
+        &[("dyn.ipynb", &dynamic_nb)],
+    );
+    assert!(
+        !dyn_graph.notebook_gaps().is_empty(),
+        "expected gap for dynamic f-string spark.sql"
+    );
+}

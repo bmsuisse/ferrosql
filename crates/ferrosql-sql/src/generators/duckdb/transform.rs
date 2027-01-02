@@ -850,6 +850,9 @@ fn array_position(g: &mut Generator, id: NodeId) -> Sql {
 // py: generators/duckdb.py::_explode_to_unnest_sql
 fn lateral(g: &mut Generator, id: NodeId) -> Sql {
     let explode = required(&mut g.ast, id, "this")?;
+    if g.ast.is(explode, Kind::Stack) {
+        return lateral_stack(g, id, explode);
+    }
     let columns = g
         .ast
         .child(id, "alias")
@@ -886,6 +889,60 @@ fn lateral(g: &mut Generator, id: NodeId) -> Sql {
     };
     let select = make!(g.ast, Kind::Select, expressions = projections);
     let subquery = build::node1(&mut g.ast, Kind::Subquery, select);
+    finish_lateral_subquery(g, id, subquery)
+}
+
+fn lateral_stack(g: &mut Generator, id: NodeId, stack: NodeId) -> Sql {
+    let n = g
+        .ast
+        .child(stack, "this")
+        .filter(|&lit| g.ast.is(lit, Kind::Literal) && !g.ast.is_string(lit))
+        .and_then(|lit| g.ast.name(lit).parse::<usize>().ok())
+        .filter(|&n| (1..=10_000).contains(&n));
+    let exprs = g.ast.expressions(stack).to_vec();
+    let Some(n) = n.filter(|_| !exprs.is_empty()) else {
+        g.unsupported(
+            "STACK with non-constant row count or empty arguments is not supported in DuckDB",
+        )?;
+        return g.lateral_sql(id);
+    };
+    let cols = exprs.len().div_ceil(n);
+    let mut rows = Vec::with_capacity(n);
+    for r in 0..n {
+        let mut row_vals = Vec::with_capacity(cols);
+        for c in 0..cols {
+            let val = match exprs.get(r * cols + c) {
+                Some(v) => v.clone(),
+                None => Value::Node(build::null(&mut g.ast)),
+            };
+            row_vals.push(val);
+        }
+        rows.push(Value::Node(make!(
+            g.ast,
+            Kind::Tuple,
+            expressions = row_vals
+        )));
+    }
+    let values = make!(g.ast, Kind::Values, expressions = rows);
+    let subquery = build::node1(&mut g.ast, Kind::Subquery, values);
+    let alias = match g.ast.child(id, "alias") {
+        Some(alias) => alias,
+        None => {
+            let alias = make!(g.ast, Kind::TableAlias);
+            g.ast.set(id, "alias", alias);
+            alias
+        }
+    };
+    if nodes(&g.ast, alias, "columns").is_empty() {
+        let default_cols: Vec<Value> = (0..cols)
+            .map(|i| Value::Node(g.ast.identifier(&format!("col{i}"), None)))
+            .collect();
+        g.ast.set(alias, "columns", Value::List(default_cols));
+    }
+    finish_lateral_subquery(g, id, subquery)
+}
+
+fn finish_lateral_subquery(g: &mut Generator, id: NodeId, subquery: NodeId) -> Sql {
     let alias = g.ast.child(id, "alias");
     if let Some(alias) = alias
         && g.ast.child(alias, "this").is_none()

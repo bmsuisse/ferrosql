@@ -655,6 +655,26 @@ fn filter(g: &mut Generator, id: NodeId) -> Sql {
     {
         return corr(g, id);
     }
+    if let Some(count_if) = g.ast.child(id, "this")
+        && g.ast.is(count_if, Kind::CountIf)
+        && g.ast[count_if].meta.get(crate::ast::FROM_SPARK).truthy()
+        && let Some(inner_cond) = g.ast.child(count_if, "this")
+        && !g.ast.is(inner_cond, Kind::Distinct)
+    {
+        let star = make!(g.ast, Kind::Star);
+        let count = make!(g.ast, Kind::Count, this = star);
+        let combined = match g
+            .ast
+            .child(id, "expression")
+            .and_then(|w| g.ast.child(w, "this"))
+        {
+            Some(outer_cond) => g.ast.and_(&[inner_cond, outer_cond], true, true)?,
+            None => inner_cond,
+        };
+        let where_ = make!(g.ast, Kind::Where, this = combined);
+        let merged = make!(g.ast, Kind::Filter, this = count, expression = where_);
+        return g.filter_sql(merged);
+    }
     match wrapped_aggregate(g, id)? {
         Some(sql) => Ok(sql),
         None => g.filter_sql(id),

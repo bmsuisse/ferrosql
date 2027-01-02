@@ -306,6 +306,8 @@ struct Python<'a> {
     code: &'a str,
     /// A token and where it starts.
     tokens: Vec<(Token, usize)>,
+    /// Byte end offset corresponding to each entry in `tokens`.
+    token_ends: Vec<usize>,
     /// For each `(` token, the one which closes it.
     closes: HashMap<usize, usize>,
     lines: Vec<usize>,
@@ -323,6 +325,7 @@ impl<'a> Python<'a> {
             cell,
             code,
             tokens: Vec::new(),
+            token_ends: Vec::new(),
             closes: HashMap::new(),
             lines: std::iter::once(0)
                 .chain(code.match_indices('\n').map(|(i, _)| i + 1))
@@ -333,6 +336,11 @@ impl<'a> Python<'a> {
         };
         python.tokenize();
         python
+    }
+
+    fn push_token(&mut self, token: Token, start: usize, end: usize) {
+        self.tokens.push((token, start));
+        self.token_ends.push(end);
     }
 
     fn tokenize(&mut self) {
@@ -348,7 +356,7 @@ impl<'a> Python<'a> {
                 .is_none_or(|(t, _)| matches!(t, Token::End | Token::Punct("=")));
             if c == '\n' {
                 if depth == 0 {
-                    self.tokens.push((Token::End, at));
+                    self.push_token(Token::End, at, at + 1);
                 }
                 at += 1;
             } else if rest.starts_with("\\\n") {
@@ -370,10 +378,10 @@ impl<'a> Python<'a> {
                 let end = rest
                     .find(|c: char| !c.is_alphanumeric() && c != '_')
                     .unwrap_or(rest.len());
-                self.tokens.push((Token::Name(rest[..end].to_owned()), at));
+                self.push_token(Token::Name(rest[..end].to_owned()), at, at + end);
                 at += end;
             } else if c == ';' {
-                self.tokens.push((Token::End, at));
+                self.push_token(Token::End, at, at + 1);
                 at += 1;
             } else {
                 let punct = PUNCT.iter().find(|p| rest.starts_with(**p)).copied();
@@ -398,15 +406,16 @@ impl<'a> Python<'a> {
                     }
                     _ => {}
                 }
-                self.tokens.push((Token::Punct(punct), at));
-                at += if punct == "?" {
+                let step = if punct == "?" {
                     c.len_utf8()
                 } else {
                     punct.len()
                 };
+                self.push_token(Token::Punct(punct), at, at + step);
+                at += step;
             }
         }
-        self.tokens.push((Token::End, code.len()));
+        self.push_token(Token::End, code.len(), code.len());
     }
 
     /// An IPython magic or shell line at `at`; where to go on.
@@ -417,7 +426,7 @@ impl<'a> Python<'a> {
         match word {
             "%sql" => {
                 let sql = line[word.len()..].to_owned();
-                self.tokens.push((Token::SqlLine(sql), at));
+                self.push_token(Token::SqlLine(sql), at, end);
                 self.harmless[at..end].fill(true);
                 end
             }
@@ -444,6 +453,7 @@ impl<'a> Python<'a> {
             {
                 let prefix = name.to_ascii_lowercase();
                 self.tokens.pop();
+                self.token_ends.pop();
                 prefix
             }
             _ => String::new(),
@@ -465,7 +475,7 @@ impl<'a> Python<'a> {
             }
         }
         let built = literal.fields || !literal.closed;
-        self.tokens.push((Token::Text(literal.text, built), at));
+        self.push_token(Token::Text(literal.text, built), at, end);
         end
     }
 
@@ -497,10 +507,11 @@ impl<'a> Python<'a> {
 
     /// Token `i` is read or proved harmless.
     fn cover(&mut self, i: usize) {
-        if let Some(&(_, at)) = self.tokens.get(i)
-            && at < self.harmless.len()
-        {
-            self.harmless[at] = true;
+        if let (Some(&(_, start)), Some(&end)) = (self.tokens.get(i), self.token_ends.get(i)) {
+            let end = end.min(self.harmless.len());
+            if start < end {
+                self.harmless[start..end].fill(true);
+            }
         }
     }
 

@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 
 use ferrosql::ast::{Ast, Kind, NodeId};
+use ferrosql::check::DiagnosticKind;
 use ferrosql::dialects::{Dialect, NormalizationStrategy};
 use ferrosql::errors::SqlglotError;
 use ferrosql::generator::GeneratorOptions;
@@ -294,6 +295,8 @@ pub(crate) struct CheckDiagnostic {
     pub(crate) is_error: bool,
     start: usize,
     end: usize,
+    line: usize,
+    col: usize,
     snippet: String,
     message: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -1838,11 +1841,42 @@ impl Optimizer {
             let mut qualify_opts = OptimizerOptions::default();
             qualify_opts.rules = &[Rule::Qualify];
             qualify_opts.validate_qualify_columns = false;
-            let root = run_optimize(&mut ast, root, &dialect, &mut schema, qualify_opts)?;
-            let skip_pushdown = ast.walk(root, true).any(|n| {
-                (ast.is(n, Kind::Select) && ast.is_star(n))
-                    || (ast.is(n, Kind::Column) && !ast.get(n, "table").truthy())
-            });
+            let (root, partial_fallback) =
+                match run_optimize(&mut ast, root, &dialect, &mut schema, qualify_opts) {
+                    Ok(root) => (root, false),
+                    Err(SqlglotError::Optimize(ref msg))
+                        if msg.starts_with("Unknown column: __")
+                            && !graph.check_sql(sql, &dialect).iter().any(|d| {
+                                d.kind == DiagnosticKind::UnknownColumn && d.is_error()
+                            }) =>
+                    {
+                        let (mut retry_ast, retry_root) =
+                            dialect.parse_one(sql, ParserOptions::default())?;
+                        let mut partial_opts = ferrosql::optimizer::qualify::Options {
+                            isolate_tables: true,
+                            quote_identifiers: false,
+                            identify: true,
+                            validate_qualify_columns: false,
+                            ..Default::default()
+                        };
+                        partial_opts.columns.allow_partial_qualification = true;
+                        let qualified = ferrosql::optimizer::qualify::qualify(
+                            &mut retry_ast,
+                            retry_root,
+                            &dialect,
+                            &mut schema,
+                            partial_opts,
+                        )?;
+                        ast = retry_ast;
+                        (qualified, true)
+                    }
+                    Err(err) => return Err(err),
+                };
+            let skip_pushdown = partial_fallback
+                || ast.walk(root, true).any(|n| {
+                    (ast.is(n, Kind::Select) && ast.is_star(n))
+                        || (ast.is(n, Kind::Column) && !ast.get(n, "table").truthy())
+                });
             let mut rest_opts = OptimizerOptions::default();
             rest_opts.rules = if skip_pushdown {
                 &STAR_SAFE_RULES
@@ -1861,6 +1895,20 @@ impl Optimizer {
     }
 }
 
+fn byte_offset_to_line_col(sql: &str, offset: usize) -> (usize, usize) {
+    let mut clamped = offset.min(sql.len());
+    while clamped > 0 && !sql.is_char_boundary(clamped) {
+        clamped -= 1;
+    }
+    let prefix = &sql[..clamped];
+    let line = prefix.matches('\n').count() + 1;
+    let col = match prefix.rsplit_once('\n') {
+        Some((_, rest)) => rest.chars().count() + 1,
+        None => prefix.chars().count() + 1,
+    };
+    (line, col)
+}
+
 pub(crate) fn check_diagnostics(
     graph: &LineageGraph,
     sql: &str,
@@ -1874,11 +1922,14 @@ pub(crate) fn check_diagnostics(
         .map(|d| {
             let raw = sql.get(d.span.clone()).unwrap_or("");
             let (snippet, _) = truncate_utf8(raw, MAX_SNIPPET_BYTES);
+            let (line, col) = byte_offset_to_line_col(sql, d.span.start);
             CheckDiagnostic {
                 kind: d.kind.as_str(),
                 is_error: d.is_error(),
                 start: d.span.start,
                 end: d.span.end,
+                line,
+                col,
                 snippet: snippet.to_owned(),
                 message: crate::meta::strip_ansi(&d.message),
                 suggestions: d.suggestions,
