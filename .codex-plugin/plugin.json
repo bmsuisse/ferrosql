@@ -1,6 +1,6 @@
 {
   "name": "ferrosql",
-  "version": "1.0.3",
+  "version": "1.1.0",
   "description": "Table and column lineage, duplicate SQL and transpiling for a folder of SQL files.",
   "author": {
     "name": "ferrosql contributors"
